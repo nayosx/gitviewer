@@ -8,9 +8,9 @@ on:
 
 jobs:
   build-macos-arm64:
-    runs-on: macos-14
+    runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin
@@ -19,7 +19,7 @@ jobs:
         run: cargo test --target aarch64-apple-darwin
       - name: Empaquetar .app y .zip (Apple Silicon)
         run: bash scripts/package_macos.sh aarch64-apple-darwin
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: GitViewerRust-macos-arm64
           path: target/aarch64-apple-darwin/release/GitViewerRust-macos-arm64.zip
@@ -27,7 +27,7 @@ jobs:
   build-linux-x64:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Instalar dependencias de sistema para Wayland/X11
@@ -44,7 +44,7 @@ jobs:
           cp target/release/GitViewerRust dist/GitViewerRust
           cp assets/icon.png dist/icon.png
           tar -czf target/release/GitViewerRust-linux-x86_64.tar.gz -C dist .
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: GitViewerRust-linux-x64
           path: target/release/GitViewerRust-linux-x86_64.tar.gz
@@ -52,7 +52,7 @@ jobs:
   build-windows-x64:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-pc-windows-gnu
@@ -61,7 +61,7 @@ jobs:
         run: cargo test --target x86_64-pc-windows-gnu
       - name: Compilar binario release
         run: cargo build --release --target x86_64-pc-windows-gnu
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: GitViewerRust-windows-x64
           path: target/x86_64-pc-windows-gnu/release/GitViewerRust.exe

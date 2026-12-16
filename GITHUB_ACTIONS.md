@@ -10,7 +10,7 @@ El archivo `.github/workflows/release.yml` define **3 jobs** paralelos en runner
 
 | Job | Runner | Qué hace | Artefacto generado |
 |---|---|---|---|
-| `build-macos-arm64` | `macos-14` (Apple Silicon M1) | `cargo test` + `bash scripts/package_macos.sh aarch64-apple-darwin` | `GitViewerRust-macos-arm64.zip` (contiene `GitViewerRust.app`) |
+| `build-macos-arm64` | `macos-latest` (Apple Silicon) | `cargo test` + `bash scripts/package_macos.sh aarch64-apple-darwin` | `GitViewerRust-macos-arm64.zip` (contiene `GitViewerRust.app`) |
 | `build-linux-x64` | `ubuntu-latest` | Instala libs X11/Wayland, `cargo test`, `cargo build --release` | `GitViewerRust-linux-x86_64.tar.gz` |
 | `build-windows-x64` | `windows-latest` | `cargo test` + `cargo build --release` (`x86_64-pc-windows-gnu`) | `GitViewerRust.exe` |
 
@@ -43,11 +43,11 @@ El archivo `.github/workflows/release.yml` define **3 jobs** paralelos en runner
 
 ## 3. Costos y consumo de minutos en GitHub
 
-- **Repositorio público:** todos los runners estándar (incluidos `macos-14`, `ubuntu-latest` y `windows-latest`) son **gratuitos e ilimitados**.
+- **Repositorio público:** todos los runners estándar (incluidos `macos-latest`, `ubuntu-latest` y `windows-latest`) son **gratuitos e ilimitados**.
 - **Repositorio privado:** GitHub Free incluye **2,000 minutos/mes** gratuitos. Toma en cuenta los multiplicadores de facturación:
   - Linux (`ubuntu-latest`): **1×**
   - Windows (`windows-latest`): **2×**
-  - macOS (`macos-14`): **10×** (un build de 4 minutos consume ~40 minutos de tu cuota mensual).
+  - macOS (`macos-latest`): **10×** (un build de 4 minutos consume ~40 minutos de tu cuota mensual).
 - El workflow ya incluye **`Swatinem/rust-cache@v2`** para cachear `target/` y `~/.cargo`, reduciendo bastante los tiempos a partir de la segunda ejecución.
 
 ---
@@ -67,7 +67,7 @@ Ahora mismo el workflow sube **Artifacts** (descargables por usuarios logueados 
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: artifacts
       - uses: softprops/action-gh-release@v2
