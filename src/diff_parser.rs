@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 use crate::git::UntrackedFile;
+use crate::i18n::t;
 
 #[derive(Clone, Debug)]
 pub struct DiffSegment {
@@ -53,6 +54,7 @@ pub struct FileDiff {
 }
 
 impl FileDiff {
+    #[cfg(test)]
     pub fn count_text_matches(&self, query_lower: &str) -> usize {
         if query_lower.is_empty() {
             return 0;
@@ -438,11 +440,17 @@ pub fn untracked_to_file_diffs(untracked: &[UntrackedFile]) -> Vec<FileDiff> {
         .map(|file| {
             if file.is_binary || file.too_large || file.skipped_limit {
                 let msg = if file.is_binary {
-                    "[Archivo binario nuevo]"
+                    t("[Archivo binario nuevo]", "[New binary file]")
                 } else if file.skipped_limit {
-                    "[Vista previa omitida: límite de archivos sin seguimiento]"
+                    t(
+                        "[Vista previa omitida: límite de archivos sin seguimiento]",
+                        "[Preview skipped: untracked files limit]",
+                    )
                 } else {
-                    "[Archivo nuevo demasiado grande para previsualizar (>512 KB)]"
+                    t(
+                        "[Archivo nuevo demasiado grande para previsualizar (>512 KB)]",
+                        "[New file too large to preview (>512 KB)]",
+                    )
                 };
                 let rows = vec![SideBySideRow {
                     left_num: None,

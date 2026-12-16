@@ -5,6 +5,7 @@ use eframe::egui::text::LayoutJob;
 use eframe::egui::{Color32, FontId, Rect, RichText, Stroke, TextFormat};
 
 use crate::diff_parser::{DiffSegment, FileDiff, RowType, UnifiedRow};
+use crate::i18n::{self, t};
 use crate::icons;
 use crate::theme::ThemePalette;
 
@@ -18,6 +19,11 @@ pub enum DiffCardAction {
     StageFile(String),
     UnstageFile(String),
     DiscardFile { path: String, is_untracked: bool },
+    ResolveConflict(String),
+}
+
+fn is_conflicted_status(status: &str) -> bool {
+    matches!(status, "UU" | "AA" | "DD" | "AU" | "UA" | "DU" | "UD")
 }
 
 #[derive(Clone, Copy)]
@@ -150,8 +156,11 @@ pub fn append_with_search_highlights(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_cell_job(
     text: &str,
+    row_type: RowType,
+    lang: crate::syntax::SyntaxLang,
     fg: Color32,
     inline_bg: Color32,
     parts: Option<&[DiffSegment]>,
@@ -169,6 +178,15 @@ fn build_cell_job(
             };
             append_with_search_highlights(&mut job, &seg.text, &font_id, fg, bg, search, pal);
         }
+    } else if row_type == RowType::Ctx && lang != crate::syntax::SyntaxLang::Plain {
+        crate::syntax::append_syntax_highlighted_line(
+            &mut job,
+            text,
+            lang,
+            &font_id,
+            search,
+            pal,
+        );
     } else {
         append_with_search_highlights(
             &mut job,
@@ -205,6 +223,7 @@ pub fn render_file_cards(
 
     for file in files {
         let card_key = (file.is_staged, file.file_path.clone());
+        let is_conflicted = is_conflicted_status(&file.status);
         let is_collapsed = *collapsed.get(&card_key).unwrap_or(&opts.default_collapsed);
         let search_matches = if !search.query.is_empty() {
             if let Some(counts) = opts.search_match_counts {
@@ -248,16 +267,16 @@ pub fn render_file_cards(
                                             icons::COPY.to_string()
                                         }
                                     } else if is_copied {
-                                        format!("{} Copiado", icons::CHECK)
+                                        format!("{} {}", icons::CHECK, t("Copiado", "Copied"))
                                     } else {
-                                        format!("{} Copiar", icons::COPY)
+                                        format!("{} {}", icons::COPY, t("Copiar", "Copy"))
                                     };
                                     if ui
                                         .small_button(copy_label)
                                         .on_hover_text(if is_copied {
-                                            "Ruta copiada"
+                                            t("Ruta copiada", "Path copied")
                                         } else {
-                                            "Copiar ruta del archivo"
+                                            t("Copiar ruta del archivo", "Copy file path")
                                         })
                                         .clicked()
                                     {
@@ -267,11 +286,17 @@ pub fn render_file_cards(
                                     let folder_label = if opts.compact_buttons {
                                         icons::FOLDER.to_string()
                                     } else {
-                                        format!("{} Carpeta", icons::FOLDER)
+                                        format!("{} {}", icons::FOLDER, t("Carpeta", "Folder"))
                                     };
+                                    #[cfg(target_os = "macos")]
+                                    let folder_hover = t("Mostrar archivo en Finder", "Show file in Finder");
+                                    #[cfg(target_os = "windows")]
+                                    let folder_hover = t("Mostrar archivo en el Explorador", "Show file in Explorer");
+                                    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+                                    let folder_hover = t("Mostrar archivo en carpeta", "Show file in folder");
                                     if ui
                                         .small_button(folder_label)
-                                        .on_hover_text("Mostrar archivo en el Explorador")
+                                        .on_hover_text(folder_hover)
                                         .clicked()
                                     {
                                         action = Some(DiffCardAction::OpenExplorer(
@@ -284,12 +309,14 @@ pub fn render_file_cards(
                                         } else {
                                             format!("{} {ed_name}", icons::LINK_EXTERNAL)
                                         };
+                                        let ed_hover = if i18n::is_es() {
+                                            format!("Abrir {} en {ed_name}", file.file_path)
+                                        } else {
+                                            format!("Open {} in {ed_name}", file.file_path)
+                                        };
                                         if ui
                                             .small_button(ed_btn_label)
-                                            .on_hover_text(format!(
-                                                "Abrir {} en {ed_name}",
-                                                file.file_path
-                                            ))
+                                            .on_hover_text(ed_hover)
                                             .clicked()
                                         {
                                             action = Some(DiffCardAction::OpenInEditor(
@@ -301,14 +328,17 @@ pub fn render_file_cards(
                                         let discard_label = if opts.compact_buttons {
                                             icons::DISCARD.to_string()
                                         } else {
-                                            format!("{} Descartar", icons::DISCARD)
+                                            format!("{} {}", icons::DISCARD, t("Descartar", "Discard"))
                                         };
                                         if ui
                                             .add_enabled(
                                                 !opts.git_action_busy,
                                                 egui::Button::new(discard_label).small(),
                                             )
-                                            .on_hover_text("Descartar cambios locales de este archivo")
+                                            .on_hover_text(t(
+                                                "Descartar cambios locales de este archivo",
+                                                "Discard local changes for this file",
+                                            ))
                                             .clicked()
                                         {
                                             action = Some(DiffCardAction::DiscardFile {
@@ -317,19 +347,52 @@ pub fn render_file_cards(
                                             });
                                         }
                                     }
-                                    if opts.show_stage_actions {
+                                    if is_conflicted {
+                                        let resolve_label = if opts.compact_buttons {
+                                            format!("{} {}", icons::WARNING, t("Resolver", "Resolve"))
+                                        } else {
+                                            format!(
+                                                "{} {}",
+                                                icons::WARNING,
+                                                t("Resolver conflicto", "Resolve conflict")
+                                            )
+                                        };
+                                        if ui
+                                            .add(
+                                                egui::Button::new(
+                                                    RichText::new(resolve_label)
+                                                        .strong()
+                                                        .color(pal.warn_box_fg),
+                                                )
+                                                .fill(pal.warn_box_bg)
+                                                .small(),
+                                            )
+                                            .on_hover_text(t(
+                                                "Abrir este archivo en el resolvedor de conflictos",
+                                                "Open this file in the conflict resolver",
+                                            ))
+                                            .clicked()
+                                        {
+                                            action = Some(DiffCardAction::ResolveConflict(
+                                                file.file_path.clone(),
+                                            ));
+                                        }
+                                    } else if opts.show_stage_actions {
                                         if file.is_staged {
                                             let unstage_label = if opts.compact_buttons {
                                                 icons::REMOVE.to_string()
                                             } else {
-                                                format!("{} Quitar", icons::REMOVE)
+                                                format!("{} {}", icons::REMOVE, t("Quitar", "Unstage"))
                                             };
                                             if ui
                                                 .add_enabled(
                                                     !opts.git_action_busy,
                                                     egui::Button::new(unstage_label).small(),
                                                 )
-                                                .on_hover_text("Quitar de preparados (unstage)")
+                                                .on_hover_text(t(
+                                                    "Quitar de preparados (unstage)",
+                                                    "Remove from staged (unstage)",
+                                                ))
                                                 .clicked()
                                             {
                                                 action = Some(DiffCardAction::UnstageFile(
@@ -340,14 +403,17 @@ pub fn render_file_cards(
                                             let stage_label = if opts.compact_buttons {
                                                 icons::ADD.to_string()
                                             } else {
-                                                format!("{} Agregar", icons::ADD)
+                                                format!("{} {}", icons::ADD, t("Agregar", "Stage"))
                                             };
                                             if ui
                                                 .add_enabled(
                                                     !opts.git_action_busy,
                                                     egui::Button::new(stage_label).small(),
                                                 )
-                                                .on_hover_text("Agregar al stage (git add)")
+                                                .on_hover_text(t(
+                                                    "Agregar al stage (git add)",
+                                                    "Add to stage (git add)",
+                                                ))
                                                 .clicked()
                                             {
                                                 action = Some(DiffCardAction::StageFile(
@@ -361,8 +427,10 @@ pub fn render_file_cards(
                                     if search_matches > 0 {
                                         let match_text = if opts.compact_buttons {
                                             format!("{search_matches}")
-                                        } else {
+                                        } else if i18n::is_es() {
                                             format!("{search_matches} coinc.")
+                                        } else {
+                                            format!("{search_matches} match(es)")
                                         };
                                         ui.label(
                                             RichText::new(match_text)
@@ -413,7 +481,15 @@ pub fn render_file_cards(
                                                     .strong()
                                                     .color(status_color),
                                             );
-                                            if opts.show_stage_actions && file.is_staged {
+                                            if is_conflicted {
+                                                ui.label(
+                                                    RichText::new(t("Conflicto", "Conflict"))
+                                                        .small()
+                                                        .strong()
+                                                        .color(pal.warn_box_fg)
+                                                        .background_color(pal.warn_box_bg),
+                                                );
+                                            } else if opts.show_stage_actions && file.is_staged {
                                                 ui.label(
                                                     RichText::new("Staged")
                                                         .small()
@@ -448,9 +524,9 @@ pub fn render_file_cards(
 
                 if !is_collapsed {
                     let (eff_left, eff_right) = if file.is_staged {
-                        ("HEAD", "Preparado (Staged)")
+                        ("HEAD", t("Preparado (Staged)", "Staged"))
                     } else if file.status == "??" {
-                        ("Archivo nuevo (no existía)", opts.right_title)
+                        (t("Archivo nuevo (no existía)", "New file (untracked)"), opts.right_title)
                     } else {
                         (opts.left_title, opts.right_title)
                     };
@@ -461,7 +537,8 @@ pub fn render_file_cards(
                             ui.add_space(8.0);
                             ui.label(
                                 RichText::new(format!(
-                                    "{eff_left}  →  {eff_right}  (Vista unificada)"
+                                    "{eff_left}  →  {eff_right}  {}",
+                                    t("(Vista unificada)", "(Unified view)")
                                 ))
                                 .small()
                                 .strong()
@@ -604,6 +681,7 @@ fn render_virtualized_rows(
 
     let div_stroke = Stroke::new(1.0_f32, pal.divider);
     let mut num_buf = [0u8; 16];
+    let lang = crate::syntax::detect_language(&file.file_path);
 
     for row in &file.rows[first_row..last_row] {
         let (row_rect, _) =
@@ -634,6 +712,8 @@ fn render_virtualized_rows(
             &mut num_buf,
             row.left_num,
             &row.left_text,
+            row.left_type,
+            lang,
             left_fg,
             left_inline,
             row.left_parts.as_deref(),
@@ -646,6 +726,8 @@ fn render_virtualized_rows(
             &mut num_buf,
             row.right_num,
             &row.right_text,
+            row.right_type,
+            lang,
             right_fg,
             right_inline,
             row.right_parts.as_deref(),
@@ -669,6 +751,8 @@ fn render_virtual_cell(
     num_buf: &mut [u8; 16],
     line_num: Option<usize>,
     text: &str,
+    row_type: RowType,
+    lang: crate::syntax::SyntaxLang,
     fg: Color32,
     inline_bg: Color32,
     parts: Option<&[DiffSegment]>,
@@ -690,7 +774,7 @@ fn render_virtual_cell(
             .color(pal.line_num_fg),
     );
 
-    let job = build_cell_job(text, fg, inline_bg, parts, search, pal);
+    let job = build_cell_job(text, row_type, lang, fg, inline_bg, parts, search, pal);
     cell_ui.add(egui::Label::new(job).extend());
 }
 
@@ -731,6 +815,7 @@ fn render_virtualized_unified_rows(
 
     let mut old_buf = [0u8; 16];
     let mut new_buf = [0u8; 16];
+    let lang = crate::syntax::detect_language(&file.file_path);
 
     for row in &file.unified_rows[first_row..last_row] {
         let (row_rect, _) =
@@ -769,6 +854,8 @@ fn render_virtualized_unified_rows(
 
         let job = build_cell_job(
             &row.text,
+            row.row_type,
+            lang,
             fg,
             inline_bg,
             row.parts.as_deref(),
@@ -805,6 +892,7 @@ fn render_wrapped_unified_rows(
 
     let mut old_buf = [0u8; 16];
     let mut new_buf = [0u8; 16];
+    let lang = crate::syntax::detect_language(&file.file_path);
 
     for row in &file.unified_rows[..limit] {
         render_wrapped_unified_row(
@@ -813,6 +901,7 @@ fn render_wrapped_unified_rows(
             &mut old_buf,
             &mut new_buf,
             row,
+            lang,
             pal,
             search,
         );
@@ -821,21 +910,25 @@ fn render_wrapped_unified_rows(
     if limit < total_rows {
         let remaining = total_rows - limit;
         ui.add_space(4.0);
-        if ui
-            .button(format!("Mostrar todas las líneas ({remaining} restantes)"))
-            .clicked()
-        {
+        let btn_text = if i18n::is_es() {
+            format!("Mostrar todas las líneas ({remaining} restantes)")
+        } else {
+            format!("Show all lines ({remaining} remaining)")
+        };
+        if ui.button(btn_text).clicked() {
             expanded_large_files.insert(card_key);
         }
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_wrapped_unified_row(
     ui: &mut egui::Ui,
     row_w: f32,
     old_buf: &mut [u8; 16],
     new_buf: &mut [u8; 16],
     row: &UnifiedRow,
+    lang: crate::syntax::SyntaxLang,
     pal: &ThemePalette,
     search: SearchHighlight<'_>,
 ) {
@@ -871,6 +964,8 @@ fn render_wrapped_unified_row(
 
             let job = build_cell_job(
                 &row.text,
+                row.row_type,
+                lang,
                 fg,
                 inline_bg,
                 row.parts.as_deref(),
@@ -906,6 +1001,7 @@ fn render_wrapped_rows(
     };
 
     let mut num_buf = [0u8; 16];
+    let lang = crate::syntax::detect_language(&file.file_path);
 
     for row in &file.rows[..limit] {
         ui.horizontal(|ui| {
@@ -917,6 +1013,7 @@ fn render_wrapped_rows(
                 row.left_num,
                 &row.left_text,
                 row.left_type,
+                lang,
                 row.left_parts.as_deref(),
                 search,
                 pal,
@@ -929,6 +1026,7 @@ fn render_wrapped_rows(
                 row.right_num,
                 &row.right_text,
                 row.right_type,
+                lang,
                 row.right_parts.as_deref(),
                 search,
                 pal,
@@ -939,10 +1037,12 @@ fn render_wrapped_rows(
     if limit < total_rows {
         let remaining = total_rows - limit;
         ui.add_space(4.0);
-        if ui
-            .button(format!("Mostrar todas las líneas ({remaining} restantes)"))
-            .clicked()
-        {
+        let btn_text = if i18n::is_es() {
+            format!("Mostrar todas las líneas ({remaining} restantes)")
+        } else {
+            format!("Show all lines ({remaining} remaining)")
+        };
+        if ui.button(btn_text).clicked() {
             expanded_large_files.insert(card_key);
         }
     }
@@ -956,6 +1056,7 @@ fn render_wrapped_cell(
     line_num: Option<usize>,
     text: &str,
     row_type: RowType,
+    lang: crate::syntax::SyntaxLang,
     parts: Option<&[DiffSegment]>,
     search: SearchHighlight<'_>,
     pal: &ThemePalette,
@@ -983,7 +1084,7 @@ fn render_wrapped_cell(
                     .color(pal.line_num_fg),
             );
 
-            let job = build_cell_job(text, fg, inline_bg, parts, search, pal);
+            let job = build_cell_job(text, row_type, lang, fg, inline_bg, parts, search, pal);
             ui.add(egui::Label::new(job).wrap());
         },
     );

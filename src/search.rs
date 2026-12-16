@@ -1,5 +1,7 @@
 use std::collections::HashMap;
+use std::fs::File;
 use std::io::{BufRead, BufReader, Read};
+use std::path::{Component, Path};
 use std::process::{Command, Stdio};
 use std::time::Instant;
 
@@ -7,11 +9,132 @@ use std::time::Instant;
 use std::os::windows::process::CommandExt;
 
 use crate::diff_parser::{FileDiff, RowType};
+use crate::i18n::t;
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 
 pub const MAX_SEARCH_RESULTS: usize = 500;
+pub const MAX_PREVIEW_BYTES: usize = 2 * 1024 * 1024;
+const BINARY_SNIFF_BYTES: usize = 8192;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FilePreviewContent {
+    Lines {
+        lines: Vec<String>,
+        truncated_bytes: bool,
+    },
+    Binary {
+        byte_len: u64,
+    },
+    Missing,
+    Error(String),
+}
+
+#[derive(Clone, Debug)]
+pub struct FilePreviewData {
+    pub repo_path: String,
+    pub rel_path: String,
+    pub content: FilePreviewContent,
+}
+
+/// Safely loads a read-only file preview up to `MAX_PREVIEW_BYTES`, preventing path traversal and binary dumps.
+pub fn load_file_preview(repo_path: &str, rel_path: &str) -> FilePreviewData {
+    let make_res = |content: FilePreviewContent| FilePreviewData {
+        repo_path: repo_path.to_string(),
+        rel_path: rel_path.to_string(),
+        content,
+    };
+
+    let rel = rel_path.trim();
+    if rel.is_empty() {
+        return make_res(FilePreviewContent::Error(
+            t("Ruta de archivo inválida.", "Invalid file path.").to_string(),
+        ));
+    }
+
+    let rel_p = Path::new(rel);
+    if rel_p.is_absolute()
+        || rel_p.components().any(|c| {
+            matches!(
+                c,
+                Component::ParentDir | Component::RootDir | Component::Prefix(_)
+            )
+        })
+    {
+        return make_res(FilePreviewContent::Error(
+            t("Ruta de archivo inválida.", "Invalid file path.").to_string(),
+        ));
+    }
+
+    let full = Path::new(repo_path).join(rel_p);
+    if !full.exists() {
+        return make_res(FilePreviewContent::Missing);
+    }
+
+    let Ok(canon_repo) = std::fs::canonicalize(repo_path) else {
+        return make_res(FilePreviewContent::Error(
+            t(
+                "No se pudo resolver la carpeta del repositorio.",
+                "Failed to resolve repository directory.",
+            )
+            .to_string(),
+        ));
+    };
+    let Ok(canon_full) = std::fs::canonicalize(&full) else {
+        return make_res(FilePreviewContent::Error(
+            t(
+                "No se pudo resolver la ruta del archivo.",
+                "Failed to resolve file path.",
+            )
+            .to_string(),
+        ));
+    };
+    if !canon_full.starts_with(&canon_repo) {
+        return make_res(FilePreviewContent::Error(
+            t(
+                "Acceso denegado: la ruta apunta fuera del repositorio.",
+                "Access denied: path points outside the repository.",
+            )
+            .to_string(),
+        ));
+    }
+
+    let file = match File::open(&canon_full) {
+        Ok(f) => f,
+        Err(e) => return make_res(FilePreviewContent::Error(e.to_string())),
+    };
+    let byte_len = file.metadata().map(|m| m.len()).unwrap_or(0);
+
+    let mut buf = Vec::with_capacity(byte_len.min(MAX_PREVIEW_BYTES as u64) as usize + 1);
+    if let Err(e) = file
+        .take((MAX_PREVIEW_BYTES + 1) as u64)
+        .read_to_end(&mut buf)
+    {
+        return make_res(FilePreviewContent::Error(e.to_string()));
+    }
+
+    let sniff_len = buf.len().min(BINARY_SNIFF_BYTES);
+    if buf[..sniff_len].contains(&0u8) {
+        return make_res(FilePreviewContent::Binary { byte_len });
+    }
+
+    let truncated_bytes = buf.len() > MAX_PREVIEW_BYTES;
+    if truncated_bytes {
+        buf.truncate(MAX_PREVIEW_BYTES);
+    }
+
+    let text = String::from_utf8_lossy(&buf);
+    let lines = text
+        .lines()
+        .map(|l| l.trim_end_matches('\r').to_string())
+        .collect();
+
+    make_res(FilePreviewContent::Lines {
+        lines,
+        truncated_bytes,
+    })
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub enum SearchScope {
@@ -28,12 +151,356 @@ pub enum DiffLineFilter {
     DeletedOnly,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct SearchOptions {
     pub scope: SearchScope,
     pub case_sensitive: bool,
     pub whole_word: bool,
     pub diff_line_filter: DiffLineFilter,
+    pub exclude_patterns: String,
+    pub exclude_enabled: bool,
+}
+
+impl Default for SearchOptions {
+    fn default() -> Self {
+        Self {
+            scope: SearchScope::DiffOnly,
+            case_sensitive: false,
+            whole_word: false,
+            diff_line_filter: DiffLineFilter::All,
+            exclude_patterns: String::new(),
+            exclude_enabled: true,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GlobToken {
+    Literal(char),
+    AnyNonSlash,
+    StarNonSlash,
+    DoubleStar,
+    DoubleStarSlash,
+}
+
+fn compile_glob_tokens(pattern: &str) -> Vec<GlobToken> {
+    let chars: Vec<char> = pattern.chars().collect();
+    let mut tokens = Vec::with_capacity(chars.len());
+    let mut i = 0;
+    while i < chars.len() {
+        match chars[i] {
+            '*' => {
+                if i + 1 < chars.len() && chars[i + 1] == '*' {
+                    while i + 1 < chars.len() && chars[i + 1] == '*' {
+                        i += 1;
+                    }
+                    if i + 1 < chars.len() && chars[i + 1] == '/' {
+                        tokens.push(GlobToken::DoubleStarSlash);
+                        i += 2;
+                    } else {
+                        tokens.push(GlobToken::DoubleStar);
+                        i += 1;
+                    }
+                } else {
+                    tokens.push(GlobToken::StarNonSlash);
+                    i += 1;
+                }
+            }
+            '?' => {
+                tokens.push(GlobToken::AnyNonSlash);
+                i += 1;
+            }
+            ch => {
+                tokens.push(GlobToken::Literal(ch));
+                i += 1;
+            }
+        }
+    }
+    tokens
+}
+
+/// Iterative O(P * T) glob matcher supporting `*`, `?`, `**`, and `**/`.
+pub fn glob_match(pattern: &str, text: &str) -> bool {
+    let tokens = compile_glob_tokens(pattern);
+    let t: Vec<char> = text.chars().collect();
+    let pn = tokens.len();
+    let tn = t.len();
+
+    let mut dp = vec![vec![false; tn + 1]; pn + 1];
+    dp[0][0] = true;
+
+    for pi in 0..pn {
+        let tok = tokens[pi];
+        for ti in 0..=tn {
+            if !dp[pi][ti] {
+                continue;
+            }
+            match tok {
+                GlobToken::DoubleStarSlash => {
+                    dp[pi + 1][ti] = true;
+                    for (k, &ch) in t.iter().enumerate().skip(ti) {
+                        if ch == '/' {
+                            dp[pi + 1][k + 1] = true;
+                        }
+                    }
+                }
+                GlobToken::DoubleStar => {
+                    dp[pi + 1][ti] = true;
+                    if ti < tn {
+                        dp[pi][ti + 1] = true;
+                    }
+                }
+                GlobToken::StarNonSlash => {
+                    dp[pi + 1][ti] = true;
+                    if ti < tn && t[ti] != '/' {
+                        dp[pi][ti + 1] = true;
+                    }
+                }
+                GlobToken::AnyNonSlash => {
+                    if ti < tn && t[ti] != '/' {
+                        dp[pi + 1][ti + 1] = true;
+                    }
+                }
+                GlobToken::Literal(ch) => {
+                    if ti < tn && t[ti] == ch {
+                        dp[pi + 1][ti + 1] = true;
+                    }
+                }
+            }
+        }
+    }
+
+    dp[pn][tn]
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ExcludeRule {
+    DirSegment(String),
+    DirSubpath { dir: String, anchored: bool },
+    GlobPath(Vec<String>),
+    GlobName(String),
+    PathFragment { path: String, anchored: bool },
+    Extension(String),
+    DottedSuffix(String),
+    SmartKeyword(String),
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ExcludeMatcher {
+    rules: Vec<ExcludeRule>,
+}
+
+fn normalize_rel_path(raw: &str) -> String {
+    let mut s = raw.trim().replace('\\', "/");
+    while let Some(rest) = s.strip_prefix("./") {
+        s = rest.to_string();
+    }
+    s.trim_start_matches('/').to_string()
+}
+
+fn extract_smart_tokens(original_path: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut cur = String::new();
+    let chars: Vec<char> = original_path.chars().collect();
+
+    for (idx, &ch) in chars.iter().enumerate() {
+        if matches!(ch, '/' | '\\' | '.' | '-' | '_' | ' ') {
+            if !cur.is_empty() {
+                tokens.push(cur.to_lowercase());
+                cur.clear();
+            }
+            continue;
+        }
+
+        if !cur.is_empty() {
+            let prev = chars[idx - 1];
+            let next = chars.get(idx + 1).copied();
+            let is_lower_or_digit_to_upper =
+                (prev.is_lowercase() || prev.is_numeric()) && ch.is_uppercase();
+            let is_acronym_end =
+                prev.is_uppercase() && ch.is_uppercase() && next.is_some_and(char::is_lowercase);
+            if is_lower_or_digit_to_upper || is_acronym_end {
+                tokens.push(cur.to_lowercase());
+                cur.clear();
+            }
+        }
+        cur.push(ch);
+    }
+
+    if !cur.is_empty() {
+        tokens.push(cur.to_lowercase());
+    }
+    tokens
+}
+
+impl ExcludeMatcher {
+    pub fn compile(raw: &str) -> Self {
+        let mut rules = Vec::new();
+        for piece in raw.split([',', ';', '\n']) {
+            let normalized = piece.trim().replace('\\', "/").to_lowercase();
+            if normalized.is_empty() {
+                continue;
+            }
+
+            if let Some(dir_raw) = normalized.strip_suffix('/') {
+                let mut d = dir_raw;
+                while let Some(rest) = d.strip_prefix("./") {
+                    d = rest;
+                }
+                let anchored = d.starts_with('/');
+                let d = d.trim_matches('/');
+                if d.is_empty() {
+                    continue;
+                }
+                if d.contains('*') || d.contains('?') {
+                    let pats = if anchored {
+                        vec![format!("{d}/**")]
+                    } else {
+                        vec![format!("{d}/**"), format!("**/{d}/**")]
+                    };
+                    rules.push(ExcludeRule::GlobPath(pats));
+                } else if d.contains('/') {
+                    rules.push(ExcludeRule::DirSubpath {
+                        dir: d.to_string(),
+                        anchored,
+                    });
+                } else {
+                    rules.push(ExcludeRule::DirSegment(d.to_string()));
+                }
+                continue;
+            }
+
+            let mut pat = normalized.as_str();
+            while let Some(rest) = pat.strip_prefix("./") {
+                pat = rest;
+            }
+            if pat.is_empty() {
+                continue;
+            }
+
+            if pat.contains('*') || pat.contains('?') {
+                if pat.contains('/') {
+                    let anchored = pat.starts_with('/');
+                    let cleaned = pat.trim_start_matches('/');
+                    if cleaned.is_empty() {
+                        continue;
+                    }
+                    let pats = if anchored {
+                        vec![cleaned.to_string()]
+                    } else {
+                        vec![cleaned.to_string(), format!("**/{cleaned}")]
+                    };
+                    rules.push(ExcludeRule::GlobPath(pats));
+                } else {
+                    rules.push(ExcludeRule::GlobName(pat.to_string()));
+                }
+                continue;
+            }
+
+            if pat.contains('/') {
+                let anchored = pat.starts_with('/');
+                let cleaned = pat.trim_matches('/');
+                if cleaned.is_empty() {
+                    continue;
+                }
+                rules.push(ExcludeRule::PathFragment {
+                    path: cleaned.to_string(),
+                    anchored,
+                });
+                continue;
+            }
+
+            if pat.starts_with('.') {
+                rules.push(ExcludeRule::Extension(pat.to_string()));
+            } else if pat.contains('.') {
+                rules.push(ExcludeRule::DottedSuffix(pat.to_string()));
+            } else {
+                rules.push(ExcludeRule::SmartKeyword(pat.to_string()));
+            }
+        }
+        Self { rules }
+    }
+
+    pub fn from_options(options: &SearchOptions) -> Self {
+        if !options.exclude_enabled {
+            return Self::default();
+        }
+        Self::compile(&options.exclude_patterns)
+    }
+
+    pub fn rule_count(&self) -> usize {
+        self.rules.len()
+    }
+
+    #[cfg(test)]
+    pub fn is_empty(&self) -> bool {
+        self.rules.is_empty()
+    }
+
+    pub fn is_excluded(&self, rel_path: &str) -> bool {
+        if self.rules.is_empty() {
+            return false;
+        }
+        let norm_orig = normalize_rel_path(rel_path);
+        if norm_orig.is_empty() {
+            return false;
+        }
+        let path_lower = norm_orig.to_lowercase();
+        let file_name = path_lower.rsplit('/').next().unwrap_or(path_lower.as_str());
+        let mut smart_tokens: Option<Vec<String>> = None;
+
+        for rule in &self.rules {
+            let matched = match rule {
+                ExcludeRule::DirSegment(dir) => {
+                    if let Some((parent, _)) = path_lower.rsplit_once('/') {
+                        parent.split('/').any(|seg| seg == dir)
+                    } else {
+                        false
+                    }
+                }
+                ExcludeRule::DirSubpath { dir, anchored } => {
+                    let prefix = format!("{dir}/");
+                    path_lower.starts_with(&prefix)
+                        || (!anchored && path_lower.contains(&format!("/{dir}/")))
+                }
+                ExcludeRule::GlobPath(pats) => pats.iter().any(|p| glob_match(p, &path_lower)),
+                ExcludeRule::GlobName(pat) => glob_match(pat, file_name),
+                ExcludeRule::PathFragment { path, anchored } => {
+                    if *anchored {
+                        path_lower == *path || path_lower.starts_with(&format!("{path}/"))
+                    } else {
+                        path_lower == *path
+                            || path_lower.starts_with(&format!("{path}/"))
+                            || path_lower.contains(&format!("/{path}/"))
+                            || path_lower.ends_with(&format!("/{path}"))
+                    }
+                }
+                ExcludeRule::Extension(ext) => file_name.ends_with(ext),
+                ExcludeRule::DottedSuffix(sfx) => {
+                    file_name == *sfx
+                        || file_name.ends_with(&format!(".{sfx}"))
+                        || file_name.ends_with(&format!("_{sfx}"))
+                        || file_name.ends_with(&format!("-{sfx}"))
+                }
+                ExcludeRule::SmartKeyword(kw) => {
+                    if file_name == *kw {
+                        true
+                    } else {
+                        let toks = smart_tokens
+                            .get_or_insert_with(|| extract_smart_tokens(&norm_orig));
+                        let plural = (kw.len() >= 3).then(|| format!("{kw}s"));
+                        toks.iter().any(|tok| {
+                            tok == kw || plural.as_deref().is_some_and(|p| tok == p)
+                        })
+                    }
+                }
+            };
+            if matched {
+                return true;
+            }
+        }
+        false
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -258,10 +725,11 @@ pub fn search_in_diffs(
 ) -> (TextSearchResults, HashMap<(bool, String), usize>) {
     let started = Instant::now();
     let trimmed_query = query.trim();
+    let exclude = ExcludeMatcher::from_options(options);
     let mut per_file_counts: HashMap<(bool, String), usize> = HashMap::new();
     let mut results = TextSearchResults {
         query: trimmed_query.to_string(),
-        options: *options,
+        options: options.clone(),
         ..Default::default()
     };
 
@@ -270,6 +738,9 @@ pub fn search_in_diffs(
     }
 
     for file in diffs {
+        if exclude.is_excluded(&file.file_path) {
+            continue;
+        }
         let mut file_total = 0usize;
         let mut group_matches = Vec::new();
 
@@ -364,9 +835,10 @@ pub fn search_in_repo(
 ) -> TextSearchResults {
     let started = Instant::now();
     let trimmed_query = query.trim();
+    let exclude = ExcludeMatcher::from_options(options);
     let mut results = TextSearchResults {
         query: trimmed_query.to_string(),
-        options: *options,
+        options: options.clone(),
         ..Default::default()
     };
 
@@ -427,6 +899,10 @@ pub fn search_in_repo(
                     else {
                         continue;
                     };
+
+                    if exclude.is_excluded(&file_path) {
+                        continue;
+                    }
 
                     if results.total_matches >= MAX_SEARCH_RESULTS {
                         results.truncated = true;
@@ -617,6 +1093,7 @@ index 1111111..2222222 100644
                 case_sensitive: false,
                 whole_word: false,
                 diff_line_filter: DiffLineFilter::All,
+                ..Default::default()
             },
             &diff_files,
         );
@@ -638,6 +1115,7 @@ index 1111111..2222222 100644
                 case_sensitive: true,
                 whole_word: true,
                 diff_line_filter: DiffLineFilter::All,
+                ..Default::default()
             },
             &diff_files,
         );
@@ -655,6 +1133,210 @@ index 1111111..2222222 100644
         );
         assert!(res_zero.error.is_none());
         assert_eq!(res_zero.total_matches, 0);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn exclude_matcher_handles_keywords_globs_extensions_and_dirs() {
+        let matcher = ExcludeMatcher::compile(
+            "spec, mock; *.json\n dist/, src/generated/, *.snap, spec.ts; **/internal/**",
+        );
+        assert_eq!(matcher.rule_count(), 8);
+        assert!(!matcher.is_empty());
+
+        // Smart keywords: exact tokens, CamelCase, plurals, but no substring false positives
+        assert!(matcher.is_excluded("src/user.spec.ts"));
+        assert!(matcher.is_excluded("src/user_spec.rs"));
+        assert!(matcher.is_excluded("src/userSpec.ts"));
+        assert!(matcher.is_excluded("specs/login.js"));
+        assert!(matcher.is_excluded("src/api.mock.ts"));
+        assert!(matcher.is_excluded("src/userMockData.ts"));
+        assert!(matcher.is_excluded("__mocks__/api.ts"));
+        assert!(!matcher.is_excluded("src/inspector.ts"));
+        assert!(!matcher.is_excluded("src/aspect.rs"));
+        assert!(!matcher.is_excluded("src/hammock.ts"));
+
+        // Globs & extensions & dotted suffixes
+        assert!(matcher.is_excluded("package.json"));
+        assert!(matcher.is_excluded("config/tsconfig.json"));
+        assert!(!matcher.is_excluded("src/json_parser.rs"));
+        assert!(matcher.is_excluded("tests/ui.snap"));
+        assert!(matcher.is_excluded("src/login.spec.ts"));
+
+        // Directories & glob paths
+        assert!(matcher.is_excluded("dist/app.js"));
+        assert!(matcher.is_excluded("packages/web/dist/index.js"));
+        assert!(!matcher.is_excluded("src/dist.ts"));
+        assert!(matcher.is_excluded("src/generated/types.rs"));
+        assert!(matcher.is_excluded("app/internal/secret.rs"));
+        assert!(!matcher.is_excluded("src/main.rs"));
+
+        // Disabled toggle produces empty matcher
+        let paused = ExcludeMatcher::from_options(&SearchOptions {
+            exclude_patterns: "spec, mock".to_string(),
+            exclude_enabled: false,
+            ..Default::default()
+        });
+        assert!(paused.is_empty());
+        assert!(!paused.is_excluded("src/user.spec.ts"));
+    }
+
+    #[test]
+    fn search_in_diffs_respects_exclude_patterns_and_toggle() {
+        let raw = "\
+diff --git a/src/app.ts b/src/app.ts
+index 1111111..2222222 100644
+--- a/src/app.ts
++++ b/src/app.ts
+@@ -1 +1 @@
+-const old = findTarget();
++const next = findTarget();
+diff --git a/src/app.spec.ts b/src/app.spec.ts
+index 1111111..2222222 100644
+--- a/src/app.spec.ts
++++ b/src/app.spec.ts
+@@ -1 +1 @@
+-expect(findTarget()).toBe(1);
++expect(findTarget()).toBe(2);
+diff --git a/src/api.mock.ts b/src/api.mock.ts
+index 1111111..2222222 100644
+--- a/src/api.mock.ts
++++ b/src/api.mock.ts
+@@ -1 +1 @@
+-return findTarget();
++return findTarget();
+";
+        let diffs = parse_side_by_side_diff(raw, &HashMap::new(), false);
+
+        let opts_excluded = SearchOptions {
+            exclude_patterns: "spec, mock".to_string(),
+            exclude_enabled: true,
+            ..Default::default()
+        };
+        let (res, counts) = search_in_diffs(&diffs, "findTarget", &opts_excluded);
+        assert_eq!(res.total_files, 1);
+        assert_eq!(res.total_matches, 2);
+        assert_eq!(res.groups[0].file_path, "src/app.ts");
+        assert!(counts.contains_key(&(false, "src/app.ts".to_string())));
+        assert!(!counts.contains_key(&(false, "src/app.spec.ts".to_string())));
+
+        let opts_paused = SearchOptions {
+            exclude_patterns: "spec, mock".to_string(),
+            exclude_enabled: false,
+            ..Default::default()
+        };
+        let (res_all, _) = search_in_diffs(&diffs, "findTarget", &opts_paused);
+        assert_eq!(res_all.total_files, 3);
+        assert_eq!(res_all.total_matches, 6);
+    }
+
+    #[test]
+    fn search_in_repo_respects_exclude_patterns_and_toggle() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(101);
+        let dir = std::env::temp_dir().join(format!("git_diff_ui_search_excl_{nonce}"));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create temp dir");
+        let repo = dir.to_string_lossy().into_owned();
+
+        run_git(&repo, &["init"]).expect("git init");
+        run_git(&repo, &["config", "user.name", "Test User"]).expect("user.name");
+        run_git(&repo, &["config", "user.email", "test@example.com"]).expect("user.email");
+
+        fs::write(dir.join("app.ts"), "export const token = 'needle_xyz';\n").expect("app.ts");
+        fs::write(dir.join("app.spec.ts"), "it('needle_xyz', () => {});\n").expect("app.spec.ts");
+        fs::write(dir.join("api.mock.ts"), "const m = 'needle_xyz';\n").expect("api.mock.ts");
+        fs::write(dir.join("data.json"), "{\"k\": \"needle_xyz\"}\n").expect("data.json");
+
+        run_git(&repo, &["add", "."]).expect("git add");
+        run_git(&repo, &["commit", "-m", "init"]).expect("git commit");
+
+        let diff_files = HashMap::new();
+        let res_excl = search_in_repo(
+            &repo,
+            "needle_xyz",
+            &SearchOptions {
+                scope: SearchScope::WholeRepo,
+                exclude_patterns: "spec, mock, *.json".to_string(),
+                exclude_enabled: true,
+                ..Default::default()
+            },
+            &diff_files,
+        );
+        assert!(res_excl.error.is_none());
+        assert_eq!(res_excl.total_files, 1);
+        assert_eq!(res_excl.total_matches, 1);
+        assert_eq!(res_excl.groups[0].file_path, "app.ts");
+
+        let res_paused = search_in_repo(
+            &repo,
+            "needle_xyz",
+            &SearchOptions {
+                scope: SearchScope::WholeRepo,
+                exclude_patterns: "spec, mock, *.json".to_string(),
+                exclude_enabled: false,
+                ..Default::default()
+            },
+            &diff_files,
+        );
+        assert!(res_paused.error.is_none());
+        assert_eq!(res_paused.total_files, 4);
+        assert_eq!(res_paused.total_matches, 4);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn load_file_preview_reads_lines_detects_binary_truncates_and_blocks_traversal() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(202);
+        let dir = std::env::temp_dir().join(format!("git_diff_ui_preview_{nonce}"));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create temp dir");
+        let repo = dir.to_string_lossy().into_owned();
+
+        fs::write(dir.join("hello.txt"), "línea uno\r\nlínea dos\nline three\n").expect("hello");
+        fs::write(dir.join("bin.dat"), b"PNG\0\x01\x02\x03").expect("bin");
+        let big = "abcd1234\n".repeat(300_000); // ~2.7 MB > MAX_PREVIEW_BYTES
+        fs::write(dir.join("huge.txt"), &big).expect("huge");
+
+        let ok = load_file_preview(&repo, "hello.txt");
+        match ok.content {
+            FilePreviewContent::Lines {
+                lines,
+                truncated_bytes,
+            } => {
+                assert!(!truncated_bytes);
+                assert_eq!(lines, vec!["línea uno", "línea dos", "line three"]);
+            }
+            other => panic!("expected Lines, got {other:?}"),
+        }
+
+        let bin = load_file_preview(&repo, "bin.dat");
+        assert!(matches!(bin.content, FilePreviewContent::Binary { byte_len: 7 }));
+
+        let huge = load_file_preview(&repo, "huge.txt");
+        match huge.content {
+            FilePreviewContent::Lines {
+                lines,
+                truncated_bytes,
+            } => {
+                assert!(truncated_bytes);
+                assert!(!lines.is_empty());
+            }
+            other => panic!("expected truncated Lines, got {other:?}"),
+        }
+
+        let missing = load_file_preview(&repo, "does_not_exist.txt");
+        assert_eq!(missing.content, FilePreviewContent::Missing);
+
+        let trav = load_file_preview(&repo, "../outside.txt");
+        assert!(matches!(trav.content, FilePreviewContent::Error(_)));
 
         let _ = fs::remove_dir_all(&dir);
     }

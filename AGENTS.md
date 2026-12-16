@@ -4,13 +4,18 @@ Guía de contexto rápido para agentes de IA que trabajen en `git_diff_ui`.
 
 ## 1. Propósito y arquitectura
 
-Aplicación de escritorio en **Rust** (`edition = "2024"`) que funciona como **visor y gestor local de cambios Git**:
+Aplicación de escritorio en **Rust** (`edition = "2024"`) que funciona como **visor y gestor de repositorios Git**:
 
-- [src/main.rs](src/main.rs): UI principal en `eframe`/`egui` (`0.31`), estado de la app, barra lateral de proyectos, visor de cambios locales, panel derecho de preparados/commit, modales de historial/detalle/rollback/stash y manejo de sesión.
-- [src/db.rs](src/db.rs): capa de persistencia en SQLite (`rusqlite 0.44` con `bundled`). Administra las tablas `settings` y `projects`, normalización de rutas en Windows y migración única desde el antiguo `config.txt`.
-- [src/git.rs](src/git.rs): ejecución de comandos `git` locales (lectura, `add`, `restore --staged`/`rm --cached`, `commit`, `log` paginado, `diff-tree`/`show`, `reset`, `revert` y `stash`, sin mostrar ventana de consola en Windows vía `CREATE_NO_WINDOW`), validación de repositorios, diálogos nativos con `rfd 0.18` y lanzamiento seguro del editor externo configurado.
-- [src/diff_parser.rs](src/diff_parser.rs): parser de diffs unificados a filas side-by-side con resaltado inline por tokens y soporte de archivos untracked.
-- [src/diff_view.rs](src/diff_view.rs): renderizado virtualizado de tarjetas de diff por archivo (`Agregar`/`Quitar`, `Carpeta` y `Copiar ruta`).
+- [src/main.rs](src/main.rs): UI principal en `eframe`/`egui` (`0.31`), estado global de la app, barra lateral de proyectos, visor de cambios locales, panel derecho de preparados/commit, banner de actividad/avisos remotos y coordinación de vistas/modales.
+- [src/search_view.rs](src/search_view.rs), [src/settings_modal.rs](src/settings_modal.rs), [src/shortcuts_modal.rs](src/shortcuts_modal.rs), [src/history_modals.rs](src/history_modals.rs) y [src/branch_modals.rs](src/branch_modals.rs): submódulos de UI para búsqueda híbrida en vista dividida con visor de código, configuración (con vista previa en vivo de temas), atajos globales, historial/stash/rollback/revert/cherry-pick y gestión de ramas/merge/pull/push.
+- [src/db.rs](src/db.rs): capa de persistencia en SQLite (`rusqlite 0.44` con `bundled`). Administra `settings` (incluyendo exclusiones de búsqueda, estado del visualizador de archivos y tema activo), `projects` y `git_shortcuts`, normalización de rutas en Windows y migración única desde el antiguo `config.txt`.
+- [src/git.rs](src/git.rs): ejecución de comandos `git` locales (`status`, `diff`, `add`, `restore --staged`/`rm --cached`, `commit`, `log` paginado y multi-rama, `diff-tree`/`show`, `reset`, `revert`, `cherry-pick`, `merge`/`rebase` estado, `stash`) y acciones de red híbridas opcionales (`fetch --prune`, `pull`, `push`, gestión remota de ramas con `GIT_TERMINAL_PROMPT=0` y timeout), sin mostrar ventana de consola en Windows vía `CREATE_NO_WINDOW`, diálogos nativos con `rfd 0.18` y lanzamiento seguro de editor externo o terminal con atajos listos para confirmar.
+- [src/diff_parser.rs](src/diff_parser.rs), [src/diff_view.rs](src/diff_view.rs) y [src/syntax.rs](src/syntax.rs): parser de diffs unificados a filas side-by-side/unificadas, renderizado virtualizado de tarjetas con sintaxis a color en líneas de contexto (`syntax_*`), y tokenizador multilenguaje sin dependencias externas.
+- [src/merge_parser.rs](src/merge_parser.rs) y [src/merge_view.rs](src/merge_view.rs): parser de marcadores de conflicto (2-way y `diff3`) preservando `CRLF`/`LF` y resolvedor interactivo en panel completo con coloreado base (`HEAD` vs entrante), resaltado al pasar el mouse (*hover preview*), edición manual, navegación por conflicto y soporte de conflictos delete/modify o binarios.
+- [src/graph_layout.rs](src/graph_layout.rs) y [src/graph_view.rs](src/graph_view.rs): cálculo de carriles DAG y vista vectorial virtualizada (**Grafo**) con curvas Bézier, filtro por alcance (`Todas`, `Solo locales`, `Rama actual`), marcadores rápidos de ramas y acciones directas (`Ver detalle`, `Cambiar`, `Merge`, `Crear rama`, `Cherry-pick`, `Revertir`, `Rollback`, `Hard Reset`).
+- [src/search.rs](src/search.rs): búsqueda híbrida de texto en diffs cargados y en todo el repositorio (`git grep`), motor de exclusión de archivos/patrones (`ExcludeMatcher`) y lector seguro de vista previa de archivos hasta `2 MB`.
+- [src/theme.rs](src/theme.rs) y [themes/](themes/README.md): paletas **Dark** y **Light**, **Theme Loader JSON** sin dependencias con herencia parcial y claves `syntax_*`, 6 *Creator Themes* integrados (`Tokyo Night`, `Dracula`, `Nord`, `Catppuccin Mocha`, `Gruvbox Dark`, `Catppuccin Latte`), importación/exportación de plantillas `.json` y cromado nativo de ventana.
+- [src/i18n.rs](src/i18n.rs): localización sin crates externos (`es`/`en`) con detección automática del idioma del SO (fallback a `en`) y selector manual en Configuración (`AppLanguage::{Auto, Es, En}`).
 - [src/icons.rs](src/icons.rs): constantes de iconografía y registro de la fuente embebida [assets/codicon.ttf](assets/codicon.ttf) (`@vscode/codicons`, ~149 KB, sin dependencias externas).
 
 ## 2. Toolchain y compiladores
@@ -27,25 +32,21 @@ Aplicación de escritorio en **Rust** (`edition = "2024"`) que funciona como **v
 ## 3. Dependencias y modo offline
 
 - **Dependencias principales**: `eframe = "0.31"`, `rusqlite = { version = "0.44", default-features = false, features = ["bundled"] }`, `rfd = { version = "0.18", default-features = false }`.
-- **Estado de red y caché**: aunque el flujo habitual del entorno es offline, `crates.io` sí es accesible en este equipo. Al agregar `rusqlite` y `rfd`, Cargo los descargó y guardó en su caché local (`%USERPROFILE%\.cargo\registry`), por lo que los builds posteriores funcionan offline con `--offline`.
-- **Carpeta `vendor/`**: pertenece a una configuración previa (solo contiene los crates anteriores a `rusqlite`/`rfd`) y **no está activa** porque `.cargo/config.toml` no define `replace-with = "vendored-sources"`. Si se necesita portabilidad 100% offline hacia otra máquina sin caché de Cargo, ejecutar `cargo vendor` para actualizar `vendor/` y añadir `[source.crates-io] replace-with = "vendored-sources"` en `.cargo/config.toml`.
+- **Estado de red y caché**: los builds y tests deben funcionar 100% offline con `--offline` usando la caché local de Cargo (`%USERPROFILE%\.cargo\registry`), sin agregar crates innecesarios.
 
 ## 4. Convenciones clave del proyecto
 
-- **Base de datos SQLite**: se guarda en `%APPDATA%\git_diff_ui\git_diff_ui.sqlite` (tablas `settings` y `projects`).
+- **Base de datos SQLite**: se guarda en `%APPDATA%\git_diff_ui\git_diff_ui.sqlite` (tablas `settings`, `projects` y `git_shortcuts`).
 - **Gestión de proyectos 1 a 1**: el usuario agrega repositorios uno por uno (`+ Agregar proyecto`) con alias, etiqueta y color identificativo. No existe escaneo automático de carpetas ni modos paralelos.
-- **Sesión**: `remember_session` (activo por defecto) guarda `last_opened_project_id` al abrir un proyecto y al cerrar la ventana (`on_exit`), restaurando el último proyecto al iniciar si aún existe en disco.
-- **Editor externo**: configurable desde `Configuración` (`Ninguno`, `VS Code`, `Cursor`, `Zed`, `Sublime Text`, `Personalizado`). Por defecto es `Ninguno` (sin botón); cuando está configurado aparece **un único botón en la topbar** del proyecto activo.
-- **Operaciones Git locales seguras**: soporta staging por archivo (`git add`), unstage (`git restore --staged` / `git rm --cached` en HEAD inicial), `git commit` local, historial paginado (`log_page_size`), detalle/diff de commits, `revert` seguro y `rollback` (`git reset` `--soft`/`--mixed`/`--hard` con respaldo automático en `git stash` y gestión para reaplicarlos). No implementar operaciones remotas (`push`, `pull`, `fetch`, etc.) ni pasar argumentos de shell concatenados al abrir editores.
+- **Sesión e idioma**: `remember_session` (activo por defecto) guarda `last_opened_project_id` al abrir/cerrar; `language` (`Auto` por defecto) detecta el idioma del sistema (`es` o fallback `en`) sin mutar el estado global desde tests paralelos.
+- **Editor externo y terminal**: configurables desde `Configuración` (`Ninguno` por defecto en editor; en terminal soporta lanzar atajos globales listos para confirmar con script seguro en base64 y fallback a portapapeles).
+- **Operaciones locales y acciones de red opcionales**: todas las operaciones locales (diffs, stage, commit, stash, historial, grafo, resolvedor de conflictos, merge, revert, cherry-pick y rollback con respaldo Stash) funcionan sin conexión. Las operaciones remotas (`Fetch`, `Pull`, `Push`, renombrar/eliminar ramas remotas) están gobernadas por `enable_remote_branch_actions`: se ocultan en la topbar o generan comando fallback para Terminal cuando están desactivadas, y usan `GIT_TERMINAL_PROMPT=0` + timeout si están activadas.
 
 ## 5. Comandos de verificación
 
 ```powershell
-cargo test
-cargo build
-cargo build --release
-# En entorno sin red (usando caché local):
 cargo test --offline
+cargo build --offline
 cargo build --release --offline
 ```
 

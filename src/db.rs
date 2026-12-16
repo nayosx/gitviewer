@@ -6,6 +6,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OptionalExtension, params};
 
+use crate::i18n::{self, Lang, t};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EditorPreset {
     None,
@@ -61,12 +63,12 @@ impl EditorPreset {
 
     pub fn label(&self) -> &'static str {
         match self {
-            EditorPreset::None => "Ninguno (ocultar botón)",
+            EditorPreset::None => t("Ninguno (ocultar botón)", "None (hide button)"),
             EditorPreset::VsCode => "VS Code",
             EditorPreset::Cursor => "Cursor",
             EditorPreset::Zed => "Zed",
             EditorPreset::Sublime => "Sublime Text",
-            EditorPreset::Custom => "Personalizado",
+            EditorPreset::Custom => t("Personalizado", "Custom"),
         }
     }
 }
@@ -189,10 +191,10 @@ impl TerminalPreset {
 
     pub fn label(&self) -> &'static str {
         match self {
-            TerminalPreset::Auto => "Automática (terminal del sistema)",
+            TerminalPreset::Auto => t("Automática (terminal del sistema)", "Automatic (system terminal)"),
             TerminalPreset::WindowsTerminal => "Windows Terminal",
             TerminalPreset::PowerShell => "PowerShell",
-            TerminalPreset::Cmd => "Símbolo del sistema (cmd)",
+            TerminalPreset::Cmd => t("Símbolo del sistema (cmd)", "Command Prompt (cmd)"),
             TerminalPreset::GitBash => "Git Bash",
             TerminalPreset::MacTerminal => "Terminal (macOS)",
             TerminalPreset::ITerm => "iTerm2",
@@ -201,8 +203,8 @@ impl TerminalPreset {
             TerminalPreset::XfceTerminal => "XFCE Terminal",
             TerminalPreset::Kitty => "Kitty",
             TerminalPreset::Alacritty => "Alacritty",
-            TerminalPreset::Custom => "Personalizada",
-            TerminalPreset::None => "Ninguna (ocultar botón)",
+            TerminalPreset::Custom => t("Personalizada", "Custom"),
+            TerminalPreset::None => t("Ninguna (ocultar botón)", "None (hide button)"),
         }
     }
 }
@@ -233,8 +235,8 @@ impl ThemeMode {
 
     pub fn label(&self) -> &'static str {
         match self {
-            ThemeMode::Dark => "Oscuro",
-            ThemeMode::Light => "Claro",
+            ThemeMode::Dark => t("Oscuro", "Dark"),
+            ThemeMode::Light => t("Claro", "Light"),
         }
     }
 
@@ -278,17 +280,17 @@ impl DiffViewMode {
 
     pub fn label(&self) -> &'static str {
         match self {
-            DiffViewMode::Auto => "Automático (Unificado en laptop)",
-            DiffViewMode::SideBySide => "Lado a lado",
-            DiffViewMode::Unified => "Unificado (1 columna)",
+            DiffViewMode::Auto => t("Automático (Unificado en laptop)", "Automatic (Unified on laptop)"),
+            DiffViewMode::SideBySide => t("Lado a lado", "Side by side"),
+            DiffViewMode::Unified => t("Unificado (1 columna)", "Unified (1 column)"),
         }
     }
 
     pub fn short_label(&self) -> &'static str {
         match self {
             DiffViewMode::Auto => "Auto",
-            DiffViewMode::SideBySide => "Lado a lado",
-            DiffViewMode::Unified => "Unificado",
+            DiffViewMode::SideBySide => t("Lado a lado", "Side by side"),
+            DiffViewMode::Unified => t("Unificado", "Unified"),
         }
     }
 
@@ -333,9 +335,9 @@ impl ToolbarDensity {
 
     pub fn label(&self) -> &'static str {
         match self {
-            ToolbarDensity::Auto => "Automático (según ancho)",
-            ToolbarDensity::Full => "Completo (iconos y texto)",
-            ToolbarDensity::Compact => "Compacto (solo iconos)",
+            ToolbarDensity::Auto => t("Automático (según ancho)", "Automatic (by width)"),
+            ToolbarDensity::Full => t("Completo (iconos y texto)", "Full (icons and text)"),
+            ToolbarDensity::Compact => t("Compacto (solo iconos)", "Compact (icons only)"),
         }
     }
 
@@ -408,12 +410,55 @@ impl ToastPosition {
 
     pub fn label(&self) -> &'static str {
         match self {
-            ToastPosition::BottomRight => "Inferior derecha (Predeterminado)",
-            ToastPosition::BottomCenter => "Inferior centro",
-            ToastPosition::BottomLeft => "Inferior izquierda",
-            ToastPosition::TopRight => "Superior derecha",
-            ToastPosition::TopCenter => "Superior centro",
-            ToastPosition::TopLeft => "Superior izquierda",
+            ToastPosition::BottomRight => t("Inferior derecha (Predeterminado)", "Bottom right (Default)"),
+            ToastPosition::BottomCenter => t("Inferior centro", "Bottom center"),
+            ToastPosition::BottomLeft => t("Inferior izquierda", "Bottom left"),
+            ToastPosition::TopRight => t("Superior derecha", "Top right"),
+            ToastPosition::TopCenter => t("Superior centro", "Top center"),
+            ToastPosition::TopLeft => t("Superior izquierda", "Top left"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AppLanguage {
+    Auto,
+    Es,
+    En,
+}
+
+impl AppLanguage {
+    pub const ALL: [AppLanguage; 3] = [AppLanguage::Auto, AppLanguage::Es, AppLanguage::En];
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            AppLanguage::Auto => "auto",
+            AppLanguage::Es => "es",
+            AppLanguage::En => "en",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "es" => AppLanguage::Es,
+            "en" => AppLanguage::En,
+            _ => AppLanguage::Auto,
+        }
+    }
+
+    pub fn resolve(self) -> Lang {
+        match self {
+            AppLanguage::Auto => i18n::detect_os_language(),
+            AppLanguage::Es => Lang::Es,
+            AppLanguage::En => Lang::En,
+        }
+    }
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            AppLanguage::Auto => t("Automático (idioma del SO)", "Automatic (OS language)"),
+            AppLanguage::Es => "Español",
+            AppLanguage::En => "English",
         }
     }
 }
@@ -449,7 +494,9 @@ pub struct AppSettings {
     pub enable_remote_branch_actions: bool,
     pub remember_session: bool,
     pub last_opened_project_id: Option<i64>,
+    pub language: AppLanguage,
     pub theme: ThemeMode,
+    pub custom_theme_id: String,
     pub ui_scale_percent: u16,
     pub diff_view_mode: DiffViewMode,
     pub toolbar_density: ToolbarDensity,
@@ -467,6 +514,9 @@ pub struct AppSettings {
     pub terminal_preset: TerminalPreset,
     pub terminal_custom_command: String,
     pub terminal_custom_args: String,
+    pub search_exclude_patterns: String,
+    pub search_exclude_enabled: bool,
+    pub search_file_preview: bool,
 }
 
 impl Default for AppSettings {
@@ -481,7 +531,9 @@ impl Default for AppSettings {
             enable_remote_branch_actions: true,
             remember_session: true,
             last_opened_project_id: None,
+            language: AppLanguage::Auto,
             theme: ThemeMode::Dark,
+            custom_theme_id: String::new(),
             ui_scale_percent: 100,
             diff_view_mode: DiffViewMode::SideBySide,
             toolbar_density: ToolbarDensity::Auto,
@@ -499,6 +551,9 @@ impl Default for AppSettings {
             terminal_preset: TerminalPreset::Auto,
             terminal_custom_command: String::new(),
             terminal_custom_args: String::new(),
+            search_exclude_patterns: String::new(),
+            search_exclude_enabled: true,
+            search_file_preview: true,
         }
     }
 }
@@ -560,6 +615,566 @@ pub struct ProjectRecord {
     pub is_favorite: bool,
     pub added_at: i64,
     pub last_opened_at: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GitShortcutRecord {
+    pub id: i64,
+    pub title: String,
+    pub description: String,
+    pub command: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GitShortcutImportItem {
+    pub title: String,
+    pub description: String,
+    pub command: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ShortcutImportSummary {
+    pub imported: usize,
+    pub skipped_duplicates: usize,
+    pub skipped_invalid: usize,
+}
+
+pub fn export_git_shortcuts_json(shortcuts: &[GitShortcutRecord]) -> String {
+    let mut out = String::from("{\n  \"version\": 1,\n  \"shortcuts\": [");
+    if shortcuts.is_empty() {
+        out.push_str("]\n}\n");
+        return out;
+    }
+    out.push('\n');
+    for (idx, item) in shortcuts.iter().enumerate() {
+        out.push_str("    {\n");
+        out.push_str("      \"title\": \"");
+        out.push_str(&escape_json_string(&item.title));
+        out.push_str("\",\n");
+        out.push_str("      \"description\": \"");
+        out.push_str(&escape_json_string(&item.description));
+        out.push_str("\",\n");
+        out.push_str("      \"command\": \"");
+        out.push_str(&escape_json_string(&item.command));
+        out.push_str("\"\n    }");
+        if idx + 1 < shortcuts.len() {
+            out.push(',');
+        }
+        out.push('\n');
+    }
+    out.push_str("  ]\n}\n");
+    out
+}
+
+pub fn parse_git_shortcuts_json(raw: &str) -> Result<Vec<GitShortcutImportItem>, String> {
+    let trimmed = raw.strip_prefix('\u{feff}').unwrap_or(raw);
+    let mut cursor = JsonCursor::new(trimmed);
+    cursor.skip_ws();
+
+    let items = match cursor.peek() {
+        Some(b'[') => cursor.parse_shortcuts_array()?,
+        Some(b'{') => {
+            cursor.expect_byte(b'{')?;
+            cursor.skip_ws();
+            let mut found_shortcuts: Option<Vec<GitShortcutImportItem>> = None;
+            if cursor.peek() == Some(b'}') {
+                cursor.pos += 1;
+            } else {
+                loop {
+                    cursor.skip_ws();
+                    let key = cursor.parse_string()?;
+                    cursor.skip_ws();
+                    cursor.expect_byte(b':')?;
+                    cursor.skip_ws();
+                    if key == "shortcuts" {
+                        found_shortcuts = Some(cursor.parse_shortcuts_array()?);
+                    } else {
+                        cursor.skip_value(1)?;
+                    }
+                    cursor.skip_ws();
+                    match cursor.next_byte() {
+                        Some(b',') => continue,
+                        Some(b'}') => break,
+                        _ => {
+                            return Err(t(
+                                "Se esperaba ',' o '}' en el objeto raíz del JSON.",
+                                "Expected ',' or '}' in JSON root object.",
+                            )
+                            .to_string());
+                        }
+                    }
+                }
+            }
+            found_shortcuts.ok_or_else(|| {
+                t(
+                    "El archivo JSON no contiene la lista 'shortcuts'.",
+                    "The JSON file does not contain a 'shortcuts' list.",
+                )
+                .to_string()
+            })?
+        }
+        _ => {
+            return Err(t(
+                "El archivo JSON debe comenzar con '{' o '['.",
+                "The JSON file must start with '{' or '['.",
+            )
+            .to_string());
+        }
+    };
+
+    cursor.skip_ws();
+    if cursor.pos < cursor.src.len() {
+        return Err(t(
+            "El archivo JSON contiene caracteres adicionales no válidos al final.",
+            "The JSON file contains trailing invalid characters.",
+        )
+        .to_string());
+    }
+
+    if items.is_empty() {
+        return Err(t(
+            "El archivo JSON no contiene atajos para importar.",
+            "The JSON file contains no shortcuts to import.",
+        )
+        .to_string());
+    }
+
+    Ok(items)
+}
+
+fn escape_json_string(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\u{0008}' => out.push_str("\\b"),
+            '\u{000c}' => out.push_str("\\f"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                use std::fmt::Write as _;
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+struct JsonCursor<'a> {
+    src: &'a str,
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> JsonCursor<'a> {
+    fn new(src: &'a str) -> Self {
+        Self {
+            src,
+            bytes: src.as_bytes(),
+            pos: 0,
+        }
+    }
+
+    fn peek(&self) -> Option<u8> {
+        self.bytes.get(self.pos).copied()
+    }
+
+    fn next_byte(&mut self) -> Option<u8> {
+        let b = self.bytes.get(self.pos).copied()?;
+        self.pos += 1;
+        Some(b)
+    }
+
+    fn skip_ws(&mut self) {
+        while let Some(b) = self.peek() {
+            if matches!(b, b' ' | b'\t' | b'\n' | b'\r') {
+                self.pos += 1;
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn expect_byte(&mut self, expected: u8) -> Result<(), String> {
+        match self.next_byte() {
+            Some(b) if b == expected => Ok(()),
+            _ => Err(if i18n::is_es() {
+                format!(
+                    "JSON inválido: se esperaba '{}' en la posición {}.",
+                    expected as char, self.pos
+                )
+            } else {
+                format!(
+                    "Invalid JSON: expected '{}' at position {}.",
+                    expected as char, self.pos
+                )
+            }),
+        }
+    }
+
+    fn parse_hex4(&mut self) -> Result<u16, String> {
+        let mut val: u16 = 0;
+        for _ in 0..4 {
+            let b = self.next_byte().ok_or_else(|| {
+                t(
+                    "Secuencia \\u incompleta en cadena JSON.",
+                    "Incomplete \\u escape sequence in JSON string.",
+                )
+                .to_string()
+            })?;
+            let digit = match b {
+                b'0'..=b'9' => (b - b'0') as u16,
+                b'a'..=b'f' => (b - b'a' + 10) as u16,
+                b'A'..=b'F' => (b - b'A' + 10) as u16,
+                _ => {
+                    return Err(t(
+                        "Dígito hexadecimal inválido en secuencia \\u.",
+                        "Invalid hex digit in \\u escape sequence.",
+                    )
+                    .to_string());
+                }
+            };
+            val = (val << 4) | digit;
+        }
+        Ok(val)
+    }
+
+    fn parse_string(&mut self) -> Result<String, String> {
+        self.expect_byte(b'"')?;
+        let mut out = String::new();
+        loop {
+            let b = self.peek().ok_or_else(|| {
+                t(
+                    "Cadena JSON sin cierre '\"'.",
+                    "Unterminated JSON string.",
+                )
+                .to_string()
+            })?;
+            if b == b'"' {
+                self.pos += 1;
+                return Ok(out);
+            }
+            if b == b'\\' {
+                self.pos += 1;
+                let esc = self.next_byte().ok_or_else(|| {
+                    t("Escape JSON incompleto.", "Incomplete JSON escape.").to_string()
+                })?;
+                match esc {
+                    b'"' => out.push('"'),
+                    b'\\' => out.push('\\'),
+                    b'/' => out.push('/'),
+                    b'b' => out.push('\u{0008}'),
+                    b'f' => out.push('\u{000c}'),
+                    b'n' => out.push('\n'),
+                    b'r' => out.push('\r'),
+                    b't' => out.push('\t'),
+                    b'u' => {
+                        let code = self.parse_hex4()?;
+                        if (0xD800..=0xDBFF).contains(&code) {
+                            if self.bytes.get(self.pos..self.pos + 2) != Some(b"\\u") {
+                                return Err(t(
+                                    "Par sustituto UTF-16 incompleto en cadena JSON.",
+                                    "Incomplete UTF-16 surrogate pair in JSON string.",
+                                )
+                                .to_string());
+                            }
+                            self.pos += 2;
+                            let low = self.parse_hex4()?;
+                            if !(0xDC00..=0xDFFF).contains(&low) {
+                                return Err(t(
+                                    "Par sustituto UTF-16 inválido en cadena JSON.",
+                                    "Invalid UTF-16 surrogate pair in JSON string.",
+                                )
+                                .to_string());
+                            }
+                            let cp = 0x10000
+                                + ((((code as u32) - 0xD800) << 10) | ((low as u32) - 0xDC00));
+                            let ch = char::from_u32(cp).ok_or_else(|| {
+                                t(
+                                    "Código Unicode inválido en cadena JSON.",
+                                    "Invalid Unicode code point in JSON string.",
+                                )
+                                .to_string()
+                            })?;
+                            out.push(ch);
+                        } else if (0xDC00..=0xDFFF).contains(&code) {
+                            return Err(t(
+                                "Par sustituto UTF-16 huérfano en cadena JSON.",
+                                "Orphan UTF-16 surrogate pair in JSON string.",
+                            )
+                            .to_string());
+                        } else {
+                            let ch = char::from_u32(code as u32).ok_or_else(|| {
+                                t(
+                                    "Código Unicode inválido en cadena JSON.",
+                                    "Invalid Unicode code point in JSON string.",
+                                )
+                                .to_string()
+                            })?;
+                            out.push(ch);
+                        }
+                    }
+                    other => {
+                        return Err(if i18n::is_es() {
+                            format!("Secuencia de escape JSON no válida: \\{}", other as char)
+                        } else {
+                            format!("Invalid JSON escape sequence: \\{}", other as char)
+                        });
+                    }
+                }
+            } else if b < 0x20 {
+                return Err(t(
+                    "Carácter de control sin escapar dentro de cadena JSON.",
+                    "Unescaped control character in JSON string.",
+                )
+                .to_string());
+            } else if b < 0x80 {
+                self.pos += 1;
+                out.push(b as char);
+            } else {
+                let ch = self.src[self.pos..].chars().next().ok_or_else(|| {
+                    t(
+                        "Carácter UTF-8 inesperado en JSON.",
+                        "Unexpected UTF-8 character in JSON.",
+                    )
+                    .to_string()
+                })?;
+                self.pos += ch.len_utf8();
+                out.push(ch);
+            }
+        }
+    }
+
+    fn parse_shortcuts_array(&mut self) -> Result<Vec<GitShortcutImportItem>, String> {
+        self.expect_byte(b'[')?;
+        self.skip_ws();
+        let mut items = Vec::new();
+        if self.peek() == Some(b']') {
+            self.pos += 1;
+            return Ok(items);
+        }
+        loop {
+            self.skip_ws();
+            items.push(self.parse_shortcut_object()?);
+            self.skip_ws();
+            match self.next_byte() {
+                Some(b',') => continue,
+                Some(b']') => break,
+                _ => {
+                    return Err(t(
+                        "Se esperaba ',' o ']' en el arreglo de atajos.",
+                        "Expected ',' or ']' in shortcuts array.",
+                    )
+                    .to_string());
+                }
+            }
+        }
+        Ok(items)
+    }
+
+    fn parse_shortcut_object(&mut self) -> Result<GitShortcutImportItem, String> {
+        self.expect_byte(b'{')?;
+        self.skip_ws();
+        let mut title = String::new();
+        let mut description = String::new();
+        let mut command = String::new();
+
+        if self.peek() == Some(b'}') {
+            self.pos += 1;
+            return Ok(GitShortcutImportItem {
+                title,
+                description,
+                command,
+            });
+        }
+
+        loop {
+            self.skip_ws();
+            let key = self.parse_string()?;
+            self.skip_ws();
+            self.expect_byte(b':')?;
+            self.skip_ws();
+            match key.as_str() {
+                "title" => title = self.parse_string_or_null("title")?,
+                "description" => description = self.parse_string_or_null("description")?,
+                "command" => command = self.parse_string_or_null("command")?,
+                _ => self.skip_value(1)?,
+            }
+            self.skip_ws();
+            match self.next_byte() {
+                Some(b',') => continue,
+                Some(b'}') => break,
+                _ => {
+                    return Err(t(
+                        "Se esperaba ',' o '}' en el objeto del atajo.",
+                        "Expected ',' or '}' in shortcut object.",
+                    )
+                    .to_string());
+                }
+            }
+        }
+
+        Ok(GitShortcutImportItem {
+            title,
+            description,
+            command,
+        })
+    }
+
+    fn parse_string_or_null(&mut self, field: &str) -> Result<String, String> {
+        if self.bytes.get(self.pos..self.pos + 4) == Some(b"null") {
+            self.pos += 4;
+            return Ok(String::new());
+        }
+        if self.peek() == Some(b'"') {
+            return self.parse_string();
+        }
+        Err(if i18n::is_es() {
+            format!("El campo '{field}' del atajo debe ser texto.")
+        } else {
+            format!("Shortcut field '{field}' must be text.")
+        })
+    }
+
+    fn skip_value(&mut self, depth: usize) -> Result<(), String> {
+        if depth > 32 {
+            return Err(t(
+                "El archivo JSON excede la profundidad máxima permitida.",
+                "The JSON file exceeds the maximum allowed depth.",
+            )
+            .to_string());
+        }
+        self.skip_ws();
+        match self.peek() {
+            Some(b'"') => {
+                let _ = self.parse_string()?;
+                Ok(())
+            }
+            Some(b'{') => {
+                self.pos += 1;
+                self.skip_ws();
+                if self.peek() == Some(b'}') {
+                    self.pos += 1;
+                    return Ok(());
+                }
+                loop {
+                    self.skip_ws();
+                    let _ = self.parse_string()?;
+                    self.skip_ws();
+                    self.expect_byte(b':')?;
+                    self.skip_value(depth + 1)?;
+                    self.skip_ws();
+                    match self.next_byte() {
+                        Some(b',') => continue,
+                        Some(b'}') => return Ok(()),
+                        _ => {
+                            return Err(t(
+                                "JSON inválido dentro de un objeto.",
+                                "Invalid JSON inside object.",
+                            )
+                            .to_string());
+                        }
+                    }
+                }
+            }
+            Some(b'[') => {
+                self.pos += 1;
+                self.skip_ws();
+                if self.peek() == Some(b']') {
+                    self.pos += 1;
+                    return Ok(());
+                }
+                loop {
+                    self.skip_value(depth + 1)?;
+                    self.skip_ws();
+                    match self.next_byte() {
+                        Some(b',') => continue,
+                        Some(b']') => return Ok(()),
+                        _ => {
+                            return Err(t(
+                                "JSON inválido dentro de un arreglo.",
+                                "Invalid JSON inside array.",
+                            )
+                            .to_string());
+                        }
+                    }
+                }
+            }
+            Some(b't') => {
+                if self.bytes.get(self.pos..self.pos + 4) == Some(b"true") {
+                    self.pos += 4;
+                    Ok(())
+                } else {
+                    Err(t("Literal booleano inválido en JSON.", "Invalid boolean literal in JSON.").to_string())
+                }
+            }
+            Some(b'f') => {
+                if self.bytes.get(self.pos..self.pos + 5) == Some(b"false") {
+                    self.pos += 5;
+                    Ok(())
+                } else {
+                    Err(t("Literal booleano inválido en JSON.", "Invalid boolean literal in JSON.").to_string())
+                }
+            }
+            Some(b'n') => {
+                if self.bytes.get(self.pos..self.pos + 4) == Some(b"null") {
+                    self.pos += 4;
+                    Ok(())
+                } else {
+                    Err(t("Literal null inválido en JSON.", "Invalid null literal in JSON.").to_string())
+                }
+            }
+            Some(b'-' | b'0'..=b'9') => self.skip_number(),
+            _ => Err(if i18n::is_es() {
+                format!("Valor JSON inesperado en la posición {}.", self.pos)
+            } else {
+                format!("Unexpected JSON value at position {}.", self.pos)
+            }),
+        }
+    }
+
+    fn skip_number(&mut self) -> Result<(), String> {
+        if self.peek() == Some(b'-') {
+            self.pos += 1;
+        }
+        match self.peek() {
+            Some(b'0') => self.pos += 1,
+            Some(b'1'..=b'9') => {
+                self.pos += 1;
+                while matches!(self.peek(), Some(b'0'..=b'9')) {
+                    self.pos += 1;
+                }
+            }
+            _ => return Err(t("Número JSON inválido.", "Invalid JSON number.").to_string()),
+        }
+        if self.peek() == Some(b'.') {
+            self.pos += 1;
+            if !matches!(self.peek(), Some(b'0'..=b'9')) {
+                return Err(t("Número decimal JSON inválido.", "Invalid JSON decimal number.").to_string());
+            }
+            while matches!(self.peek(), Some(b'0'..=b'9')) {
+                self.pos += 1;
+            }
+        }
+        if matches!(self.peek(), Some(b'e' | b'E')) {
+            self.pos += 1;
+            if matches!(self.peek(), Some(b'+' | b'-')) {
+                self.pos += 1;
+            }
+            if !matches!(self.peek(), Some(b'0'..=b'9')) {
+                return Err(t("Exponente JSON inválido.", "Invalid JSON exponent.").to_string());
+            }
+            while matches!(self.peek(), Some(b'0'..=b'9')) {
+                self.pos += 1;
+            }
+        }
+        Ok(())
+    }
 }
 
 pub fn normalize_path(raw: &str) -> String {
@@ -647,6 +1262,10 @@ fn db_file_path() -> PathBuf {
     app_data_dir().join("git_diff_ui.sqlite")
 }
 
+pub fn themes_dir() -> PathBuf {
+    app_data_dir().join("themes")
+}
+
 fn legacy_config_file_path() -> PathBuf {
     app_data_dir().join("config.txt")
 }
@@ -697,6 +1316,14 @@ impl Database {
                     is_favorite INTEGER NOT NULL DEFAULT 0,
                     added_at INTEGER NOT NULL,
                     last_opened_at INTEGER
+                );
+                CREATE TABLE IF NOT EXISTS git_shortcuts (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    title TEXT NOT NULL,
+                    description TEXT NOT NULL DEFAULT '',
+                    command TEXT NOT NULL,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
                 );
                 ",
             )
@@ -761,8 +1388,14 @@ impl Database {
                 "last_opened_project_id" => {
                     s.last_opened_project_id = val.trim().parse::<i64>().ok();
                 }
+                "language" => {
+                    s.language = AppLanguage::from_str(&val);
+                }
                 "theme" => {
                     s.theme = ThemeMode::from_str(&val);
+                }
+                "custom_theme_id" => {
+                    s.custom_theme_id = val.trim().to_string();
                 }
                 "ui_scale_percent" => {
                     if let Ok(v) = val.trim().parse::<u16>() {
@@ -813,6 +1446,9 @@ impl Database {
                 }
                 "terminal_custom_command" => s.terminal_custom_command = val,
                 "terminal_custom_args" => s.terminal_custom_args = val,
+                "search_exclude_patterns" => s.search_exclude_patterns = val,
+                "search_exclude_enabled" => s.search_exclude_enabled = val != "false",
+                "search_file_preview" => s.search_file_preview = val != "false",
                 _ => {}
             }
         }
@@ -832,7 +1468,7 @@ impl Database {
             s.editor_custom_args.trim()
         };
 
-        let pairs: [(&str, String); 27] = [
+        let pairs: [(&str, String); 32] = [
             ("diff_page_size", page_size.to_string()),
             ("log_page_size", log_page_size.to_string()),
             ("ignore_whitespace", s.ignore_whitespace.to_string()),
@@ -845,7 +1481,9 @@ impl Database {
             ),
             ("remember_session", s.remember_session.to_string()),
             ("last_opened_project_id", last_id),
+            ("language", s.language.as_str().to_string()),
             ("theme", s.theme.as_str().to_string()),
+            ("custom_theme_id", s.custom_theme_id.trim().to_string()),
             (
                 "ui_scale_percent",
                 normalize_ui_scale_percent(s.ui_scale_percent).to_string(),
@@ -887,11 +1525,29 @@ impl Database {
                 "terminal_custom_args",
                 s.terminal_custom_args.trim().to_string(),
             ),
+            (
+                "search_exclude_patterns",
+                s.search_exclude_patterns.trim().to_string(),
+            ),
+            (
+                "search_exclude_enabled",
+                s.search_exclude_enabled.to_string(),
+            ),
+            (
+                "search_file_preview",
+                s.search_file_preview.to_string(),
+            ),
         ];
 
         for (k, v) in pairs {
             self.set_setting(k, &v)?;
         }
+        Ok(())
+    }
+
+    pub fn save_search_exclude(&self, patterns: &str, enabled: bool) -> Result<(), String> {
+        self.set_setting("search_exclude_patterns", patterns.trim())?;
+        self.set_setting("search_exclude_enabled", &enabled.to_string())?;
         Ok(())
     }
 
@@ -940,10 +1596,18 @@ impl Database {
     ) -> Result<ProjectRecord, String> {
         let norm_path = normalize_path(path);
         if norm_path.is_empty() {
-            return Err("La ruta del proyecto está vacía.".to_string());
+            return Err(t(
+                "La ruta del proyecto está vacía.",
+                "The project path is empty.",
+            )
+            .to_string());
         }
         if self.find_project_by_path(&norm_path).is_some() {
-            return Err("Este proyecto ya se encuentra agregado.".to_string());
+            return Err(t(
+                "Este proyecto ya se encuentra agregado.",
+                "This project has already been added.",
+            )
+            .to_string());
         }
 
         let clean_name = name.trim();
@@ -998,11 +1662,19 @@ impl Database {
     ) -> Result<(), String> {
         let norm_path = normalize_path(new_path);
         if norm_path.is_empty() {
-            return Err("La ruta del proyecto está vacía.".to_string());
+            return Err(t(
+                "La ruta del proyecto está vacía.",
+                "The project path is empty.",
+            )
+            .to_string());
         }
         if let Some(existing) = self.find_project_by_path(&norm_path) {
             if existing.id != id {
-                return Err("Ya existe otro proyecto registrado en esa ubicación.".to_string());
+                return Err(t(
+                    "Ya existe otro proyecto registrado en esa ubicación.",
+                    "Another project is already registered at that location.",
+                )
+                .to_string());
             }
         }
         self.conn
@@ -1055,6 +1727,146 @@ impl Database {
             }
         }
         Ok(())
+    }
+
+    pub fn list_git_shortcuts(&self) -> Vec<GitShortcutRecord> {
+        let Ok(mut stmt) = self.conn.prepare(
+            "SELECT id, title, description, command, created_at, updated_at
+             FROM git_shortcuts
+             ORDER BY LOWER(title) ASC, id ASC",
+        ) else {
+            return Vec::new();
+        };
+
+        let Ok(rows) = stmt.query_map([], map_git_shortcut_row) else {
+            return Vec::new();
+        };
+
+        rows.flatten().collect()
+    }
+
+    pub fn add_git_shortcut(
+        &self,
+        title: &str,
+        description: &str,
+        command: &str,
+    ) -> Result<GitShortcutRecord, String> {
+        let (clean_title, clean_description, clean_command) =
+            validate_shortcut_fields(title, description, command)?;
+        let now = current_unix_secs();
+
+        self.conn
+            .execute(
+                "INSERT INTO git_shortcuts (title, description, command, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![clean_title, clean_description, clean_command, now, now],
+            )
+            .map_err(|e| format!("{}: {e}", t("No se pudo guardar el atajo", "Could not save shortcut")))?;
+
+        let id = self.conn.last_insert_rowid();
+        Ok(GitShortcutRecord {
+            id,
+            title: clean_title,
+            description: clean_description,
+            command: clean_command,
+            created_at: now,
+            updated_at: now,
+        })
+    }
+
+    pub fn update_git_shortcut(
+        &self,
+        id: i64,
+        title: &str,
+        description: &str,
+        command: &str,
+    ) -> Result<(), String> {
+        let (clean_title, clean_description, clean_command) =
+            validate_shortcut_fields(title, description, command)?;
+        let now = current_unix_secs();
+
+        let affected = self
+            .conn
+            .execute(
+                "UPDATE git_shortcuts
+                 SET title = ?1, description = ?2, command = ?3, updated_at = ?4
+                 WHERE id = ?5",
+                params![clean_title, clean_description, clean_command, now, id],
+            )
+            .map_err(|e| format!("{}: {e}", t("No se pudo actualizar el atajo", "Could not update shortcut")))?;
+
+        if affected == 0 {
+            return Err(t(
+                "No se encontró el atajo para actualizar.",
+                "Shortcut not found for update.",
+            )
+            .to_string());
+        }
+        Ok(())
+    }
+
+    pub fn delete_git_shortcut(&self, id: i64) -> Result<(), String> {
+        self.conn
+            .execute("DELETE FROM git_shortcuts WHERE id = ?1", params![id])
+            .map_err(|e| format!("{}: {e}", t("No se pudo eliminar el atajo", "Could not delete shortcut")))?;
+        Ok(())
+    }
+
+    pub fn clear_all_git_shortcuts(&self) -> Result<usize, String> {
+        let affected = self
+            .conn
+            .execute("DELETE FROM git_shortcuts", [])
+            .map_err(|e| format!("{}: {e}", t("No se pudieron eliminar los atajos", "Could not clear shortcuts")))?;
+        Ok(affected)
+    }
+
+    pub fn import_git_shortcuts(
+        &self,
+        items: &[GitShortcutImportItem],
+    ) -> Result<ShortcutImportSummary, String> {
+        let mut seen: HashSet<(String, String)> = self
+            .list_git_shortcuts()
+            .into_iter()
+            .map(|s| (s.title.trim().to_lowercase(), s.command.trim().replace("\r\n", "\n")))
+            .collect();
+
+        let tx = self
+            .conn
+            .unchecked_transaction()
+            .map_err(|e| format!("{}: {e}", t("No se pudo iniciar la importación", "Could not start import")))?;
+        let now = current_unix_secs();
+        let mut summary = ShortcutImportSummary {
+            imported: 0,
+            skipped_duplicates: 0,
+            skipped_invalid: 0,
+        };
+
+        for item in items {
+            let Ok((clean_title, clean_description, clean_command)) =
+                validate_shortcut_fields(&item.title, &item.description, &item.command)
+            else {
+                summary.skipped_invalid += 1;
+                continue;
+            };
+
+            let key = (clean_title.to_lowercase(), clean_command.clone());
+            if !seen.insert(key) {
+                summary.skipped_duplicates += 1;
+                continue;
+            }
+
+            tx.execute(
+                "INSERT INTO git_shortcuts (title, description, command, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![clean_title, clean_description, clean_command, now, now],
+            )
+            .map_err(|e| format!("{}: {e}", t("No se pudo insertar atajo importado", "Could not insert imported shortcut")))?;
+            summary.imported += 1;
+        }
+
+        tx.commit()
+            .map_err(|e| format!("{}: {e}", t("No se pudo finalizar la importación", "Could not finish import")))?;
+        Ok(summary)
     }
 
     fn migrate_legacy_config(&self, config_path: &Path) -> Result<(), String> {
@@ -1178,6 +1990,44 @@ fn map_project_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ProjectRecord> {
     })
 }
 
+fn validate_shortcut_fields(
+    title: &str,
+    description: &str,
+    command: &str,
+) -> Result<(String, String, String), String> {
+    let clean_title = title.trim().to_string();
+    let clean_description = description.trim().replace("\r\n", "\n");
+    let clean_command = command.trim().replace("\r\n", "\n");
+
+    if clean_title.is_empty() {
+        return Err(t(
+            "El título del atajo no puede estar vacío.",
+            "Shortcut title cannot be empty.",
+        )
+        .to_string());
+    }
+    if clean_command.is_empty() {
+        return Err(t(
+            "El comando no puede estar vacío.",
+            "Command cannot be empty.",
+        )
+        .to_string());
+    }
+
+    Ok((clean_title, clean_description, clean_command))
+}
+
+fn map_git_shortcut_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<GitShortcutRecord> {
+    Ok(GitShortcutRecord {
+        id: row.get(0)?,
+        title: row.get(1)?,
+        description: row.get(2)?,
+        command: row.get(3)?,
+        created_at: row.get(4)?,
+        updated_at: row.get(5)?,
+    })
+}
+
 fn unescape_field(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut chars = s.chars();
@@ -1237,6 +2087,7 @@ mod tests {
         assert_eq!(s.diff_page_size, 10);
         assert_eq!(s.log_page_size, 10);
         assert_eq!(s.theme, ThemeMode::Dark);
+        assert_eq!(s.custom_theme_id, "");
         assert_eq!(s.ui_scale_percent, 100);
         assert_eq!(s.diff_view_mode, DiffViewMode::SideBySide);
         assert_eq!(s.toolbar_density, ToolbarDensity::Auto);
@@ -1252,6 +2103,10 @@ mod tests {
         assert!(!s.show_staged_feature);
         assert!(s.enable_remote_branch_actions);
         assert_eq!(s.last_opened_project_id, None);
+        assert_eq!(s.language, AppLanguage::Auto);
+        assert_eq!(s.search_exclude_patterns, "");
+        assert!(s.search_exclude_enabled);
+        assert!(s.search_file_preview);
     }
 
     #[test]
@@ -1318,7 +2173,9 @@ mod tests {
         s.auto_refresh = false;
         s.show_staged_feature = true;
         s.enable_remote_branch_actions = false;
+        s.language = AppLanguage::En;
         s.theme = ThemeMode::Light;
+        s.custom_theme_id = "builtin:tokyo-night".to_string();
         s.ui_scale_percent = 125;
         s.diff_view_mode = DiffViewMode::Auto;
         s.toolbar_density = ToolbarDensity::Compact;
@@ -1336,13 +2193,25 @@ mod tests {
         s.terminal_preset = TerminalPreset::Custom;
         s.terminal_custom_command = "wezterm".to_string();
         s.terminal_custom_args = "start --cwd \"{path}\"".to_string();
+        s.search_exclude_patterns = "spec, mock, *.json".to_string();
+        s.search_exclude_enabled = false;
+        s.search_file_preview = false;
         db.save_settings(&s).expect("save_settings");
 
         let loaded = db.load_settings();
         assert_eq!(loaded, s);
+
+        db.save_search_exclude("  dist/, *.lock  ", true)
+            .expect("save_search_exclude");
+        let after_quick = db.load_settings();
+        assert_eq!(after_quick.search_exclude_patterns, "dist/, *.lock");
+        assert!(after_quick.search_exclude_enabled);
         assert!(loaded.has_terminal_button());
         for preset in TerminalPreset::ALL {
             assert_eq!(TerminalPreset::from_str(preset.as_str()), preset);
+        }
+        for lang in AppLanguage::ALL {
+            assert_eq!(AppLanguage::from_str(lang.as_str()), lang);
         }
         assert_eq!(
             loaded.resolved_editor(),
@@ -1408,5 +2277,144 @@ mod tests {
         db.delete_project(p1.id).expect("delete p1");
         assert_eq!(db.load_settings().last_opened_project_id, None);
         assert_eq!(db.list_projects().len(), 1);
+    }
+
+    #[test]
+    fn git_shortcuts_crud_and_validation() {
+        let db = Database::open_in_memory().expect("open_in_memory");
+
+        assert!(db.add_git_shortcut("   ", "desc", "git status").is_err());
+        assert!(db.add_git_shortcut("Estado", "desc", "   ").is_err());
+
+        let s1 = db
+            .add_git_shortcut(
+                "  Estado corto  ",
+                "  Ver estado compacto\r\ny ramas  ",
+                "  git status -sb  ",
+            )
+            .expect("add s1");
+        assert_eq!(s1.title, "Estado corto");
+        assert_eq!(s1.description, "Ver estado compacto\ny ramas");
+        assert_eq!(s1.command, "git status -sb");
+
+        let s2 = db
+            .add_git_shortcut("Árbol de commits", "", "git log --oneline --graph -15")
+            .expect("add s2");
+
+        let list = db.list_git_shortcuts();
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].id, s1.id);
+        assert_eq!(list[1].id, s2.id);
+
+        assert!(db.update_git_shortcut(s1.id, "", "desc", "git status").is_err());
+        assert!(db.update_git_shortcut(s1.id, "Título", "desc", "").is_err());
+        assert!(db.update_git_shortcut(99999, "Inexistente", "", "git status").is_err());
+
+        db.update_git_shortcut(
+            s1.id,
+            "Estado detallado",
+            "Muestra estado y rama",
+            "git status -sb --ahead-behind",
+        )
+        .expect("update s1");
+
+        let updated = db
+            .list_git_shortcuts()
+            .into_iter()
+            .find(|s| s.id == s1.id)
+            .expect("updated shortcut");
+        assert_eq!(updated.title, "Estado detallado");
+        assert_eq!(updated.description, "Muestra estado y rama");
+        assert_eq!(updated.command, "git status -sb --ahead-behind");
+
+        db.delete_git_shortcut(s1.id).expect("delete s1");
+        let after_del = db.list_git_shortcuts();
+        assert_eq!(after_del.len(), 1);
+        assert_eq!(after_del[0].id, s2.id);
+
+        assert_eq!(db.clear_all_git_shortcuts().expect("clear all"), 1);
+        assert!(db.list_git_shortcuts().is_empty());
+        assert_eq!(db.clear_all_git_shortcuts().expect("clear empty"), 0);
+    }
+
+    #[test]
+    fn git_shortcuts_export_parse_and_import_dedup() {
+        let db = Database::open_in_memory().expect("open_in_memory");
+        let s1 = db
+            .add_git_shortcut(
+                "Estado \"corto\"",
+                "Línea 1\nLínea 2 \\ ruta",
+                "git status -sb",
+            )
+            .expect("add s1");
+        let s2 = db
+            .add_git_shortcut(
+                "Árbol 🚀",
+                "Con emoji y acentos",
+                "git log --oneline --graph -10",
+            )
+            .expect("add s2");
+
+        let json = export_git_shortcuts_json(&[s1.clone(), s2.clone()]);
+        let parsed = parse_git_shortcuts_json(&json).expect("roundtrip parse");
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].title, "Estado \"corto\"");
+        assert_eq!(parsed[0].description, "Línea 1\nLínea 2 \\ ruta");
+        assert_eq!(parsed[0].command, "git status -sb");
+        assert_eq!(parsed[1].title, "Árbol 🚀");
+
+        // Parse root array with BOM, unknown keys, null description, and surrogate pair emoji
+        let raw_alt = "\u{feff}[
+            {\"title\": \"Nuevo\", \"description\": null, \"command\": \"git fetch --prune\", \"extra\": {\"nested\": [1, true, false]}},
+            {\"title\": \"Con emoji\", \"description\": \"Test \\uD83D\\uDE80\", \"command\": \"git diff --stat\"}
+        ]";
+        let alt_items = parse_git_shortcuts_json(raw_alt).expect("alt parse");
+        assert_eq!(alt_items.len(), 2);
+        assert_eq!(alt_items[0].description, "");
+        assert_eq!(alt_items[1].description, "Test 🚀");
+
+        // Reject malformed or empty JSON
+        assert!(parse_git_shortcuts_json("{\"version\": 1, \"shortcuts\": []}").is_err());
+        assert!(parse_git_shortcuts_json("{invalido").is_err());
+        assert!(parse_git_shortcuts_json("[] extra").is_err());
+
+        // Import into a DB that already has s1: deduplicates existing + in-file duplicates and skips invalid
+        let db2 = Database::open_in_memory().expect("open db2");
+        db2.add_git_shortcut("estado \"corto\"", "otro", "git status -sb")
+            .expect("existing");
+
+        let batch = vec![
+            GitShortcutImportItem {
+                title: "Estado \"corto\"".to_string(),
+                description: "Duplicado por case".to_string(),
+                command: "git status -sb".to_string(),
+            },
+            GitShortcutImportItem {
+                title: "Ramas".to_string(),
+                description: "Listar".to_string(),
+                command: "git branch -vv".to_string(),
+            },
+            GitShortcutImportItem {
+                title: "  ramas ".to_string(),
+                description: "Duplicado en mismo archivo".to_string(),
+                command: "git branch -vv".to_string(),
+            },
+            GitShortcutImportItem {
+                title: "   ".to_string(),
+                description: "Inválido".to_string(),
+                command: "git status".to_string(),
+            },
+        ];
+
+        let summary = db2.import_git_shortcuts(&batch).expect("import");
+        assert_eq!(
+            summary,
+            ShortcutImportSummary {
+                imported: 1,
+                skipped_duplicates: 2,
+                skipped_invalid: 1,
+            }
+        );
+        assert_eq!(db2.list_git_shortcuts().len(), 2);
     }
 }

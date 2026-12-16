@@ -1,0 +1,1692 @@
+use super::*;
+
+impl GitDiffApp {
+    pub(super) fn render_switch_branch_confirm_modal(&mut self, ctx: &egui::Context) {
+        let Some(mut state) = self.confirm_switch_branch.take() else {
+            return;
+        };
+        let pal = theme::palette(self.settings.theme);
+
+        let mut open = true;
+        let mut confirm_clicked = false;
+        let mut cancel_clicked = false;
+        let screen = ctx.screen_rect();
+        let max_w = (screen.width() - 24.0).max(260.0);
+        let max_h = (screen.height() - 60.0).max(200.0);
+
+        egui::Window::new(i18n::t("Cambiar de rama local", "Switch local branch"))
+            .id(egui::Id::new("switch_branch_confirm_window"))
+            .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 40.0))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(440.0_f32.min(max_w))
+            .max_width(max_w)
+            .max_height(max_h)
+            .show(ctx, |ui| {
+                ui.label(if i18n::is_es() {
+                    format!(
+                        "Cambiar a la rama '{}' con {} cambio(s) local(es) pendiente(s).",
+                        state.target_branch,
+                        self.working_files.len()
+                    )
+                } else {
+                    format!(
+                        "Switch to branch '{}' with {} pending local change(s).",
+                        state.target_branch,
+                        self.working_files.len()
+                    )
+                });
+                ui.add_space(6.0);
+                ui.checkbox(
+                    &mut state.stash_first,
+                    i18n::t(
+                        "Guardar cambios en Stash antes de cambiar de rama (recomendado)",
+                        "Save changes to Stash before switching branch (recommended)",
+                    ),
+                );
+                if !state.stash_first {
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(i18n::t(
+                            "Si algún archivo modificado entra en conflicto con la rama destino, Git cancelará el cambio de forma segura.",
+                            "If any modified file conflicts with the target branch, Git will safely abort the switch.",
+                        ))
+                        .small()
+                        .color(pal.text_muted),
+                    );
+                }
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(
+                            !self.is_running_git_action,
+                            egui::Button::new(i18n::t("Cambiar rama", "Switch branch")),
+                        )
+                        .clicked()
+                    {
+                        confirm_clicked = true;
+                    }
+                    if ui.button(i18n::t("Cancelar", "Cancel")).clicked() {
+                        cancel_clicked = true;
+                    }
+                });
+            });
+
+        if confirm_clicked {
+            self.spawn_switch_branch(ctx, state.target_branch, state.stash_first);
+        } else if !cancel_clicked && open {
+            self.confirm_switch_branch = Some(state);
+        }
+    }
+
+    pub(super) fn render_branches_modal(&mut self, ctx: &egui::Context) {
+        if !self.show_branches_modal {
+            return;
+        }
+        let pal = theme::palette(self.settings.theme);
+        let mut open = self.show_branches_modal;
+        let mut refresh_local_clicked = false;
+        let mut fetch_prune_clicked = false;
+        let mut open_create_clicked = false;
+        let mut switch_to_branch: Option<String> = None;
+        let mut merge_branch_req: Option<String> = None;
+        let mut rename_local: Option<(String, Option<(String, String)>)> = None;
+        let mut delete_local: Option<(String, Option<(String, String)>)> = None;
+        let mut create_from_remote: Option<(String, String)> = None;
+        let mut rename_remote: Option<(String, String)> = None;
+        let mut delete_remote: Option<(String, String)> = None;
+        let mut copy_fallback_cmd: Option<String> = None;
+        let mut terminal_fallback_cmd: Option<String> = None;
+        let mut clear_notice_clicked = false;
+
+        let screen = ctx.screen_rect();
+        let max_w = (screen.width() - 24.0).max(280.0);
+        let max_h = (screen.height() - 44.0).max(220.0);
+        let list_scroll_h = (max_h - 190.0).clamp(130.0, 410.0);
+        let compact_modal =
+            self.settings.toolbar_density.resolve_compact_cards(max_w) || max_w < 640.0;
+
+        egui::Window::new(i18n::t("Gestión de Ramas", "Branch Manager"))
+            .id(egui::Id::new("branches_modal_window"))
+            .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 22.0))
+            .open(&mut open)
+            .collapsible(false)
+            .default_width(740.0_f32.min(max_w))
+            .default_height(520.0_f32.min(max_h))
+            .max_width(max_w)
+            .max_height(max_h)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.selectable_value(
+                        &mut self.branch_modal_tab,
+                        BranchModalTab::Local,
+                        format!(
+                            "{} {} ({})",
+                            icons::GIT_BRANCH,
+                            i18n::t("Locales", "Local"),
+                            self.branch_catalog.local.len()
+                        ),
+                    );
+                    ui.selectable_value(
+                        &mut self.branch_modal_tab,
+                        BranchModalTab::Remote,
+                        format!(
+                            "{} {} ({})",
+                            icons::LINK_EXTERNAL,
+                            i18n::t("Remotas", "Remote"),
+                            self.branch_catalog.remote.len()
+                        ),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .add_enabled(
+                                !self.is_loading_branches,
+                                egui::Button::new(icons::REFRESH),
+                            )
+                            .on_hover_text(i18n::t(
+                                "Recargar lista local de ramas",
+                                "Reload local branch list",
+                            ))
+                            .clicked()
+                        {
+                            refresh_local_clicked = true;
+                        }
+                        let fetch_label = if compact_modal {
+                            format!("{} Fetch", icons::CLOUD_DOWNLOAD)
+                        } else {
+                            format!("{} Fetch (--prune)", icons::CLOUD_DOWNLOAD)
+                        };
+                        if ui
+                            .add_enabled(
+                                !self.is_running_git_action,
+                                egui::Button::new(fetch_label),
+                            )
+                            .on_hover_text(i18n::t(
+                                "Sincronizar referencias remotas y limpiar ramas ya eliminadas en el servidor",
+                                "Sync remote refs and prune branches deleted on the server",
+                            ))
+                            .clicked()
+                        {
+                            fetch_prune_clicked = true;
+                        }
+                        let new_branch_label = if compact_modal {
+                            format!("{} {}", icons::ADD, i18n::t("Nueva", "New"))
+                        } else {
+                            format!("{} {}", icons::ADD, i18n::t("Nueva rama", "New branch"))
+                        };
+                        if ui
+                            .add_enabled(
+                                !self.is_running_git_action,
+                                egui::Button::new(new_branch_label),
+                            )
+                            .on_hover_text(i18n::t(
+                                "Crear nueva rama local",
+                                "Create new local branch",
+                            ))
+                            .clicked()
+                        {
+                            open_create_clicked = true;
+                        }
+                    });
+                });
+
+                ui.separator();
+
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.branch_search)
+                            .hint_text(i18n::t(
+                                "Filtrar ramas por nombre o último commit...",
+                                "Filter branches by name or last commit...",
+                            ))
+                            .desired_width(f32::INFINITY),
+                    );
+                });
+                ui.add_space(4.0);
+
+                if self.is_loading_branches || self.is_running_git_action {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        let status = if self.is_running_git_action {
+                            i18n::t(
+                                "Ejecutando operación de rama...",
+                                "Running branch operation...",
+                            )
+                        } else {
+                            i18n::t("Cargando ramas...", "Loading branches...")
+                        };
+                        ui.label(RichText::new(status).small().color(pal.text_muted));
+                    });
+                }
+
+                if self.branch_error.is_some() || self.branch_fallback_cmd.is_some() {
+                    egui::Frame::NONE
+                        .fill(pal.warn_box_bg)
+                        .stroke(Stroke::new(1.0_f32, pal.warn_box_border))
+                        .corner_radius(5.0)
+                        .inner_margin(egui::Margin::symmetric(10, 7))
+                        .show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            if let Some(err) = &self.branch_error {
+                                ui.label(RichText::new(err).small().color(pal.warn_box_fg));
+                            }
+                            if let Some(cmd) = &self.branch_fallback_cmd {
+                                ui.add_space(4.0);
+                                ui.label(
+                                    RichText::new(i18n::t(
+                                        "Alternativa manual (usa tus credenciales en consola):",
+                                        "Manual fallback (uses your credentials in console):",
+                                    ))
+                                    .small()
+                                    .color(pal.text_muted),
+                                );
+                                let mut cmd_display = cmd.clone();
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut cmd_display)
+                                        .font(egui::TextStyle::Monospace)
+                                        .desired_width(f32::INFINITY),
+                                );
+                                ui.add_space(4.0);
+                                ui.horizontal(|ui| {
+                                    if ui
+                                        .small_button(format!(
+                                            "{} {}",
+                                            icons::COPY,
+                                            i18n::t("Copiar comando", "Copy command")
+                                        ))
+                                        .clicked()
+                                    {
+                                        copy_fallback_cmd = Some(cmd.clone());
+                                    }
+                                    if self.settings.has_terminal_button()
+                                        && ui
+                                            .small_button(format!(
+                                                "{} {}",
+                                                icons::TERMINAL,
+                                                i18n::t(
+                                                    "Copiar y abrir Terminal",
+                                                    "Copy & open Terminal"
+                                                )
+                                            ))
+                                            .clicked()
+                                    {
+                                        terminal_fallback_cmd = Some(cmd.clone());
+                                    }
+                                    if ui
+                                        .small_button(i18n::t("Cerrar aviso", "Dismiss notice"))
+                                        .clicked()
+                                    {
+                                        clear_notice_clicked = true;
+                                    }
+                                });
+                            } else {
+                                ui.add_space(2.0);
+                                if ui
+                                    .small_button(i18n::t("Cerrar aviso", "Dismiss notice"))
+                                    .clicked()
+                                {
+                                    clear_notice_clicked = true;
+                                }
+                            }
+                        });
+                    ui.add_space(6.0);
+                }
+
+                let q = self.branch_search.trim().to_lowercase();
+
+                match self.branch_modal_tab {
+                    BranchModalTab::Local => {
+                        ScrollArea::vertical().max_height(list_scroll_h).show(ui, |ui| {
+                            let mut shown = 0usize;
+                            for b in &self.branch_catalog.local {
+                                if !q.is_empty()
+                                    && !b.name.to_lowercase().contains(&q)
+                                    && !b.subject.to_lowercase().contains(&q)
+                                    && !b
+                                        .upstream
+                                        .as_deref()
+                                        .unwrap_or("")
+                                        .to_lowercase()
+                                        .contains(&q)
+                                {
+                                    continue;
+                                }
+                                shown += 1;
+
+                                let border = if b.is_current {
+                                    pal.card_selected_border
+                                } else {
+                                    pal.divider
+                                };
+                                let fill = if b.is_current {
+                                    pal.card_selected_bg
+                                } else {
+                                    pal.card_bg
+                                };
+                                let upstream_remote = b
+                                    .upstream
+                                    .as_deref()
+                                    .and_then(|u| {
+                                        git::parse_upstream_remote(u, &self.branch_catalog.remotes)
+                                    });
+
+                                egui::Frame::NONE
+                                    .fill(fill)
+                                    .stroke(Stroke::new(1.0_f32, border))
+                                    .corner_radius(5.0)
+                                    .inner_margin(egui::Margin::symmetric(10, 7))
+                                    .show(ui, |ui| {
+                                        ui.set_min_width(ui.available_width());
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.label(
+                                                RichText::new(format!("{} {}", icons::GIT_BRANCH, b.name))
+                                                    .strong()
+                                                    .color(if b.is_current {
+                                                        pal.accent_blue
+                                                    } else {
+                                                        pal.ref_fg
+                                                    }),
+                                            );
+                                            if b.is_current {
+                                                ui.label(
+                                                    RichText::new(i18n::t("Actual", "Current"))
+                                                        .small()
+                                                        .strong()
+                                                        .color(Color32::WHITE)
+                                                        .background_color(Color32::from_rgb(31, 111, 235)),
+                                                );
+                                            }
+                                            if let Some(up) = &b.upstream {
+                                                ui.label(
+                                                    RichText::new(up)
+                                                        .small()
+                                                        .color(pal.ref_fg)
+                                                        .background_color(pal.ref_remote_bg),
+                                                );
+                                            }
+                                            if b.upstream_gone {
+                                                ui.label(
+                                                    RichText::new(i18n::t(
+                                                        "remota eliminada",
+                                                        "remote gone",
+                                                    ))
+                                                    .small()
+                                                    .color(pal.warn_box_fg)
+                                                    .background_color(pal.warn_box_bg),
+                                                );
+                                            } else if b.ahead > 0 || b.behind > 0 {
+                                                ui.label(
+                                                    RichText::new(format!(
+                                                        "↑{} ↓{}",
+                                                        b.ahead, b.behind
+                                                    ))
+                                                    .small()
+                                                    .monospace()
+                                                    .color(pal.text_muted),
+                                                );
+                                            }
+
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    let del_btn = ui.add_enabled(
+                                                        !b.is_current && !self.is_running_git_action,
+                                                        egui::Button::new(i18n::t(
+                                                            "Eliminar",
+                                                            "Delete",
+                                                        ))
+                                                        .small(),
+                                                    );
+                                                    if b.is_current {
+                                                        del_btn.on_disabled_hover_text(i18n::t(
+                                                            "No puedes eliminar la rama activa",
+                                                            "Cannot delete the active branch",
+                                                        ));
+                                                    } else if del_btn.clicked() {
+                                                        delete_local = Some((
+                                                            b.name.clone(),
+                                                            upstream_remote.clone(),
+                                                        ));
+                                                    }
+
+                                                    if ui
+                                                        .add_enabled(
+                                                            !self.is_running_git_action,
+                                                            egui::Button::new(i18n::t(
+                                                                "Renombrar",
+                                                                "Rename",
+                                                            ))
+                                                            .small(),
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        rename_local = Some((
+                                                            b.name.clone(),
+                                                            upstream_remote.clone(),
+                                                        ));
+                                                    }
+
+                                                    if !b.is_current
+                                                        && ui
+                                                            .add_enabled(
+                                                                !self.is_running_git_action,
+                                                                egui::Button::new("Merge").small(),
+                                                            )
+                                                            .on_hover_text(i18n::t(
+                                                                "Fusionar esta rama dentro de la rama activa",
+                                                                "Merge this branch into the active branch",
+                                                            ))
+                                                            .clicked()
+                                                    {
+                                                        merge_branch_req = Some(b.name.clone());
+                                                    }
+
+                                                    if !b.is_current
+                                                        && ui
+                                                            .add_enabled(
+                                                                !self.is_running_git_action,
+                                                                egui::Button::new(i18n::t(
+                                                                    "Cambiar",
+                                                                    "Switch",
+                                                                ))
+                                                                .small(),
+                                                            )
+                                                            .clicked()
+                                                    {
+                                                        switch_to_branch = Some(b.name.clone());
+                                                    }
+                                                },
+                                            );
+                                        });
+
+                                        if !b.short_hash.is_empty() || !b.subject.is_empty() {
+                                            ui.horizontal_wrapped(|ui| {
+                                                if !b.short_hash.is_empty() {
+                                                    ui.label(
+                                                        RichText::new(&b.short_hash)
+                                                            .small()
+                                                            .monospace()
+                                                            .color(pal.accent_blue),
+                                                    );
+                                                }
+                                                if !b.subject.is_empty() {
+                                                    ui.label(
+                                                        RichText::new(&b.subject)
+                                                            .small()
+                                                            .color(pal.text_muted),
+                                                    );
+                                                }
+                                                if !b.date_relative.is_empty() {
+                                                    ui.label(
+                                                        RichText::new(format!("· {}", b.date_relative))
+                                                            .small()
+                                                            .color(pal.text_muted),
+                                                    );
+                                                }
+                                            });
+                                        }
+                                    });
+                                ui.add_space(5.0);
+                            }
+
+                            if shown == 0 && !self.is_loading_branches {
+                                ui.label(
+                                    RichText::new(i18n::t(
+                                        "No hay ramas locales que coincidan con el filtro.",
+                                        "No local branches match the filter.",
+                                    ))
+                                    .color(pal.text_muted),
+                                );
+                            }
+                        });
+                    }
+                    BranchModalTab::Remote => {
+                        let banner = if self.settings.enable_remote_branch_actions {
+                            i18n::t(
+                                "Modo híbrido activo: las acciones remotas usan la autenticación de tu sistema (GitHub CLI, Credential Manager o SSH). Si falla o pide contraseña interactiva, podrás copiar el comando o abrir la Terminal.",
+                                "Hybrid mode enabled: remote actions use your system authentication (GitHub CLI, Credential Manager, or SSH). If it fails or prompts interactively, you can copy the command or open Terminal.",
+                            )
+                        } else {
+                            i18n::t(
+                                "Acciones de red desactivadas en Configuración: solo lectura local. Al pedir renombrar o eliminar en remoto se generará el comando listo para copiar o abrir en Terminal.",
+                                "Network actions disabled in Settings: local read-only. Requesting remote rename or delete will generate a command ready to copy or open in Terminal.",
+                            )
+                        };
+                        ui.label(RichText::new(banner).small().color(pal.text_muted));
+                        ui.add_space(4.0);
+
+                        ScrollArea::vertical().max_height(list_scroll_h - 28.0).show(ui, |ui| {
+                            let mut shown = 0usize;
+                            for rb in &self.branch_catalog.remote {
+                                if !q.is_empty()
+                                    && !rb.full_name.to_lowercase().contains(&q)
+                                    && !rb.subject.to_lowercase().contains(&q)
+                                {
+                                    continue;
+                                }
+                                shown += 1;
+
+                                egui::Frame::NONE
+                                    .fill(pal.card_bg)
+                                    .stroke(Stroke::new(1.0_f32, pal.divider))
+                                    .corner_radius(5.0)
+                                    .inner_margin(egui::Margin::symmetric(10, 7))
+                                    .show(ui, |ui| {
+                                        ui.set_min_width(ui.available_width());
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.label(
+                                                RichText::new(&rb.remote)
+                                                    .small()
+                                                    .color(pal.ref_fg)
+                                                    .background_color(pal.ref_remote_bg),
+                                            );
+                                            ui.label(RichText::new(&rb.branch).strong());
+
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    if ui
+                                                        .add_enabled(
+                                                            !self.is_running_git_action,
+                                                            egui::Button::new(i18n::t(
+                                                                "Eliminar",
+                                                                "Delete",
+                                                            ))
+                                                            .small(),
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        delete_remote = Some((
+                                                            rb.remote.clone(),
+                                                            rb.branch.clone(),
+                                                        ));
+                                                    }
+                                                    if ui
+                                                        .add_enabled(
+                                                            !self.is_running_git_action,
+                                                            egui::Button::new(i18n::t(
+                                                                "Renombrar",
+                                                                "Rename",
+                                                            ))
+                                                            .small(),
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        rename_remote = Some((
+                                                            rb.remote.clone(),
+                                                            rb.branch.clone(),
+                                                        ));
+                                                    }
+                                                    if ui
+                                                        .add_enabled(
+                                                            !self.is_running_git_action,
+                                                            egui::Button::new("Merge").small(),
+                                                        )
+                                                        .on_hover_text(i18n::t(
+                                                            "Fusionar esta referencia remota dentro de la rama activa",
+                                                            "Merge this remote ref into the active branch",
+                                                        ))
+                                                        .clicked()
+                                                    {
+                                                        merge_branch_req =
+                                                            Some(rb.full_name.clone());
+                                                    }
+                                                    if ui
+                                                        .add_enabled(
+                                                            !self.is_running_git_action,
+                                                            egui::Button::new(i18n::t(
+                                                                "Crear local",
+                                                                "Create local",
+                                                            ))
+                                                            .small(),
+                                                        )
+                                                        .on_hover_text(i18n::t(
+                                                            "Crear rama local siguiendo a esta rama remota",
+                                                            "Create a local branch tracking this remote branch",
+                                                        ))
+                                                        .clicked()
+                                                    {
+                                                        create_from_remote = Some((
+                                                            rb.branch.clone(),
+                                                            rb.full_name.clone(),
+                                                        ));
+                                                    }
+                                                },
+                                            );
+                                        });
+
+                                        if !rb.short_hash.is_empty() || !rb.subject.is_empty() {
+                                            ui.horizontal_wrapped(|ui| {
+                                                if !rb.short_hash.is_empty() {
+                                                    ui.label(
+                                                        RichText::new(&rb.short_hash)
+                                                            .small()
+                                                            .monospace()
+                                                            .color(pal.accent_blue),
+                                                    );
+                                                }
+                                                if !rb.subject.is_empty() {
+                                                    ui.label(
+                                                        RichText::new(&rb.subject)
+                                                            .small()
+                                                            .color(pal.text_muted),
+                                                    );
+                                                }
+                                                if !rb.date_relative.is_empty() {
+                                                    ui.label(
+                                                        RichText::new(format!("· {}", rb.date_relative))
+                                                            .small()
+                                                            .color(pal.text_muted),
+                                                    );
+                                                }
+                                            });
+                                        }
+                                    });
+                                ui.add_space(5.0);
+                            }
+
+                            if shown == 0 && !self.is_loading_branches {
+                                ui.label(
+                                    RichText::new(i18n::t(
+                                        "No hay ramas remotas en caché local (usa 'Fetch (--prune)' si agregaste un remoto).",
+                                        "No remote branches cached locally (use 'Fetch (--prune)' if you added a remote).",
+                                    ))
+                                    .color(pal.text_muted),
+                                );
+                            }
+                        });
+                    }
+                }
+            });
+
+        self.show_branches_modal = open;
+
+        if clear_notice_clicked {
+            self.branch_error = None;
+            self.branch_fallback_cmd = None;
+        }
+        if let Some(cmd) = copy_fallback_cmd {
+            ctx.copy_text(cmd);
+            self.show_toast(i18n::t(
+                "Comando copiado al portapapeles",
+                "Command copied to clipboard",
+            ));
+        }
+        if let Some(cmd) = terminal_fallback_cmd {
+            self.copy_and_open_terminal_with_command(ctx, &cmd);
+        }
+        if refresh_local_clicked {
+            self.spawn_branch_list(ctx);
+        } else if fetch_prune_clicked {
+            if self.settings.enable_remote_branch_actions {
+                self.spawn_fetch_remote_prune(ctx, false);
+            } else {
+                self.branch_error = Some(
+                    i18n::t(
+                        "Las acciones remotas están desactivadas en Configuración. Ejecuta este comando en tu terminal:",
+                        "Remote actions are disabled in Settings. Run this command in your terminal:",
+                    )
+                    .to_string(),
+                );
+                self.branch_fallback_cmd = Some(git::build_fetch_prune_command(None));
+            }
+        } else if open_create_clicked {
+            self.create_branch_modal = Some(CreateBranchModalState {
+                name: String::new(),
+                base_ref: None,
+                track_remote: false,
+                switch_after_create: true,
+                stash_first: !self.working_files.is_empty(),
+            });
+        } else if let Some(target_branch) = switch_to_branch {
+            if self.working_files.is_empty() {
+                self.spawn_switch_branch(ctx, target_branch, false);
+            } else {
+                self.confirm_switch_branch = Some(SwitchBranchConfirmState {
+                    target_branch,
+                    stash_first: true,
+                });
+            }
+        } else if let Some((old_name, upstream_remote)) = rename_local {
+            self.rename_branch_modal = Some(RenameBranchModalState::Local {
+                new_name: old_name.clone(),
+                old_name,
+                upstream_remote,
+                also_rename_remote: false,
+            });
+        } else if let Some((branch, upstream_remote)) = delete_local {
+            self.delete_branch_modal = Some(DeleteBranchModalState::Local {
+                branch,
+                upstream_remote,
+                force: false,
+                also_delete_remote: false,
+                unmerged_hint: false,
+            });
+        } else if let Some((branch_name, full_name)) = create_from_remote {
+            self.create_branch_modal = Some(CreateBranchModalState {
+                name: branch_name,
+                base_ref: Some(full_name),
+                track_remote: true,
+                switch_after_create: true,
+                stash_first: !self.working_files.is_empty(),
+            });
+        } else if let Some((remote, old_branch)) = rename_remote {
+            self.rename_branch_modal = Some(RenameBranchModalState::Remote {
+                remote,
+                new_branch: old_branch.clone(),
+                old_branch,
+            });
+        } else if let Some((remote, branch)) = delete_remote {
+            self.delete_branch_modal = Some(DeleteBranchModalState::Remote { remote, branch });
+        } else if let Some(source_ref) = merge_branch_req {
+            self.confirm_merge_branch = Some(MergeBranchConfirmState {
+                source_ref,
+                no_ff: false,
+            });
+        }
+    }
+
+    pub(super) fn render_pull_confirm_modal(&mut self, ctx: &egui::Context) {
+        let Some(mut state) = self.confirm_pull.take() else {
+            return;
+        };
+        let pal = theme::palette(self.settings.theme);
+
+        let mut open = true;
+        let mut confirm_clicked = false;
+        let mut cancel_clicked = false;
+        let screen = ctx.screen_rect();
+        let max_w = (screen.width() - 24.0).max(260.0);
+        let max_h = (screen.height() - 60.0).max(200.0);
+
+        let branch = &self.branch_sync.branch;
+        let target_text = if let Some(up) = &self.branch_sync.upstream {
+            format!("{up} → {branch}")
+        } else {
+            let remote = self
+                .branch_sync
+                .default_remote
+                .as_deref()
+                .unwrap_or("origin");
+            format!("{remote}/{branch} → {branch}")
+        };
+
+        egui::Window::new(t("Confirmar Pull", "Confirm Pull"))
+            .id(egui::Id::new("pull_confirm_window"))
+            .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 44.0))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(450.0_f32.min(max_w))
+            .max_width(max_w)
+            .max_height(max_h)
+            .show(ctx, |ui| {
+                ui.label(if i18n::is_es() {
+                    format!("Se descargarán e integrarán cambios del servidor ({target_text}).")
+                } else {
+                    format!("Pull and integrate changes from the remote ({target_text}).")
+                });
+                if self.branch_sync.behind > 0 {
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(if i18n::is_es() {
+                            format!(
+                                "Commits entrantes detectados en local: {}",
+                                self.branch_sync.behind
+                            )
+                        } else {
+                            format!(
+                                "Incoming commits detected locally: {}",
+                                self.branch_sync.behind
+                            )
+                        })
+                        .small()
+                        .color(pal.accent_blue),
+                    );
+                }
+                if !self.working_files.is_empty() {
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(if i18n::is_es() {
+                            format!(
+                                "Aviso: tienes {} archivo(s) modificado(s) en tu espacio de trabajo. Si chocan con el pull, Git puede pedirte guardarlos o entrar en conflicto.",
+                                self.working_files.len()
+                            )
+                        } else {
+                            format!(
+                                "Note: you have {} modified file(s) locally. If they overlap with incoming changes, Git may abort or trigger conflicts.",
+                                self.working_files.len()
+                            )
+                        })
+                        .small()
+                        .color(pal.warn_box_fg),
+                    );
+                }
+                ui.add_space(6.0);
+                ui.checkbox(
+                    &mut state.rebase,
+                    t("Usar rebase (--rebase)", "Use rebase (--rebase)"),
+                );
+                ui.add_space(4.0);
+                let note = if self.settings.enable_remote_branch_actions {
+                    t(
+                        "Si el pull genera conflictos, se abrirá automáticamente el resolvedor interactivo.",
+                        "If pulling creates conflicts, the interactive conflict resolver will open automatically.",
+                    )
+                } else {
+                    t(
+                        "Las acciones de red están desactivadas en Configuración: se generará el comando listo para tu terminal.",
+                        "Network actions are disabled in Settings: a command ready for your terminal will be generated.",
+                    )
+                };
+                ui.label(RichText::new(note).small().color(pal.text_muted));
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(
+                            !self.is_running_git_action,
+                            egui::Button::new(t("Hacer Pull", "Pull")),
+                        )
+                        .clicked()
+                    {
+                        confirm_clicked = true;
+                    }
+                    if ui.button(t("Cancelar", "Cancel")).clicked() {
+                        cancel_clicked = true;
+                    }
+                });
+            });
+
+        if confirm_clicked {
+            self.spawn_pull_current_branch(ctx, state.rebase);
+        } else if !cancel_clicked && open {
+            self.confirm_pull = Some(state);
+        }
+    }
+
+    pub(super) fn render_push_confirm_modal(&mut self, ctx: &egui::Context) {
+        let Some(state) = self.confirm_push.take() else {
+            return;
+        };
+        let pal = theme::palette(self.settings.theme);
+
+        let mut open = true;
+        let mut confirm_clicked = false;
+        let mut cancel_clicked = false;
+        let screen = ctx.screen_rect();
+        let max_w = (screen.width() - 24.0).max(260.0);
+        let max_h = (screen.height() - 60.0).max(200.0);
+
+        let branch = &self.branch_sync.branch;
+        let main_msg = if let Some(up) = &self.branch_sync.upstream {
+            if i18n::is_es() {
+                format!("Se subirán tus commits locales ({branch} → {up}).")
+            } else {
+                format!("Push your local commits ({branch} → {up}).")
+            }
+        } else {
+            let remote = state
+                .set_upstream_remote
+                .as_deref()
+                .or(self.branch_sync.default_remote.as_deref())
+                .unwrap_or("origin");
+            if i18n::is_es() {
+                format!("Se publicará la rama '{branch}' en '{remote}' y se configurará el seguimiento (-u).")
+            } else {
+                format!("Publish branch '{branch}' to '{remote}' and set upstream tracking (-u).")
+            }
+        };
+
+        egui::Window::new(t("Confirmar Push", "Confirm Push"))
+            .id(egui::Id::new("push_confirm_window"))
+            .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 44.0))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(450.0_f32.min(max_w))
+            .max_width(max_w)
+            .max_height(max_h)
+            .show(ctx, |ui| {
+                ui.label(main_msg);
+                if self.branch_sync.ahead > 0 {
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(if i18n::is_es() {
+                            format!(
+                                "Commits locales pendientes por subir: {}",
+                                self.branch_sync.ahead
+                            )
+                        } else {
+                            format!(
+                                "Local commits ahead to push: {}",
+                                self.branch_sync.ahead
+                            )
+                        })
+                        .small()
+                        .color(pal.accent_blue),
+                    );
+                }
+                ui.add_space(4.0);
+                let note = if self.settings.enable_remote_branch_actions {
+                    t(
+                        "Usa las credenciales de Git configuradas en tu sistema. Si requiere autenticación interactiva, podrás copiar o abrir el comando en Terminal.",
+                        "Uses your system Git credentials. If interactive auth is needed, you can copy or open the command in Terminal.",
+                    )
+                } else {
+                    t(
+                        "Las acciones de red están desactivadas en Configuración: se generará el comando listo para tu terminal.",
+                        "Network actions are disabled in Settings: a command ready for your terminal will be generated.",
+                    )
+                };
+                ui.label(RichText::new(note).small().color(pal.text_muted));
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(
+                            !self.is_running_git_action,
+                            egui::Button::new(t("Hacer Push", "Push")),
+                        )
+                        .clicked()
+                    {
+                        confirm_clicked = true;
+                    }
+                    if ui.button(t("Cancelar", "Cancel")).clicked() {
+                        cancel_clicked = true;
+                    }
+                });
+            });
+
+        if confirm_clicked {
+            self.spawn_push_current_branch(ctx, state.set_upstream_remote);
+        } else if !cancel_clicked && open {
+            self.confirm_push = Some(state);
+        }
+    }
+
+    pub(super) fn render_merge_branch_confirm_modal(&mut self, ctx: &egui::Context) {
+        let Some(mut state) = self.confirm_merge_branch.take() else {
+            return;
+        };
+        let pal = theme::palette(self.settings.theme);
+        let active_branch = self
+            .selected_project()
+            .and_then(|p| p.branch.clone())
+            .unwrap_or_else(|| "HEAD".to_string());
+
+        let mut open = true;
+        let mut confirm_clicked = false;
+        let mut cancel_clicked = false;
+        let screen = ctx.screen_rect();
+        let max_w = (screen.width() - 24.0).max(260.0);
+        let max_h = (screen.height() - 60.0).max(200.0);
+
+        egui::Window::new(i18n::t("Confirmar Merge", "Confirm Merge"))
+            .id(egui::Id::new("merge_branch_confirm_window"))
+            .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 44.0))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(450.0_f32.min(max_w))
+            .max_width(max_w)
+            .max_height(max_h)
+            .show(ctx, |ui| {
+                ui.label(if i18n::is_es() {
+                    format!(
+                        "Se fusionará '{}' dentro de la rama activa '{}'.",
+                        state.source_ref, active_branch
+                    )
+                } else {
+                    format!(
+                        "Merge '{}' into active branch '{}'.",
+                        state.source_ref, active_branch
+                    )
+                });
+                ui.add_space(6.0);
+                ui.checkbox(
+                    &mut state.no_ff,
+                    i18n::t(
+                        "Crear siempre commit de merge (--no-ff)",
+                        "Always create a merge commit (--no-ff)",
+                    ),
+                );
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(i18n::t(
+                        "Si hay conflictos, se abrirá el resolvedor interactivo.",
+                        "If conflicts occur, the interactive conflict resolver will open.",
+                    ))
+                    .small()
+                    .color(pal.text_muted),
+                );
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(
+                            !self.is_running_git_action,
+                            egui::Button::new(i18n::t("Hacer Merge", "Merge")),
+                        )
+                        .clicked()
+                    {
+                        confirm_clicked = true;
+                    }
+                    if ui.button(i18n::t("Cancelar", "Cancel")).clicked() {
+                        cancel_clicked = true;
+                    }
+                });
+            });
+
+        if confirm_clicked {
+            self.spawn_merge_branch(ctx, state.source_ref, state.no_ff);
+        } else if !cancel_clicked && open {
+            self.confirm_merge_branch = Some(state);
+        }
+    }
+
+    pub(super) fn render_finish_merge_modal(&mut self, ctx: &egui::Context) {
+        let Some(mut state) = self.confirm_finish_merge.take() else {
+            return;
+        };
+        let pal = theme::palette(self.settings.theme);
+
+        let mut open = true;
+        let mut confirm_clicked = false;
+        let mut cancel_clicked = false;
+        let screen = ctx.screen_rect();
+        let max_w = (screen.width() - 24.0).max(260.0);
+        let max_h = (screen.height() - 60.0).max(200.0);
+
+        egui::Window::new(i18n::t("Finalizar Merge", "Finalize Merge"))
+            .id(egui::Id::new("finish_merge_confirm_window"))
+            .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 44.0))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(480.0_f32.min(max_w))
+            .max_width(max_w)
+            .max_height(max_h)
+            .show(ctx, |ui| {
+                ui.label(i18n::t(
+                    "Mensaje del commit de merge:",
+                    "Merge commit message:",
+                ));
+                ui.add_space(4.0);
+                ui.add(
+                    egui::TextEdit::multiline(&mut state.commit_message)
+                        .desired_rows(4)
+                        .desired_width(f32::INFINITY),
+                );
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(i18n::t(
+                        "Si lo dejas vacío, Git usará el mensaje predeterminado del merge (--no-edit).",
+                        "If left empty, Git will use the default merge message (--no-edit).",
+                    ))
+                    .small()
+                    .color(pal.text_muted),
+                );
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(
+                            !self.is_running_git_action,
+                            egui::Button::new(
+                                RichText::new(i18n::t("Confirmar merge", "Commit merge"))
+                                    .color(pal.commit_btn_fg),
+                            )
+                            .fill(pal.commit_btn_enabled),
+                        )
+                        .clicked()
+                    {
+                        confirm_clicked = true;
+                    }
+                    if ui.button(i18n::t("Cancelar", "Cancel")).clicked() {
+                        cancel_clicked = true;
+                    }
+                });
+            });
+
+        if confirm_clicked {
+            let msg = (!state.commit_message.trim().is_empty()).then_some(state.commit_message);
+            self.spawn_continue_merge(ctx, state.operation, msg);
+        } else if !cancel_clicked && open {
+            self.confirm_finish_merge = Some(state);
+        }
+    }
+
+    pub(super) fn render_abort_merge_confirm_modal(&mut self, ctx: &egui::Context) {
+        if !self.confirm_abort_merge {
+            return;
+        }
+        let Some(op) = self.merge_state.operation else {
+            self.confirm_abort_merge = false;
+            return;
+        };
+        let pal = theme::palette(self.settings.theme);
+
+        let mut open = true;
+        let mut confirm_clicked = false;
+        let mut cancel_clicked = false;
+        let screen = ctx.screen_rect();
+        let max_w = (screen.width() - 24.0).max(260.0);
+        let max_h = (screen.height() - 60.0).max(200.0);
+
+        egui::Window::new(i18n::t("Abortar operación", "Abort operation"))
+            .id(egui::Id::new("abort_merge_confirm_window"))
+            .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 44.0))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(440.0_f32.min(max_w))
+            .max_width(max_w)
+            .max_height(max_h)
+            .show(ctx, |ui| {
+                ui.label(if i18n::is_es() {
+                    format!(
+                        "¿Abortar la operación actual ({}) y revertir los cambios de resolución sin confirmar?",
+                        op.label()
+                    )
+                } else {
+                    format!(
+                        "Abort the active operation ({}) and discard uncommitted resolution changes?",
+                        op.label()
+                    )
+                });
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(i18n::t(
+                        "Esto restaurará el repositorio al estado previo al conflicto.",
+                        "This will restore the repository to the state before the conflict.",
+                    ))
+                    .small()
+                    .color(pal.warn_box_fg),
+                );
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(
+                            !self.is_running_git_action,
+                            egui::Button::new(
+                                RichText::new(i18n::t("Abortar", "Abort")).color(pal.error_fg),
+                            ),
+                        )
+                        .clicked()
+                    {
+                        confirm_clicked = true;
+                    }
+                    if ui.button(i18n::t("Cancelar", "Cancel")).clicked() {
+                        cancel_clicked = true;
+                    }
+                });
+            });
+
+        if confirm_clicked {
+            self.confirm_abort_merge = false;
+            self.spawn_abort_merge(ctx, op);
+        } else if cancel_clicked || !open {
+            self.confirm_abort_merge = false;
+        }
+    }
+
+    pub(super) fn render_create_branch_modal(&mut self, ctx: &egui::Context) {
+        let Some(mut state) = self.create_branch_modal.take() else {
+            return;
+        };
+        let pal = theme::palette(self.settings.theme);
+
+        let mut open = true;
+        let mut confirm_clicked = false;
+        let mut cancel_clicked = false;
+        let screen = ctx.screen_rect();
+        let max_w = (screen.width() - 24.0).max(260.0);
+        let max_h = (screen.height() - 60.0).max(200.0);
+
+        egui::Window::new(i18n::t("Nueva rama", "New branch"))
+            .id(egui::Id::new("create_branch_window"))
+            .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 44.0))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(440.0_f32.min(max_w))
+            .max_width(max_w)
+            .max_height(max_h)
+            .show(ctx, |ui| {
+                ui.label(i18n::t(
+                    "Nombre de la nueva rama:",
+                    "New branch name:",
+                ));
+                ui.add(
+                    egui::TextEdit::singleline(&mut state.name)
+                        .hint_text(i18n::t("Ej. feat/nueva-funcion", "e.g. feat/new-feature"))
+                        .desired_width(f32::INFINITY),
+                );
+                ui.add_space(6.0);
+
+                let current_head_label = i18n::t(
+                    "HEAD actual (rama activa)",
+                    "Current HEAD (active branch)",
+                );
+                let base_label = state
+                    .base_ref
+                    .as_deref()
+                    .unwrap_or(current_head_label)
+                    .to_string();
+                ui.horizontal(|ui| {
+                    ui.label(i18n::t("Basada en:", "Based on:"));
+                    egui::ComboBox::from_id_salt("create_branch_base_ref")
+                        .width(260.0)
+                        .selected_text(base_label)
+                        .show_ui(ui, |ui| {
+                            if ui
+                                .selectable_value(
+                                    &mut state.base_ref,
+                                    None,
+                                    current_head_label,
+                                )
+                                .clicked()
+                            {
+                                state.track_remote = false;
+                            }
+                            if !self.branch_catalog.local.is_empty() {
+                                ui.separator();
+                                for b in &self.branch_catalog.local {
+                                    if ui
+                                        .selectable_value(
+                                            &mut state.base_ref,
+                                            Some(b.name.clone()),
+                                            format!("local: {}", b.name),
+                                        )
+                                        .clicked()
+                                    {
+                                        state.track_remote = false;
+                                    }
+                                }
+                            }
+                            if !self.branch_catalog.remote.is_empty() {
+                                ui.separator();
+                                for rb in &self.branch_catalog.remote {
+                                    let remote_prefix = i18n::t("remota", "remote");
+                                    if ui
+                                        .selectable_value(
+                                            &mut state.base_ref,
+                                            Some(rb.full_name.clone()),
+                                            format!("{remote_prefix}: {}", rb.full_name),
+                                        )
+                                        .clicked()
+                                    {
+                                        state.track_remote = true;
+                                    }
+                                }
+                            }
+                        });
+                });
+
+                if state.base_ref.is_some()
+                    && self
+                        .branch_catalog
+                        .remote
+                        .iter()
+                        .any(|r| Some(r.full_name.as_str()) == state.base_ref.as_deref())
+                {
+                    ui.checkbox(
+                        &mut state.track_remote,
+                        i18n::t(
+                            "Configurar seguimiento (upstream) con la rama remota (--track)",
+                            "Set upstream tracking for the remote branch (--track)",
+                        ),
+                    );
+                }
+
+                ui.add_space(4.0);
+                ui.checkbox(
+                    &mut state.switch_after_create,
+                    i18n::t(
+                        "Cambiar a la nueva rama al crearla",
+                        "Switch to the new branch after creating it",
+                    ),
+                );
+                if state.switch_after_create && !self.working_files.is_empty() {
+                    ui.checkbox(
+                        &mut state.stash_first,
+                        i18n::t(
+                            "Guardar cambios locales en Stash antes de cambiar",
+                            "Save local changes to Stash before switching",
+                        ),
+                    );
+                }
+
+                if state.name.trim().is_empty() {
+                    ui.label(
+                        RichText::new(i18n::t(
+                            "Ingresa un nombre válido sin espacios.",
+                            "Enter a valid name without spaces.",
+                        ))
+                        .small()
+                        .color(pal.text_muted),
+                    );
+                }
+
+                ui.separator();
+                ui.horizontal(|ui| {
+                    let can_create = !state.name.trim().is_empty() && !self.is_running_git_action;
+                    if ui
+                        .add_enabled(
+                            can_create,
+                            egui::Button::new(i18n::t("Crear rama", "Create branch")),
+                        )
+                        .clicked()
+                    {
+                        confirm_clicked = true;
+                    }
+                    if ui.button(i18n::t("Cancelar", "Cancel")).clicked() {
+                        cancel_clicked = true;
+                    }
+                });
+            });
+
+        if confirm_clicked {
+            self.spawn_create_branch(
+                ctx,
+                state.name,
+                state.base_ref,
+                state.track_remote,
+                state.switch_after_create,
+                state.switch_after_create && state.stash_first && !self.working_files.is_empty(),
+            );
+        } else if !cancel_clicked && open {
+            self.create_branch_modal = Some(state);
+        }
+    }
+
+    pub(super) fn render_rename_branch_modal(&mut self, ctx: &egui::Context) {
+        let Some(mut state) = self.rename_branch_modal.take() else {
+            return;
+        };
+        let pal = theme::palette(self.settings.theme);
+
+        let mut open = true;
+        let mut confirm_clicked = false;
+        let mut cancel_clicked = false;
+        let screen = ctx.screen_rect();
+        let max_w = (screen.width() - 24.0).max(260.0);
+        let max_h = (screen.height() - 60.0).max(200.0);
+
+        let title = match &state {
+            RenameBranchModalState::Local { .. } => {
+                i18n::t("Renombrar rama local", "Rename local branch")
+            }
+            RenameBranchModalState::Remote { .. } => {
+                i18n::t("Renombrar rama remota", "Rename remote branch")
+            }
+        };
+
+        egui::Window::new(title)
+            .id(egui::Id::new("rename_branch_window"))
+            .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 44.0))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(450.0_f32.min(max_w))
+            .max_width(max_w)
+            .max_height(max_h)
+            .show(ctx, |ui| {
+                let can_submit = match &mut state {
+                    RenameBranchModalState::Local {
+                        old_name,
+                        new_name,
+                        upstream_remote,
+                        also_rename_remote,
+                    } => {
+                        ui.label(if i18n::is_es() {
+                            format!("Rama actual: {old_name}")
+                        } else {
+                            format!("Current branch: {old_name}")
+                        });
+                        ui.add_space(4.0);
+                        ui.label(i18n::t("Nuevo nombre:", "New name:"));
+                        ui.add(
+                            egui::TextEdit::singleline(new_name).desired_width(f32::INFINITY),
+                        );
+                        if let Some((remote, remote_branch)) = upstream_remote {
+                            ui.add_space(6.0);
+                            ui.checkbox(
+                                also_rename_remote,
+                                if i18n::is_es() {
+                                    format!("Renombrar también en remoto ({remote}/{remote_branch})")
+                                } else {
+                                    format!("Also rename on remote ({remote}/{remote_branch})")
+                                },
+                            );
+                            if *also_rename_remote {
+                                let note = if self.settings.enable_remote_branch_actions {
+                                    i18n::t(
+                                        "Subirá la nueva rama con -u y eliminará la antigua en el remoto.",
+                                        "Will push the new branch with -u and delete the old one on the remote.",
+                                    )
+                                } else {
+                                    i18n::t(
+                                        "Las acciones remotas están desactivadas: se renombrará en local y se te dará el comando para el remoto.",
+                                        "Remote actions are disabled: it will be renamed locally and you will get the command for the remote.",
+                                    )
+                                };
+                                ui.label(RichText::new(note).small().color(pal.text_muted));
+                            }
+                        }
+                        let trimmed = new_name.trim();
+                        !trimmed.is_empty() && trimmed != old_name.as_str()
+                    }
+                    RenameBranchModalState::Remote {
+                        remote,
+                        old_branch,
+                        new_branch,
+                    } => {
+                        ui.label(if i18n::is_es() {
+                            format!("Rama remota: {remote}/{old_branch}")
+                        } else {
+                            format!("Remote branch: {remote}/{old_branch}")
+                        });
+                        ui.add_space(4.0);
+                        ui.label(i18n::t(
+                            "Nuevo nombre en el remoto:",
+                            "New name on remote:",
+                        ));
+                        ui.add(
+                            egui::TextEdit::singleline(new_branch).desired_width(f32::INFINITY),
+                        );
+                        ui.add_space(4.0);
+                        let note = if self.settings.enable_remote_branch_actions {
+                            i18n::t(
+                                "Git no tiene un 'rename' remoto atómico: se creará la nueva rama en el remoto y se eliminará la antigua.",
+                                "Git has no atomic remote rename: the new branch will be created on the remote and the old one deleted.",
+                            )
+                        } else {
+                            i18n::t(
+                                "Las acciones remotas están desactivadas en Configuración: al confirmar se generará el comando para tu terminal.",
+                                "Remote actions are disabled in Settings: confirming will generate the command for your terminal.",
+                            )
+                        };
+                        ui.label(RichText::new(note).small().color(pal.text_muted));
+                        let trimmed = new_branch.trim();
+                        !trimmed.is_empty() && trimmed != old_branch.as_str()
+                    }
+                };
+
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(
+                            can_submit && !self.is_running_git_action,
+                            egui::Button::new(i18n::t("Renombrar", "Rename")),
+                        )
+                        .clicked()
+                    {
+                        confirm_clicked = true;
+                    }
+                    if ui.button(i18n::t("Cancelar", "Cancel")).clicked() {
+                        cancel_clicked = true;
+                    }
+                });
+            });
+
+        if confirm_clicked {
+            match state {
+                RenameBranchModalState::Local {
+                    old_name,
+                    new_name,
+                    upstream_remote,
+                    also_rename_remote,
+                } => {
+                    let remote_target = if also_rename_remote {
+                        upstream_remote
+                    } else {
+                        None
+                    };
+                    self.spawn_rename_local_branch(ctx, old_name, new_name, remote_target);
+                }
+                RenameBranchModalState::Remote {
+                    remote,
+                    old_branch,
+                    new_branch,
+                } => {
+                    if self.settings.enable_remote_branch_actions {
+                        self.spawn_rename_remote_branch(ctx, remote, old_branch, new_branch);
+                    } else {
+                        self.branch_error = Some(
+                            i18n::t(
+                                "Las acciones remotas están desactivadas en Configuración. Ejecuta este comando en tu terminal:",
+                                "Remote actions are disabled in Settings. Run this command in your terminal:",
+                            )
+                            .to_string(),
+                        );
+                        self.branch_fallback_cmd = Some(git::build_remote_rename_command(
+                            &remote,
+                            &old_branch,
+                            new_branch.trim(),
+                            false,
+                        ));
+                    }
+                }
+            }
+        } else if !cancel_clicked && open {
+            self.rename_branch_modal = Some(state);
+        }
+    }
+
+    pub(super) fn render_delete_branch_modal(&mut self, ctx: &egui::Context) {
+        let Some(mut state) = self.delete_branch_modal.take() else {
+            return;
+        };
+        let pal = theme::palette(self.settings.theme);
+
+        let mut open = true;
+        let mut confirm_clicked = false;
+        let mut cancel_clicked = false;
+        let screen = ctx.screen_rect();
+        let max_w = (screen.width() - 24.0).max(260.0);
+        let max_h = (screen.height() - 60.0).max(200.0);
+
+        let title = match &state {
+            DeleteBranchModalState::Local { .. } => {
+                i18n::t("Eliminar rama local", "Delete local branch")
+            }
+            DeleteBranchModalState::Remote { .. } => {
+                i18n::t("Eliminar rama remota", "Delete remote branch")
+            }
+        };
+
+        egui::Window::new(title)
+            .id(egui::Id::new("delete_branch_window"))
+            .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 44.0))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(450.0_f32.min(max_w))
+            .max_width(max_w)
+            .max_height(max_h)
+            .show(ctx, |ui| {
+                match &mut state {
+                    DeleteBranchModalState::Local {
+                        branch,
+                        upstream_remote,
+                        force,
+                        also_delete_remote,
+                        unmerged_hint,
+                    } => {
+                        ui.label(if i18n::is_es() {
+                            format!("¿Eliminar la rama local '{branch}'?")
+                        } else {
+                            format!("Delete local branch '{branch}'?")
+                        });
+                        if *unmerged_hint {
+                            ui.add_space(4.0);
+                            egui::Frame::NONE
+                                .fill(pal.warn_box_bg)
+                                .stroke(Stroke::new(1.0_f32, pal.warn_box_border))
+                                .corner_radius(4.0)
+                                .inner_margin(egui::Margin::symmetric(8, 6))
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        RichText::new(i18n::t(
+                                            "Esta rama tiene commits que aún no están integrados (not fully merged). Marca 'Forzar eliminación (-D)' si estás seguro de descartarlos.",
+                                            "This branch has unmerged commits. Check 'Force delete (-D)' if you are sure you want to discard them.",
+                                        ))
+                                        .small()
+                                        .color(pal.warn_box_fg),
+                                    );
+                                });
+                        }
+                        ui.add_space(6.0);
+                        ui.checkbox(
+                            force,
+                            i18n::t(
+                                "Forzar eliminación (-D) aunque tenga commits sin fusionar",
+                                "Force delete (-D) even if it has unmerged commits",
+                            ),
+                        );
+                        if let Some((remote, remote_branch)) = upstream_remote {
+                            ui.checkbox(
+                                also_delete_remote,
+                                if i18n::is_es() {
+                                    format!("Eliminar también en remoto ({remote}/{remote_branch})")
+                                } else {
+                                    format!("Also delete on remote ({remote}/{remote_branch})")
+                                },
+                            );
+                        }
+                    }
+                    DeleteBranchModalState::Remote { remote, branch } => {
+                        ui.label(if i18n::is_es() {
+                            format!("¿Eliminar la rama remota '{remote}/{branch}' en el servidor?")
+                        } else {
+                            format!("Delete remote branch '{remote}/{branch}' on the server?")
+                        });
+                        ui.add_space(4.0);
+                        let note = if self.settings.enable_remote_branch_actions {
+                            i18n::t(
+                                "Esta acción ejecutará 'git push --delete' usando las credenciales configuradas en tu equipo.",
+                                "This action will run 'git push --delete' using your system credentials.",
+                            )
+                        } else {
+                            i18n::t(
+                                "Las acciones remotas están desactivadas en Configuración: se generará el comando para copiar o ejecutar en Terminal.",
+                                "Remote actions are disabled in Settings: a command will be generated to copy or run in Terminal.",
+                            )
+                        };
+                        ui.label(RichText::new(note).small().color(pal.text_muted));
+                    }
+                }
+
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(
+                            !self.is_running_git_action,
+                            egui::Button::new(i18n::t("Eliminar", "Delete")),
+                        )
+                        .clicked()
+                    {
+                        confirm_clicked = true;
+                    }
+                    if ui.button(i18n::t("Cancelar", "Cancel")).clicked() {
+                        cancel_clicked = true;
+                    }
+                });
+            });
+
+        if confirm_clicked {
+            match state {
+                DeleteBranchModalState::Local {
+                    branch,
+                    upstream_remote,
+                    force,
+                    also_delete_remote,
+                    ..
+                } => {
+                    let remote_target = if also_delete_remote {
+                        upstream_remote
+                    } else {
+                        None
+                    };
+                    self.spawn_delete_local_branch(ctx, branch, force, remote_target);
+                }
+                DeleteBranchModalState::Remote { remote, branch } => {
+                    if self.settings.enable_remote_branch_actions {
+                        self.spawn_delete_remote_branch(ctx, remote, branch);
+                    } else {
+                        self.branch_error = Some(
+                            i18n::t(
+                                "Las acciones remotas están desactivadas en Configuración. Ejecuta este comando en tu terminal:",
+                                "Remote actions are disabled in Settings. Run this command in your terminal:",
+                            )
+                            .to_string(),
+                        );
+                        self.branch_fallback_cmd =
+                            Some(git::build_remote_delete_command(&remote, &branch));
+                    }
+                }
+            }
+        } else if !cancel_clicked && open {
+            self.delete_branch_modal = Some(state);
+        }
+    }
+}

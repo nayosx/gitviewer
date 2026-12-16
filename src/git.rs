@@ -6,6 +6,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use crate::db::TerminalPreset;
+use crate::i18n::{self, t};
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -46,6 +47,86 @@ impl WorkingFile {
             self.worktree_status.to_string()
         }
     }
+
+    pub fn is_conflicted(&self) -> bool {
+        self.index_status == 'U'
+            || self.worktree_status == 'U'
+            || (self.index_status == 'A' && self.worktree_status == 'A')
+            || (self.index_status == 'D' && self.worktree_status == 'D')
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MergeOperationKind {
+    Merge,
+    Rebase,
+    CherryPick,
+    Revert,
+}
+
+impl MergeOperationKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            MergeOperationKind::Merge => t("Merge en curso", "Merge in progress"),
+            MergeOperationKind::Rebase => t("Rebase en curso", "Rebase in progress"),
+            MergeOperationKind::CherryPick => t("Cherry-pick en curso", "Cherry-pick in progress"),
+            MergeOperationKind::Revert => t("Revert en curso", "Revert in progress"),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RepoMergeState {
+    pub operation: Option<MergeOperationKind>,
+    pub source_label: Option<String>,
+    pub default_merge_msg: Option<String>,
+    pub conflicted_files: Vec<WorkingFile>,
+}
+
+impl RepoMergeState {
+    pub fn is_active(&self) -> bool {
+        self.operation.is_some() || !self.conflicted_files.is_empty()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MergeOutcome {
+    Merged { message: String },
+    Conflicts { message: String },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeleteModifyResolution {
+    KeepOurs,
+    KeepTheirs,
+    DeleteFile,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BranchSyncStatus {
+    pub branch: String,
+    pub upstream: Option<String>,
+    pub default_remote: Option<String>,
+    pub ahead: usize,
+    pub behind: usize,
+}
+
+impl BranchSyncStatus {
+    pub fn has_remote(&self) -> bool {
+        self.upstream.is_some() || self.default_remote.is_some()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PullOutcome {
+    Pulled { message: String },
+    Conflicts { message: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CherryPickOutcome {
+    Applied { message: String },
+    Conflicts { message: String },
 }
 
 #[derive(Clone, Debug)]
@@ -83,9 +164,9 @@ impl ResetMode {
 
     pub fn label(self) -> &'static str {
         match self {
-            ResetMode::Soft => "Suave (--soft)",
-            ResetMode::Mixed => "Pendientes (--mixed)",
-            ResetMode::Hard => "Completo (--hard)",
+            ResetMode::Soft => t("Suave (--soft)", "Soft (--soft)"),
+            ResetMode::Mixed => t("Pendientes (--mixed)", "Unstaged (--mixed)"),
+            ResetMode::Hard => t("Completo (--hard)", "Hard (--hard)"),
         }
     }
 }
@@ -101,8 +182,26 @@ pub struct LogCommit {
     pub date_relative: String,
     pub date_iso: String,
     pub refs: Vec<String>,
+    pub parents: Vec<String>,
     pub is_head: bool,
     pub is_merge: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GraphBranchScope {
+    All,
+    LocalOnly,
+    CurrentOnly,
+}
+
+impl GraphBranchScope {
+    pub fn label(self) -> &'static str {
+        match self {
+            GraphBranchScope::All => t("Todas las ramas", "All branches"),
+            GraphBranchScope::LocalOnly => t("Solo locales", "Local only"),
+            GraphBranchScope::CurrentOnly => t("Rama actual", "Current branch"),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -285,7 +384,11 @@ fn run_git_network(repo_path: &str, args: &[&str], timeout_secs: u64) -> Result<
                     let _ = stdout_handle.join();
                     let _ = stderr_handle.join();
                     return Err((
-                        "Tiempo de espera agotado al conectar con el remoto. Es posible que Git requiera autenticación interactiva.".to_string(),
+                        t(
+                            "Tiempo de espera agotado al conectar con el remoto. Es posible que Git requiera autenticación interactiva.",
+                            "Timed out connecting to remote. Git may require interactive authentication.",
+                        )
+                        .to_string(),
                         true,
                     ));
                 }
@@ -410,6 +513,39 @@ pub fn build_fetch_prune_command(remote: Option<&str>) -> String {
     }
 }
 
+pub fn build_pull_command(rebase: bool, remote: Option<&str>, branch: Option<&str>) -> String {
+    let mut cmd = if rebase {
+        "git pull --rebase".to_string()
+    } else {
+        "git pull".to_string()
+    };
+    if let (Some(r), Some(b)) = (
+        remote.map(str::trim).filter(|s| !s.is_empty()),
+        branch.map(str::trim).filter(|s| !s.is_empty()),
+    ) {
+        cmd.push(' ');
+        cmd.push_str(&shell_quote_arg(r));
+        cmd.push(' ');
+        cmd.push_str(&shell_quote_arg(b));
+    }
+    cmd
+}
+
+pub fn build_push_command(set_upstream_remote: Option<&str>, branch: Option<&str>) -> String {
+    if let (Some(r), Some(b)) = (
+        set_upstream_remote.map(str::trim).filter(|s| !s.is_empty()),
+        branch.map(str::trim).filter(|s| !s.is_empty()),
+    ) {
+        format!(
+            "git push -u {} {}",
+            shell_quote_arg(r),
+            shell_quote_arg(b)
+        )
+    } else {
+        "git push".to_string()
+    }
+}
+
 pub fn build_remote_delete_command(remote: &str, branch: &str) -> String {
     format!(
         "git push {} --delete {}",
@@ -442,14 +578,22 @@ pub fn build_remote_rename_command(
 pub fn validate_single_repo(dir_str: &str) -> Result<(String, String), String> {
     let norm = crate::db::normalize_path(dir_str);
     if norm.is_empty() {
-        return Err("Ruta vacía.".to_string());
+        return Err(t("Ruta vacía.", "Empty path.").to_string());
     }
     let dir = Path::new(&norm);
     if !dir.is_dir() {
-        return Err("La ruta seleccionada no es una carpeta válida.".to_string());
+        return Err(t(
+            "La ruta seleccionada no es una carpeta válida.",
+            "The selected path is not a valid folder.",
+        )
+        .to_string());
     }
     if !dir.join(".git").exists() {
-        return Err("La carpeta seleccionada no contiene un repositorio Git (.git).".to_string());
+        return Err(t(
+            "La carpeta seleccionada no contiene un repositorio Git (.git).",
+            "The selected folder does not contain a Git repository (.git).",
+        )
+        .to_string());
     }
     let name = dir
         .file_name()
@@ -984,7 +1128,189 @@ pub fn fetch_remote_prune(repo_path: &str, remote: Option<&str>) -> Result<Strin
             is_auth_or_timeout,
         }
     })?;
-    Ok("Referencias remotas actualizadas (fetch --prune).".to_string())
+    Ok(if let Some(r) = clean_remote {
+        if i18n::is_es() {
+            format!("Referencias actualizadas desde '{r}' (git fetch --prune).")
+        } else {
+            format!("Fetched remote references from '{r}' (git fetch --prune).")
+        }
+    } else {
+        t(
+            "Referencias remotas actualizadas (git fetch --all --prune).",
+            "Remote references updated (git fetch --all --prune).",
+        )
+        .to_string()
+    })
+}
+
+pub fn get_branch_sync_status(repo_path: &str) -> BranchSyncStatus {
+    let branch = run_git(repo_path, &["symbolic-ref", "--short", "HEAD"])
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
+
+    let upstream = if branch.is_empty() {
+        None
+    } else {
+        run_git(
+            repo_path,
+            &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"],
+        )
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    };
+
+    let (ahead, behind) = if upstream.is_some() {
+        run_git(repo_path, &["rev-list", "--left-right", "--count", "HEAD...@{u}"])
+            .ok()
+            .and_then(|out| {
+                let mut parts = out.split_whitespace();
+                let a = parts.next()?.parse::<usize>().ok()?;
+                let b = parts.next()?.parse::<usize>().ok()?;
+                Some((a, b))
+            })
+            .unwrap_or((0, 0))
+    } else {
+        (0, 0)
+    };
+
+    let remotes: Vec<String> = run_git(repo_path, &["remote"])
+        .ok()
+        .map(|out| {
+            out.lines()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let default_remote = if remotes.iter().any(|r| r == "origin") {
+        Some("origin".to_string())
+    } else {
+        remotes.into_iter().next()
+    };
+
+    BranchSyncStatus {
+        branch,
+        upstream,
+        default_remote,
+        ahead,
+        behind,
+    }
+}
+
+pub fn pull_current_branch(
+    repo_path: &str,
+    rebase: bool,
+    remote_if_no_upstream: Option<&str>,
+    branch_if_no_upstream: Option<&str>,
+) -> Result<PullOutcome, RemoteActionError> {
+    let clean_r = remote_if_no_upstream
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.starts_with('-'));
+    let clean_b = branch_if_no_upstream
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.starts_with('-'));
+
+    let fallback_command = build_pull_command(rebase, clean_r, clean_b);
+    let mut args: Vec<&str> = vec!["pull"];
+    if rebase {
+        args.push("--rebase");
+    }
+    if let (Some(r), Some(b)) = (clean_r, clean_b) {
+        args.push(r);
+        args.push(b);
+    }
+
+    match run_git_network(repo_path, &args, 45) {
+        Ok(stdout) => {
+            let low = stdout.to_ascii_lowercase();
+            let message = if low.contains("already up to date") || low.contains("already up-to-date")
+            {
+                t(
+                    "Ya estás actualizado con el remoto.",
+                    "Already up to date with remote.",
+                )
+                .to_string()
+            } else {
+                t(
+                    "Cambios descargados del remoto (pull).",
+                    "Pulled changes from remote.",
+                )
+                .to_string()
+            };
+            Ok(PullOutcome::Pulled { message })
+        }
+        Err((message, is_auth_or_timeout)) => {
+            let status_out = run_git(
+                repo_path,
+                &["-c", "core.quotepath=false", "status", "--porcelain", "-uall", "-z"],
+            )
+            .unwrap_or_default();
+            let files = parse_porcelain_z(&status_out);
+            let merge_state = get_repo_merge_state(repo_path, &files);
+            if merge_state.operation.is_some() || !merge_state.conflicted_files.is_empty() {
+                let n = merge_state.conflicted_files.len();
+                let conflict_msg = if i18n::is_es() {
+                    format!("Pull completado con {n} archivo(s) en conflicto.")
+                } else {
+                    format!("Pull resulted in {n} conflicted file(s).")
+                };
+                return Ok(PullOutcome::Conflicts {
+                    message: conflict_msg,
+                });
+            }
+            Err(RemoteActionError {
+                message,
+                fallback_command,
+                is_auth_or_timeout,
+            })
+        }
+    }
+}
+
+pub fn push_current_branch(
+    repo_path: &str,
+    set_upstream_remote: Option<&str>,
+    branch: Option<&str>,
+) -> Result<String, RemoteActionError> {
+    let clean_r = set_upstream_remote
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.starts_with('-'));
+    let clean_b = branch
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.starts_with('-'));
+
+    let fallback_command = build_push_command(clean_r, clean_b);
+    let setting_upstream = clean_r.is_some() && clean_b.is_some();
+    let args: Vec<&str> = if let (Some(r), Some(b)) = (clean_r, clean_b) {
+        vec!["push", "-u", r, b]
+    } else {
+        vec!["push"]
+    };
+
+    run_git_network(repo_path, &args, 45).map_err(|(message, is_auth_or_timeout)| {
+        RemoteActionError {
+            message,
+            fallback_command,
+            is_auth_or_timeout,
+        }
+    })?;
+
+    Ok(if setting_upstream {
+        t(
+            "Rama publicada y cambios subidos al remoto (push -u).",
+            "Branch published and pushed to remote (push -u).",
+        )
+        .to_string()
+    } else {
+        t(
+            "Cambios subidos al remoto (push).",
+            "Changes pushed to remote.",
+        )
+        .to_string()
+    })
 }
 
 pub fn delete_remote_branch(
@@ -1122,33 +1448,60 @@ pub fn discard_file_changes(
             .components()
             .any(|c| matches!(c, std::path::Component::ParentDir | std::path::Component::RootDir | std::path::Component::Prefix(_)))
     {
-        return Err("Ruta de archivo no permitida.".to_string());
+        return Err(t("Ruta de archivo no permitida.", "File path not allowed.").to_string());
     }
 
     if stash_first {
-        let label = format!("Respaldo antes de descartar {file_path}");
+        let label = if i18n::is_es() {
+            format!("Respaldo antes de descartar {file_path}")
+        } else {
+            format!("Backup before discarding {file_path}")
+        };
         let out = run_git(repo_path, &["stash", "push", "-u", "-m", &label, "--", file_path])?;
         if out.contains("No local changes to save") {
-            return Ok(format!("No había cambios por descartar en {file_path}."));
+            return Ok(if i18n::is_es() {
+                format!("No había cambios por descartar en {file_path}.")
+            } else {
+                format!("There were no changes to discard in {file_path}.")
+            });
         }
-        return Ok(format!(
-            "Cambios de {file_path} guardados en Respaldos (Stash) y limpiados del árbol."
-        ));
+        return Ok(if i18n::is_es() {
+            format!("Cambios de {file_path} guardados en Respaldos (Stash) y limpiados del árbol.")
+        } else {
+            format!("Changes in {file_path} saved to Stash and cleaned from the working tree.")
+        });
     }
 
     if is_untracked {
         let full = Path::new(repo_path).join(rel);
         if full.is_file() {
-            fs::remove_file(&full)
-                .map_err(|e| format!("No se pudo eliminar '{file_path}': {e}"))?;
+            fs::remove_file(&full).map_err(|e| {
+                if i18n::is_es() {
+                    format!("No se pudo eliminar '{file_path}': {e}")
+                } else {
+                    format!("Could not delete '{file_path}': {e}")
+                }
+            })?;
         } else if full.exists() {
-            return Err(format!("'{file_path}' no es un archivo regular."));
+            return Err(if i18n::is_es() {
+                format!("'{file_path}' no es un archivo regular.")
+            } else {
+                format!("'{file_path}' is not a regular file.")
+            });
         }
-        return Ok(format!("Archivo sin seguimiento eliminado: {file_path}"));
+        return Ok(if i18n::is_es() {
+            format!("Archivo sin seguimiento eliminado: {file_path}")
+        } else {
+            format!("Untracked file deleted: {file_path}")
+        });
     }
 
     run_git(repo_path, &["restore", "--worktree", "--", file_path])?;
-    Ok(format!("Cambios descartados: {file_path}"))
+    Ok(if i18n::is_es() {
+        format!("Cambios descartados: {file_path}")
+    } else {
+        format!("Changes discarded: {file_path}")
+    })
 }
 
 pub fn create_manual_stash(
@@ -1161,12 +1514,19 @@ pub fn create_manual_stash(
         &["-c", "core.quotepath=false", "status", "--porcelain", "-uall", "-z"],
     )?;
     if parse_porcelain_z(&status_out).is_empty() {
-        return Err("No hay cambios locales para guardar en Stash.".to_string());
+        return Err(t(
+            "No hay cambios locales para guardar en Stash.",
+            "No local changes to save to Stash.",
+        )
+        .to_string());
     }
 
     let trimmed = message.trim();
     let label = if trimmed.is_empty() {
-        "Respaldo manual desde GitViewerRust"
+        t(
+            "Respaldo manual desde GitViewerRust",
+            "Manual backup from GitViewerRust",
+        )
     } else {
         trimmed
     };
@@ -1178,12 +1538,30 @@ pub fn create_manual_stash(
     };
     let out = run_git(repo_path, &args)?;
     if out.contains("No local changes to save") {
-        return Err("No hay cambios para guardar con las opciones seleccionadas.".to_string());
+        return Err(t(
+            "No hay cambios para guardar con las opciones seleccionadas.",
+            "There are no changes to save with the selected options.",
+        )
+        .to_string());
     }
-    Ok(format!("Respaldo guardado en Stash: {label}"))
+    Ok(if i18n::is_es() {
+        format!("Respaldo guardado en Stash: {label}")
+    } else {
+        format!("Backup saved to Stash: {label}")
+    })
 }
 
 fn parse_commit_log_output(raw: &str, skip: usize, limit: usize) -> (Vec<LogCommit>, bool) {
+    parse_commit_log_output_with_head(raw, skip, limit, None, true)
+}
+
+fn parse_commit_log_output_with_head(
+    raw: &str,
+    skip: usize,
+    limit: usize,
+    head_hash: Option<&str>,
+    fallback_first_is_head: bool,
+) -> (Vec<LogCommit>, bool) {
     let mut commits = Vec::new();
     for (idx, record) in raw.split('\x1e').enumerate() {
         let rec = record.trim_matches(|c| c == '\n' || c == '\r');
@@ -1213,9 +1591,17 @@ fn parse_commit_log_output(raw: &str, skip: usize, limit: usize) -> (Vec<LogComm
             .filter(|s| !s.is_empty())
             .map(str::to_string)
             .collect();
-        let is_head =
-            (skip == 0 && idx == 0) || refs.iter().any(|r| r == "HEAD" || r.starts_with("HEAD -> "));
-        let is_merge = parents_raw.split_whitespace().count() > 1;
+        let parents: Vec<String> = parents_raw
+            .split_whitespace()
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect();
+        let is_head = (fallback_first_is_head && skip == 0 && idx == 0)
+            || head_hash.is_some_and(|h| h == full_hash)
+            || refs
+                .iter()
+                .any(|r| r == "HEAD" || r.starts_with("HEAD -> "));
+        let is_merge = parents.len() > 1;
 
         commits.push(LogCommit {
             full_hash,
@@ -1227,6 +1613,7 @@ fn parse_commit_log_output(raw: &str, skip: usize, limit: usize) -> (Vec<LogComm
             date_relative,
             date_iso,
             refs,
+            parents,
             is_head,
             is_merge,
         });
@@ -1265,6 +1652,48 @@ pub fn get_commit_log(
     )?;
 
     Ok(parse_commit_log_output(&out, skip, limit))
+}
+
+pub fn get_commit_graph_log(
+    repo_path: &str,
+    scope: GraphBranchScope,
+    limit: usize,
+) -> Result<(Vec<LogCommit>, bool), String> {
+    if !has_head(repo_path) {
+        return Ok((Vec::new(), false));
+    }
+
+    let head_hash = run_git(repo_path, &["rev-parse", "HEAD"])
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    let limit = limit.clamp(1, 1000);
+    let limit_arg = format!("{}", limit + 1);
+    let mut args: Vec<&str> = vec!["log", "--topo-order", "--decorate=full"];
+    match scope {
+        GraphBranchScope::All => args.push("--all"),
+        GraphBranchScope::LocalOnly => {
+            args.push("--branches");
+            args.push("--tags");
+        }
+        GraphBranchScope::CurrentOnly => {}
+    }
+    args.extend([
+        "-n",
+        &limit_arg,
+        "--date=format:%Y-%m-%d %H:%M",
+        "--format=%H%x1f%h%x1f%s%x1f%b%x1f%an%x1f%ae%x1f%ar%x1f%ad%x1f%D%x1f%P%x1e",
+    ]);
+
+    let out = run_git(repo_path, &args)?;
+    Ok(parse_commit_log_output_with_head(
+        &out,
+        0,
+        limit,
+        head_hash.as_deref(),
+        false,
+    ))
 }
 
 pub fn get_commit_details(repo_path: &str, full_hash: &str) -> Result<CommitDetails, String> {
@@ -1366,20 +1795,24 @@ pub fn get_commit_details(repo_path: &str, full_hash: &str) -> Result<CommitDeta
     )
     .unwrap_or_default();
 
-    let remote_out =
-        run_git(repo_path, &["branch", "-r", "--contains", full_hash]).unwrap_or_default();
-    let on_remote_branches: Vec<String> = remote_out
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.contains("->"))
-        .map(str::to_string)
-        .collect();
+    let on_remote_branches = remote_branches_containing_commit(repo_path, full_hash);
 
     Ok(CommitDetails {
         files,
         diff_raw,
         on_remote_branches,
     })
+}
+
+pub fn remote_branches_containing_commit(repo_path: &str, full_hash: &str) -> Vec<String> {
+    let remote_out =
+        run_git(repo_path, &["branch", "-r", "--contains", full_hash]).unwrap_or_default();
+    remote_out
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.contains("->"))
+        .map(str::to_string)
+        .collect()
 }
 
 fn stash_working_tree(repo_path: &str, label: &str) -> Result<bool, String> {
@@ -1443,17 +1876,105 @@ pub fn revert_commit(
 
     if let Err(err) = res {
         let _ = run_git(repo_path, &["revert", "--abort"]);
-        return Err(format!(
-            "No se pudo revertir {short_hash} automáticamente (se abortó para mantener el repo limpio): {err}"
-        ));
+        return Err(if i18n::is_es() {
+            format!(
+                "No se pudo revertir {short_hash} automáticamente (se abortó para mantener el repo limpio): {err}"
+            )
+        } else {
+            format!(
+                "Could not revert {short_hash} automatically (aborted to keep the repo clean): {err}"
+            )
+        });
     }
 
     if stashed {
-        Ok(format!(
-            "Commit {short_hash} revertido. Tus cambios previos quedaron guardados en Respaldos (Stash)."
-        ))
+        Ok(if i18n::is_es() {
+            format!(
+                "Commit {short_hash} revertido. Tus cambios previos quedaron guardados en Respaldos (Stash)."
+            )
+        } else {
+            format!(
+                "Commit {short_hash} reverted. Your previous changes were saved to Stash."
+            )
+        })
     } else {
-        Ok(format!("Commit {short_hash} revertido con un nuevo commit."))
+        Ok(if i18n::is_es() {
+            format!("Commit {short_hash} revertido con un nuevo commit.")
+        } else {
+            format!("Commit {short_hash} reverted with a new commit.")
+        })
+    }
+}
+
+pub fn cherry_pick_commit(
+    repo_path: &str,
+    target_hash: &str,
+    short_hash: &str,
+    is_merge: bool,
+    stash_first: bool,
+) -> Result<CherryPickOutcome, String> {
+    let target = target_hash.trim();
+    if target.is_empty() || target.starts_with('-') {
+        return Err(t(
+            "Hash de commit inválido para cherry-pick.",
+            "Invalid commit hash for cherry-pick.",
+        )
+        .to_string());
+    }
+
+    let stashed = if stash_first {
+        let label = format!("Respaldo antes de cherry-pick -> {short_hash}");
+        stash_working_tree(repo_path, &label)?
+    } else {
+        false
+    };
+
+    let res = if is_merge {
+        run_git(repo_path, &["cherry-pick", "-m", "1", target])
+    } else {
+        run_git(repo_path, &["cherry-pick", target])
+    };
+
+    match res {
+        Ok(_) => {
+            let message = if stashed {
+                if i18n::is_es() {
+                    format!(
+                        "Cherry-pick de {short_hash} aplicado. Tus cambios previos quedaron en Respaldos (Stash)."
+                    )
+                } else {
+                    format!(
+                        "Cherry-picked {short_hash}. Your previous changes were saved to Stash."
+                    )
+                }
+            } else if i18n::is_es() {
+                format!("Cherry-pick de {short_hash} aplicado.")
+            } else {
+                format!("Cherry-picked commit {short_hash}.")
+            };
+            Ok(CherryPickOutcome::Applied { message })
+        }
+        Err(err) => {
+            let status_out = run_git(
+                repo_path,
+                &["-c", "core.quotepath=false", "status", "--porcelain", "-uall", "-z"],
+            )
+            .unwrap_or_default();
+            let files = parse_porcelain_z(&status_out);
+            let state = get_repo_merge_state(repo_path, &files);
+            if state.operation == Some(MergeOperationKind::CherryPick)
+                || !state.conflicted_files.is_empty()
+            {
+                let n = state.conflicted_files.len();
+                let message = if i18n::is_es() {
+                    format!("Cherry-pick de {short_hash} con {n} archivo(s) en conflicto.")
+                } else {
+                    format!("Cherry-pick of {short_hash} has {n} conflicted file(s).")
+                };
+                return Ok(CherryPickOutcome::Conflicts { message });
+            }
+            Err(err)
+        }
     }
 }
 
@@ -1528,13 +2049,25 @@ pub fn apply_stash(repo_path: &str, stash_ref: &str, drop_after: bool) -> Result
     let subcmd = if drop_after { "pop" } else { "apply" };
     match run_git(repo_path, &["stash", subcmd, stash_ref]) {
         Ok(_) => Ok(if drop_after {
-            format!("Respaldo {stash_ref} aplicado y quitado de la lista.")
-        } else {
+            if i18n::is_es() {
+                format!("Respaldo {stash_ref} aplicado y quitado de la lista.")
+            } else {
+                format!("Backup {stash_ref} applied and removed from the list.")
+            }
+        } else if i18n::is_es() {
             format!("Respaldo {stash_ref} aplicado.")
+        } else {
+            format!("Backup {stash_ref} applied.")
         }),
-        Err(err) => Err(format!(
-            "No se pudo aplicar {stash_ref} (el respaldo sigue guardado en la lista): {err}"
-        )),
+        Err(err) => Err(if i18n::is_es() {
+            format!(
+                "No se pudo aplicar {stash_ref} (el respaldo sigue guardado en la lista): {err}"
+            )
+        } else {
+            format!(
+                "Could not apply {stash_ref} (the backup remains saved in the list): {err}"
+            )
+        }),
     }
 }
 
@@ -1733,8 +2266,13 @@ pub fn open_in_editor(
     args_template: &str,
     target_path: &str,
 ) -> Result<(), String> {
-    let resolved = resolve_command_path(command)
-        .ok_or_else(|| format!("No se encontró el editor '{command}' en el sistema."))?;
+    let resolved = resolve_command_path(command).ok_or_else(|| {
+        if i18n::is_es() {
+            format!("No se encontró el editor '{command}' en el sistema.")
+        } else {
+            format!("Editor '{command}' was not found on the system.")
+        }
+    })?;
     let args = parse_editor_args(args_template, target_path);
 
     #[cfg(windows)]
@@ -1745,13 +2283,13 @@ pub fn open_in_editor(
             cmd.arg("/C").arg(&resolved).args(&args);
             cmd.creation_flags(CREATE_NO_WINDOW);
             cmd.spawn()
-                .map_err(|e| format!("No se pudo abrir el editor: {e}"))?;
+                .map_err(|e| format!("{}: {e}", t("No se pudo abrir el editor", "Could not open editor")))?;
         } else {
             let mut cmd = Command::new(&resolved);
             cmd.args(&args);
             cmd.creation_flags(CREATE_NO_WINDOW);
             cmd.spawn()
-                .map_err(|e| format!("No se pudo abrir el editor: {e}"))?;
+                .map_err(|e| format!("{}: {e}", t("No se pudo abrir el editor", "Could not open editor")))?;
         }
     }
 
@@ -1760,7 +2298,7 @@ pub fn open_in_editor(
         Command::new(&resolved)
             .args(&args)
             .spawn()
-            .map_err(|e| format!("No se pudo abrir el editor: {e}"))?;
+            .map_err(|e| format!("{}: {e}", t("No se pudo abrir el editor", "Could not open editor")))?;
     }
 
     Ok(())
@@ -1768,27 +2306,59 @@ pub fn open_in_editor(
 
 pub fn select_folder_dialog() -> Option<String> {
     rfd::FileDialog::new()
-        .set_title("Selecciona un repositorio Git")
+        .set_title(t("Selecciona un repositorio Git", "Select a Git repository"))
         .pick_folder()
         .map(|p| p.to_string_lossy().into_owned())
 }
 
 pub fn select_executable_dialog() -> Option<String> {
-    let dialog = rfd::FileDialog::new().set_title("Selecciona el ejecutable del editor");
+    let dialog = rfd::FileDialog::new()
+        .set_title(t("Selecciona el ejecutable del editor", "Select editor executable"));
     #[cfg(windows)]
-    let dialog = dialog.add_filter("Ejecutables", &["exe", "cmd", "bat"]);
+    let dialog = dialog.add_filter(t("Ejecutables", "Executables"), &["exe", "cmd", "bat"]);
     dialog
         .pick_file()
         .map(|p| p.to_string_lossy().into_owned())
 }
 
 pub fn select_terminal_executable_dialog() -> Option<String> {
-    let dialog = rfd::FileDialog::new().set_title("Selecciona el ejecutable de la terminal");
+    let dialog = rfd::FileDialog::new()
+        .set_title(t("Selecciona el ejecutable de la terminal", "Select terminal executable"));
     #[cfg(windows)]
-    let dialog = dialog.add_filter("Ejecutables", &["exe", "cmd", "bat"]);
+    let dialog = dialog.add_filter(t("Ejecutables", "Executables"), &["exe", "cmd", "bat"]);
     dialog
         .pick_file()
         .map(|p| p.to_string_lossy().into_owned())
+}
+
+pub fn select_export_shortcuts_path() -> Option<std::path::PathBuf> {
+    rfd::FileDialog::new()
+        .set_title(t("Exportar atajos de Git", "Export Git shortcuts"))
+        .set_file_name("git-shortcuts.json")
+        .add_filter(t("Archivo JSON", "JSON file"), &["json"])
+        .save_file()
+}
+
+pub fn select_import_shortcuts_path() -> Option<std::path::PathBuf> {
+    rfd::FileDialog::new()
+        .set_title(t("Importar atajos de Git", "Import Git shortcuts"))
+        .add_filter(t("Archivo JSON", "JSON file"), &["json"])
+        .pick_file()
+}
+
+pub fn select_import_theme_path() -> Option<std::path::PathBuf> {
+    rfd::FileDialog::new()
+        .set_title(t("Importar tema JSON", "Import JSON theme"))
+        .add_filter(t("Archivo JSON", "JSON file"), &["json"])
+        .pick_file()
+}
+
+pub fn select_export_theme_path(suggested_file: &str) -> Option<std::path::PathBuf> {
+    rfd::FileDialog::new()
+        .set_title(t("Exportar plantilla de tema", "Export theme template"))
+        .set_file_name(suggested_file)
+        .add_filter(t("Archivo JSON", "JSON file"), &["json"])
+        .save_file()
 }
 
 #[cfg(windows)]
@@ -1868,8 +2438,13 @@ fn spawn_terminal_command(
         if needs_new_console {
             cmd.creation_flags(CREATE_NEW_CONSOLE);
         }
-        cmd.spawn()
-            .map_err(|e| format!("No se pudo abrir la terminal '{program}': {e}"))?;
+        cmd.spawn().map_err(|e| {
+            if i18n::is_es() {
+                format!("No se pudo abrir la terminal '{program}': {e}")
+            } else {
+                format!("Could not open terminal '{program}': {e}")
+            }
+        })?;
         Ok(())
     }
 
@@ -1880,7 +2455,13 @@ fn spawn_terminal_command(
             .args(args)
             .current_dir(target_path)
             .spawn()
-            .map_err(|e| format!("No se pudo abrir la terminal '{program}': {e}"))?;
+            .map_err(|e| {
+                if i18n::is_es() {
+                    format!("No se pudo abrir la terminal '{program}': {e}")
+                } else {
+                    format!("Could not open terminal '{program}': {e}")
+                }
+            })?;
         Ok(())
     }
 }
@@ -1890,14 +2471,27 @@ pub fn check_terminal_available(
     custom_command: &str,
 ) -> Result<String, String> {
     match preset {
-        TerminalPreset::None => Err("La terminal externa está oculta.".to_string()),
+        TerminalPreset::None => Err(t(
+            "La terminal externa está oculta.",
+            "External terminal is hidden.",
+        )
+        .to_string()),
         TerminalPreset::Custom => {
             let cmd = custom_command.trim();
             if cmd.is_empty() {
-                return Err("Ingresa un comando o ejecutable.".to_string());
+                return Err(t(
+                    "Ingresa un comando o ejecutable.",
+                    "Enter a command or executable.",
+                )
+                .to_string());
             }
-            resolve_command_path(cmd)
-                .ok_or_else(|| format!("No se encontró '{cmd}' en PATH o disco."))
+            resolve_command_path(cmd).ok_or_else(|| {
+                if i18n::is_es() {
+                    format!("No se encontró '{cmd}' en PATH o disco.")
+                } else {
+                    format!("'{cmd}' was not found in PATH or on disk.")
+                }
+            })
         }
         TerminalPreset::Kitty => {
             if let Some(p) = resolve_command_path("kitty") {
@@ -1907,7 +2501,11 @@ pub fn check_terminal_available(
             if let Some(app) = resolve_macos_app("kitty") {
                 return Ok(app);
             }
-            Err("No se encontró 'kitty' en el sistema.".to_string())
+            Err(t(
+                "No se encontró 'kitty' en el sistema.",
+                "'kitty' was not found on the system.",
+            )
+            .to_string())
         }
         TerminalPreset::Alacritty => {
             if let Some(p) = resolve_command_path("alacritty") {
@@ -1917,36 +2515,75 @@ pub fn check_terminal_available(
             if let Some(app) = resolve_macos_app("Alacritty") {
                 return Ok(app);
             }
-            Err("No se encontró 'alacritty' en el sistema.".to_string())
+            Err(t(
+                "No se encontró 'alacritty' en el sistema.",
+                "'alacritty' was not found on the system.",
+            )
+            .to_string())
         }
         #[cfg(target_os = "windows")]
         TerminalPreset::Auto => resolve_command_path("wt.exe")
             .or_else(resolve_powershell_path)
             .or_else(|| resolve_command_path("cmd.exe"))
-            .ok_or_else(|| "No se encontró ninguna terminal compatible en Windows.".to_string()),
+            .ok_or_else(|| {
+                t(
+                    "No se encontró ninguna terminal compatible en Windows.",
+                    "No compatible terminal was found on Windows.",
+                )
+                .to_string()
+            }),
         #[cfg(target_os = "windows")]
-        TerminalPreset::WindowsTerminal => resolve_command_path("wt.exe")
-            .ok_or_else(|| "No se encontró Windows Terminal ('wt.exe') en el sistema.".to_string()),
+        TerminalPreset::WindowsTerminal => resolve_command_path("wt.exe").ok_or_else(|| {
+            t(
+                "No se encontró Windows Terminal ('wt.exe') en el sistema.",
+                "Windows Terminal ('wt.exe') was not found on the system.",
+            )
+            .to_string()
+        }),
         #[cfg(target_os = "windows")]
-        TerminalPreset::PowerShell => resolve_powershell_path()
-            .ok_or_else(|| "No se encontró PowerShell ('pwsh.exe' / 'powershell.exe').".to_string()),
+        TerminalPreset::PowerShell => resolve_powershell_path().ok_or_else(|| {
+            t(
+                "No se encontró PowerShell ('pwsh.exe' / 'powershell.exe').",
+                "PowerShell ('pwsh.exe' / 'powershell.exe') was not found.",
+            )
+            .to_string()
+        }),
         #[cfg(target_os = "windows")]
-        TerminalPreset::Cmd => resolve_command_path("cmd.exe")
-            .ok_or_else(|| "No se encontró 'cmd.exe' en el sistema.".to_string()),
+        TerminalPreset::Cmd => resolve_command_path("cmd.exe").ok_or_else(|| {
+            t(
+                "No se encontró 'cmd.exe' en el sistema.",
+                "'cmd.exe' was not found on the system.",
+            )
+            .to_string()
+        }),
         #[cfg(target_os = "windows")]
-        TerminalPreset::GitBash => resolve_git_bash_path()
-            .ok_or_else(|| "No se encontró 'git-bash.exe' en el sistema.".to_string()),
+        TerminalPreset::GitBash => resolve_git_bash_path().ok_or_else(|| {
+            t(
+                "No se encontró 'git-bash.exe' en el sistema.",
+                "'git-bash.exe' was not found on the system.",
+            )
+            .to_string()
+        }),
         #[cfg(target_os = "macos")]
         TerminalPreset::Auto | TerminalPreset::MacTerminal => {
             if resolve_command_path("open").is_some() {
                 Ok("Terminal.app".to_string())
             } else {
-                Err("No se encontró el comando 'open' en macOS.".to_string())
+                Err(t(
+                    "No se encontró el comando 'open' en macOS.",
+                    "The 'open' command was not found on macOS.",
+                )
+                .to_string())
             }
         }
         #[cfg(target_os = "macos")]
-        TerminalPreset::ITerm => resolve_macos_app("iTerm")
-            .ok_or_else(|| "No se encontró iTerm2 en /Applications o ~/Applications.".to_string()),
+        TerminalPreset::ITerm => resolve_macos_app("iTerm").ok_or_else(|| {
+            t(
+                "No se encontró iTerm2 en /Applications o ~/Applications.",
+                "iTerm2 was not found in /Applications or ~/Applications.",
+            )
+            .to_string()
+        }),
         #[cfg(not(any(target_os = "windows", target_os = "macos")))]
         TerminalPreset::Auto => {
             if let Ok(term_env) = std::env::var("TERMINAL") {
@@ -1972,21 +2609,41 @@ pub fn check_terminal_available(
                     return Ok(resolved);
                 }
             }
-            Err("No se encontró ninguna terminal compatible en el sistema.".to_string())
+            Err(t(
+                "No se encontró ninguna terminal compatible en el sistema.",
+                "No compatible terminal was found on the system.",
+            )
+            .to_string())
         }
         #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-        TerminalPreset::GnomeTerminal => resolve_command_path("gnome-terminal")
-            .ok_or_else(|| "No se encontró 'gnome-terminal' en el sistema.".to_string()),
+        TerminalPreset::GnomeTerminal => resolve_command_path("gnome-terminal").ok_or_else(|| {
+            t(
+                "No se encontró 'gnome-terminal' en el sistema.",
+                "'gnome-terminal' was not found on the system.",
+            )
+            .to_string()
+        }),
         #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-        TerminalPreset::Konsole => resolve_command_path("konsole")
-            .ok_or_else(|| "No se encontró 'konsole' en el sistema.".to_string()),
+        TerminalPreset::Konsole => resolve_command_path("konsole").ok_or_else(|| {
+            t(
+                "No se encontró 'konsole' en el sistema.",
+                "'konsole' was not found on the system.",
+            )
+            .to_string()
+        }),
         #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-        TerminalPreset::XfceTerminal => resolve_command_path("xfce4-terminal")
-            .ok_or_else(|| "No se encontró 'xfce4-terminal' en el sistema.".to_string()),
-        _ => Err(
-            "Esta opción de terminal no corresponde al sistema operativo actual. Usa 'Automática' o 'Personalizada'."
-                .to_string(),
-        ),
+        TerminalPreset::XfceTerminal => resolve_command_path("xfce4-terminal").ok_or_else(|| {
+            t(
+                "No se encontró 'xfce4-terminal' en el sistema.",
+                "'xfce4-terminal' was not found on the system.",
+            )
+            .to_string()
+        }),
+        _ => Err(t(
+            "Esta opción de terminal no corresponde al sistema operativo actual. Usa 'Automática' o 'Personalizada'.",
+            "This terminal option does not match the current operating system. Use 'Automatic' or 'Custom'.",
+        )
+        .to_string()),
     }
 }
 
@@ -1997,16 +2654,26 @@ pub fn open_in_terminal(
     target_path: &str,
 ) -> Result<(), String> {
     if !Path::new(target_path).is_dir() {
-        return Err(format!(
-            "La carpeta del proyecto no existe o no es accesible: {target_path}"
-        ));
+        return Err(if i18n::is_es() {
+            format!("La carpeta del proyecto no existe o no es accesible: {target_path}")
+        } else {
+            format!("The project folder does not exist or is not accessible: {target_path}")
+        });
     }
 
     match preset {
-        TerminalPreset::None => Err("La terminal externa está desactivada en Configuración.".to_string()),
+        TerminalPreset::None => Err(t(
+            "La terminal externa está desactivada en Configuración.",
+            "External terminal is disabled in Settings.",
+        )
+        .to_string()),
         TerminalPreset::Custom => {
             let resolved = resolve_command_path(custom_command).ok_or_else(|| {
-                format!("No se encontró la terminal '{custom_command}' en el sistema.")
+                if i18n::is_es() {
+                    format!("No se encontró la terminal '{custom_command}' en el sistema.")
+                } else {
+                    format!("Terminal '{custom_command}' was not found on the system.")
+                }
             })?;
             let args = parse_terminal_args(custom_args, target_path);
             spawn_terminal_command(&resolved, &args, target_path, true)
@@ -2027,7 +2694,11 @@ pub fn open_in_terminal(
                 ];
                 return spawn_terminal_command("open", &args, target_path, false);
             }
-            Err("No se encontró 'kitty' en el sistema.".to_string())
+            Err(t(
+                "No se encontró 'kitty' en el sistema.",
+                "'kitty' was not found on the system.",
+            )
+            .to_string())
         }
         TerminalPreset::Alacritty => {
             if let Some(resolved) = resolve_command_path("alacritty") {
@@ -2045,7 +2716,11 @@ pub fn open_in_terminal(
                 ];
                 return spawn_terminal_command("open", &args, target_path, false);
             }
-            Err("No se encontró 'alacritty' en el sistema.".to_string())
+            Err(t(
+                "No se encontró 'alacritty' en el sistema.",
+                "'alacritty' was not found on the system.",
+            )
+            .to_string())
         }
         #[cfg(target_os = "windows")]
         TerminalPreset::Auto => {
@@ -2056,14 +2731,23 @@ pub fn open_in_terminal(
             if let Some(ps) = resolve_powershell_path() {
                 return spawn_terminal_command(&ps, &[], target_path, true);
             }
-            let cmd = resolve_command_path("cmd.exe")
-                .ok_or_else(|| "No se encontró ninguna terminal compatible en Windows.".to_string())?;
+            let cmd = resolve_command_path("cmd.exe").ok_or_else(|| {
+                t(
+                    "No se encontró ninguna terminal compatible en Windows.",
+                    "No compatible terminal was found on Windows.",
+                )
+                .to_string()
+            })?;
             spawn_terminal_command(&cmd, &[], target_path, true)
         }
         #[cfg(target_os = "windows")]
         TerminalPreset::WindowsTerminal => {
             let wt = resolve_command_path("wt.exe").ok_or_else(|| {
-                "No se encontró Windows Terminal ('wt.exe') en el sistema.".to_string()
+                t(
+                    "No se encontró Windows Terminal ('wt.exe') en el sistema.",
+                    "Windows Terminal ('wt.exe') was not found on the system.",
+                )
+                .to_string()
             })?;
             let args = vec!["-d".to_string(), target_path.to_string()];
             spawn_terminal_command(&wt, &args, target_path, false)
@@ -2071,20 +2755,34 @@ pub fn open_in_terminal(
         #[cfg(target_os = "windows")]
         TerminalPreset::PowerShell => {
             let ps = resolve_powershell_path().ok_or_else(|| {
-                "No se encontró PowerShell ('pwsh.exe' / 'powershell.exe').".to_string()
+                t(
+                    "No se encontró PowerShell ('pwsh.exe' / 'powershell.exe').",
+                    "PowerShell ('pwsh.exe' / 'powershell.exe') was not found.",
+                )
+                .to_string()
             })?;
             spawn_terminal_command(&ps, &[], target_path, true)
         }
         #[cfg(target_os = "windows")]
         TerminalPreset::Cmd => {
-            let cmd = resolve_command_path("cmd.exe")
-                .ok_or_else(|| "No se encontró 'cmd.exe' en el sistema.".to_string())?;
+            let cmd = resolve_command_path("cmd.exe").ok_or_else(|| {
+                t(
+                    "No se encontró 'cmd.exe' en el sistema.",
+                    "'cmd.exe' was not found on the system.",
+                )
+                .to_string()
+            })?;
             spawn_terminal_command(&cmd, &[], target_path, true)
         }
         #[cfg(target_os = "windows")]
         TerminalPreset::GitBash => {
-            let bash = resolve_git_bash_path()
-                .ok_or_else(|| "No se encontró 'git-bash.exe' en el sistema.".to_string())?;
+            let bash = resolve_git_bash_path().ok_or_else(|| {
+                t(
+                    "No se encontró 'git-bash.exe' en el sistema.",
+                    "'git-bash.exe' was not found on the system.",
+                )
+                .to_string()
+            })?;
             let args = vec![format!("--cd={target_path}")];
             spawn_terminal_command(&bash, &args, target_path, false)
         }
@@ -2100,7 +2798,11 @@ pub fn open_in_terminal(
         #[cfg(target_os = "macos")]
         TerminalPreset::ITerm => {
             if resolve_macos_app("iTerm").is_none() {
-                return Err("No se encontró iTerm2 en /Applications o ~/Applications.".to_string());
+                return Err(t(
+                    "No se encontró iTerm2 en /Applications o ~/Applications.",
+                    "iTerm2 was not found in /Applications or ~/Applications.",
+                )
+                .to_string());
             }
             let args = vec![
                 "-a".to_string(),
@@ -2160,33 +2862,734 @@ pub fn open_in_terminal(
                     return spawn_terminal_command(&resolved, &args, target_path, false);
                 }
             }
-            Err("No se encontró ninguna terminal compatible en el sistema.".to_string())
+            Err(t(
+                "No se encontró ninguna terminal compatible en el sistema.",
+                "No compatible terminal was found on the system.",
+            )
+            .to_string())
         }
         #[cfg(not(any(target_os = "windows", target_os = "macos")))]
         TerminalPreset::GnomeTerminal => {
-            let resolved = resolve_command_path("gnome-terminal")
-                .ok_or_else(|| "No se encontró 'gnome-terminal' en el sistema.".to_string())?;
+            let resolved = resolve_command_path("gnome-terminal").ok_or_else(|| {
+                t(
+                    "No se encontró 'gnome-terminal' en el sistema.",
+                    "'gnome-terminal' was not found on the system.",
+                )
+                .to_string()
+            })?;
             let args = vec![format!("--working-directory={target_path}")];
             spawn_terminal_command(&resolved, &args, target_path, false)
         }
         #[cfg(not(any(target_os = "windows", target_os = "macos")))]
         TerminalPreset::Konsole => {
-            let resolved = resolve_command_path("konsole")
-                .ok_or_else(|| "No se encontró 'konsole' en el sistema.".to_string())?;
+            let resolved = resolve_command_path("konsole").ok_or_else(|| {
+                t(
+                    "No se encontró 'konsole' en el sistema.",
+                    "'konsole' was not found on the system.",
+                )
+                .to_string()
+            })?;
             let args = vec!["--workdir".to_string(), target_path.to_string()];
             spawn_terminal_command(&resolved, &args, target_path, false)
         }
         #[cfg(not(any(target_os = "windows", target_os = "macos")))]
         TerminalPreset::XfceTerminal => {
-            let resolved = resolve_command_path("xfce4-terminal")
-                .ok_or_else(|| "No se encontró 'xfce4-terminal' en el sistema.".to_string())?;
+            let resolved = resolve_command_path("xfce4-terminal").ok_or_else(|| {
+                t(
+                    "No se encontró 'xfce4-terminal' en el sistema.",
+                    "'xfce4-terminal' was not found on the system.",
+                )
+                .to_string()
+            })?;
             let args = vec![format!("--working-directory={target_path}")];
             spawn_terminal_command(&resolved, &args, target_path, false)
         }
-        _ => Err(
-            "Esta opción de terminal no corresponde al sistema operativo actual. Usa 'Automática' o 'Personalizada'."
-                .to_string(),
-        ),
+        _ => Err(t(
+            "Esta opción de terminal no corresponde al sistema operativo actual. Usa 'Automática' o 'Personalizada'.",
+            "This terminal option does not match the current operating system. Use 'Automatic' or 'Custom'.",
+        )
+        .to_string()),
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TerminalCommandLaunchMode {
+    ReadyToConfirm,
+    ClipboardFallback,
+}
+
+fn encode_base64(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] =
+        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0];
+        let b1 = if chunk.len() > 1 { chunk[1] } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] } else { 0 };
+
+        out.push(TABLE[(b0 >> 2) as usize] as char);
+        out.push(TABLE[(((b0 & 0x03) << 4) | (b1 >> 4)) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[(((b1 & 0x0f) << 2) | (b2 >> 6)) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(b2 & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+fn encode_powershell_encoded_command(script: &str) -> String {
+    let utf16_le: Vec<u8> = script
+        .encode_utf16()
+        .flat_map(|unit| unit.to_le_bytes())
+        .collect();
+    encode_base64(&utf16_le)
+}
+
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+fn build_powershell_confirm_script(command_text: &str) -> String {
+    let cmd_b64 = encode_base64(command_text.as_bytes());
+    let header = t(
+        "Comando listo para probar (también copiado al portapapeles):",
+        "Command ready to test (also copied to clipboard):",
+    );
+    let prompt = t(
+        "Presiona [Enter] para ejecutar, [N] para cancelar (o escribe otro comando)",
+        "Press [Enter] to run, [N] to cancel (or type another command)",
+    );
+    let canceled = t(
+        "Cancelado. Puedes recuperarlo con la flecha arriba o Ctrl+V.",
+        "Canceled. You can recall it with the Up arrow or Ctrl+V.",
+    );
+    format!(
+        "$__cmd = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('{cmd_b64}'))\n\
+         try {{ [Microsoft.PowerShell.PSConsoleReadLine]::AddToHistory($__cmd) }} catch {{}}\n\
+         Write-Host ''\n\
+         Write-Host '{header}' -ForegroundColor Cyan\n\
+         Write-Host ('  ' + $__cmd) -ForegroundColor Yellow\n\
+         Write-Host ''\n\
+         $__ans = Read-Host '{prompt}'\n\
+         if ($null -eq $__ans -or $__ans.Trim() -eq '') {{\n\
+             Invoke-Expression $__cmd\n\
+         }} elseif ($__ans.Trim() -match '^(n|no|c|cancel|cancelar)$') {{\n\
+             Write-Host '{canceled}' -ForegroundColor DarkGray\n\
+         }} else {{\n\
+             Invoke-Expression $__ans\n\
+         }}"
+    )
+}
+
+#[cfg_attr(all(target_os = "macos", not(test)), allow(dead_code))]
+fn build_bash_confirm_script(command_text: &str) -> String {
+    let cmd_b64 = encode_base64(command_text.as_bytes());
+    let header = t(
+        "Comando listo para probar (también copiado al portapapeles):",
+        "Command ready to test (also copied to clipboard):",
+    );
+    let prompt = t(
+        "Presiona [Enter] para ejecutar o [N] para cancelar: ",
+        "Press [Enter] to run or [N] to cancel: ",
+    );
+    let canceled = t("Cancelado.", "Canceled.");
+    format!(
+        "(\n\
+         __cmd=$(printf '%s' '{cmd_b64}' | base64 -d 2>/dev/null || printf '%s' '{cmd_b64}' | base64 -D)\n\
+         printf '\\n{header}\\n'\n\
+         if [[ \"$__cmd\" != *$'\\n'* ]]; then\n\
+             read -r -e -i \"$__cmd\" -p '$ ' __edited\n\
+             if [[ -n \"${{__edited//[[:space:]]/}}\" ]]; then\n\
+                 eval \"$__edited\"\n\
+             fi\n\
+         else\n\
+             printf '  %s\\n\\n' \"$__cmd\"\n\
+             read -r -p '{prompt}' __ans\n\
+             __ans_low=$(printf '%s' \"$__ans\" | tr '[:upper:]' '[:lower:]')\n\
+             case \"$__ans_low\" in\n\
+                 n|no|c|cancel|cancelar) printf '{canceled}\\n' ;;\n\
+                 *) eval \"$__cmd\" ;;\n\
+             esac\n\
+         fi\n\
+         );\n\
+         exec bash -i"
+    )
+}
+
+#[cfg(target_os = "macos")]
+fn create_macos_confirm_command_file(
+    target_path: &str,
+    command_text: &str,
+) -> Result<std::path::PathBuf, String> {
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let script_path = std::env::temp_dir().join(format!(
+        "gitviewer_shortcut_{}_{}.command",
+        std::process::id(),
+        nanos
+    ));
+    let dir_b64 = encode_base64(target_path.as_bytes());
+    let cmd_b64 = encode_base64(command_text.as_bytes());
+    let header = t(
+        "Comando listo para probar (también copiado al portapapeles):",
+        "Command ready to test (also copied to clipboard):",
+    );
+    let prompt = t(
+        "Presiona [Enter] para ejecutar o [N] para cancelar: ",
+        "Press [Enter] to run or [N] to cancel: ",
+    );
+    let canceled = t("Cancelado.", "Canceled.");
+    let script = format!(
+        "#!/bin/zsh\n\
+         rm -f -- \"$0\"\n\
+         __dir=$(printf '%s' '{dir_b64}' | base64 -D 2>/dev/null || printf '%s' '{dir_b64}' | base64 -d)\n\
+         cd -- \"$__dir\" || exit 1\n\
+         (\n\
+         __cmd=$(printf '%s' '{cmd_b64}' | base64 -D 2>/dev/null || printf '%s' '{cmd_b64}' | base64 -d)\n\
+         printf '\\n{header}\\n'\n\
+         if [[ \"$__cmd\" != *$'\\n'* ]]; then\n\
+             __edited=\"$__cmd\"\n\
+             vared -p '%~ %# ' __edited\n\
+             if [[ -n \"${{__edited//[[:space:]]/}}\" ]]; then\n\
+                 eval \"$__edited\"\n\
+             fi\n\
+         else\n\
+             printf '  %s\\n\\n' \"$__cmd\"\n\
+             printf '{prompt}'\n\
+             read -r __ans\n\
+             case \"${{__ans:l}}\" in\n\
+                 n|no|c|cancel|cancelar) printf '{canceled}\\n' ;;\n\
+                 *) eval \"$__cmd\" ;;\n\
+             esac\n\
+         fi\n\
+         )\n\
+         exec \"${{SHELL:-/bin/zsh}}\" -i\n"
+    );
+    fs::write(&script_path, script).map_err(|e| {
+        format!(
+            "{}: {e}",
+            t(
+                "No se pudo preparar el script temporal de terminal",
+                "Could not prepare temporary terminal script",
+            )
+        )
+    })?;
+    fs::set_permissions(&script_path, fs::Permissions::from_mode(0o700)).map_err(|e| {
+        format!(
+            "{}: {e}",
+            t(
+                "No se pudo asignar permisos al script temporal",
+                "Could not set permissions on temporary script",
+            )
+        )
+    })?;
+    Ok(script_path)
+}
+
+pub fn open_in_terminal_with_command(
+    preset: TerminalPreset,
+    custom_command: &str,
+    custom_args: &str,
+    target_path: &str,
+    command_text: &str,
+) -> Result<TerminalCommandLaunchMode, String> {
+    if !Path::new(target_path).is_dir() {
+        return Err(if i18n::is_es() {
+            format!("La carpeta del proyecto no existe o no es accesible: {target_path}")
+        } else {
+            format!("The project folder does not exist or is not accessible: {target_path}")
+        });
+    }
+    let trimmed_cmd = command_text.trim();
+    if trimmed_cmd.is_empty() {
+        return Err(t(
+            "El comando del atajo está vacío.",
+            "The shortcut command is empty.",
+        )
+        .to_string());
+    }
+
+    match preset {
+        TerminalPreset::None => Err(t(
+            "La terminal externa está desactivada en Configuración.",
+            "External terminal is disabled in Settings.",
+        )
+        .to_string()),
+        TerminalPreset::Custom => {
+            open_in_terminal(preset, custom_command, custom_args, target_path)?;
+            Ok(TerminalCommandLaunchMode::ClipboardFallback)
+        }
+        #[cfg(target_os = "windows")]
+        TerminalPreset::Auto => {
+            let ps_opt = resolve_powershell_path();
+            if let (Some(wt), Some(ps)) = (resolve_command_path("wt.exe"), ps_opt.as_ref()) {
+                let encoded = encode_powershell_encoded_command(&build_powershell_confirm_script(trimmed_cmd));
+                let args = vec![
+                    "-d".to_string(),
+                    target_path.to_string(),
+                    "--".to_string(),
+                    ps.clone(),
+                    "-NoLogo".to_string(),
+                    "-NoExit".to_string(),
+                    "-EncodedCommand".to_string(),
+                    encoded,
+                ];
+                spawn_terminal_command(&wt, &args, target_path, false)?;
+                return Ok(TerminalCommandLaunchMode::ReadyToConfirm);
+            }
+            if let Some(ps) = ps_opt {
+                let encoded = encode_powershell_encoded_command(&build_powershell_confirm_script(trimmed_cmd));
+                let args = vec![
+                    "-NoLogo".to_string(),
+                    "-NoExit".to_string(),
+                    "-EncodedCommand".to_string(),
+                    encoded,
+                ];
+                spawn_terminal_command(&ps, &args, target_path, true)?;
+                return Ok(TerminalCommandLaunchMode::ReadyToConfirm);
+            }
+            open_in_terminal(preset, custom_command, custom_args, target_path)?;
+            Ok(TerminalCommandLaunchMode::ClipboardFallback)
+        }
+        #[cfg(target_os = "windows")]
+        TerminalPreset::WindowsTerminal => {
+            let wt = resolve_command_path("wt.exe").ok_or_else(|| {
+                t(
+                    "No se encontró Windows Terminal ('wt.exe') en el sistema.",
+                    "Windows Terminal ('wt.exe') was not found on the system.",
+                )
+                .to_string()
+            })?;
+            if let Some(ps) = resolve_powershell_path() {
+                let encoded = encode_powershell_encoded_command(&build_powershell_confirm_script(trimmed_cmd));
+                let args = vec![
+                    "-d".to_string(),
+                    target_path.to_string(),
+                    "--".to_string(),
+                    ps,
+                    "-NoLogo".to_string(),
+                    "-NoExit".to_string(),
+                    "-EncodedCommand".to_string(),
+                    encoded,
+                ];
+                spawn_terminal_command(&wt, &args, target_path, false)?;
+                return Ok(TerminalCommandLaunchMode::ReadyToConfirm);
+            }
+            open_in_terminal(preset, custom_command, custom_args, target_path)?;
+            Ok(TerminalCommandLaunchMode::ClipboardFallback)
+        }
+        #[cfg(target_os = "windows")]
+        TerminalPreset::PowerShell => {
+            let ps = resolve_powershell_path().ok_or_else(|| {
+                t(
+                    "No se encontró PowerShell ('pwsh.exe' / 'powershell.exe').",
+                    "PowerShell ('pwsh.exe' / 'powershell.exe') was not found.",
+                )
+                .to_string()
+            })?;
+            let encoded = encode_powershell_encoded_command(&build_powershell_confirm_script(trimmed_cmd));
+            let args = vec![
+                "-NoLogo".to_string(),
+                "-NoExit".to_string(),
+                "-EncodedCommand".to_string(),
+                encoded,
+            ];
+            spawn_terminal_command(&ps, &args, target_path, true)?;
+            Ok(TerminalCommandLaunchMode::ReadyToConfirm)
+        }
+        #[cfg(target_os = "windows")]
+        TerminalPreset::GitBash => {
+            let bash = resolve_git_bash_path().ok_or_else(|| {
+                t(
+                    "No se encontró 'git-bash.exe' en el sistema.",
+                    "'git-bash.exe' was not found on the system.",
+                )
+                .to_string()
+            })?;
+            let script = build_bash_confirm_script(trimmed_cmd);
+            let args = vec![format!("--cd={target_path}"), "-c".to_string(), script];
+            spawn_terminal_command(&bash, &args, target_path, false)?;
+            Ok(TerminalCommandLaunchMode::ReadyToConfirm)
+        }
+        #[cfg(target_os = "windows")]
+        TerminalPreset::Cmd => {
+            open_in_terminal(preset, custom_command, custom_args, target_path)?;
+            Ok(TerminalCommandLaunchMode::ClipboardFallback)
+        }
+        #[cfg(target_os = "windows")]
+        TerminalPreset::Kitty => {
+            let kitty = resolve_command_path("kitty").ok_or_else(|| {
+                t(
+                    "No se encontró 'kitty' en el sistema.",
+                    "'kitty' was not found on the system.",
+                )
+                .to_string()
+            })?;
+            if let Some(ps) = resolve_powershell_path() {
+                let encoded = encode_powershell_encoded_command(&build_powershell_confirm_script(trimmed_cmd));
+                let args = vec![
+                    "--directory".to_string(),
+                    target_path.to_string(),
+                    ps,
+                    "-NoLogo".to_string(),
+                    "-NoExit".to_string(),
+                    "-EncodedCommand".to_string(),
+                    encoded,
+                ];
+                spawn_terminal_command(&kitty, &args, target_path, false)?;
+                return Ok(TerminalCommandLaunchMode::ReadyToConfirm);
+            }
+            open_in_terminal(preset, custom_command, custom_args, target_path)?;
+            Ok(TerminalCommandLaunchMode::ClipboardFallback)
+        }
+        #[cfg(target_os = "windows")]
+        TerminalPreset::Alacritty => {
+            let alacritty = resolve_command_path("alacritty").ok_or_else(|| {
+                t(
+                    "No se encontró 'alacritty' en el sistema.",
+                    "'alacritty' was not found on the system.",
+                )
+                .to_string()
+            })?;
+            if let Some(ps) = resolve_powershell_path() {
+                let encoded = encode_powershell_encoded_command(&build_powershell_confirm_script(trimmed_cmd));
+                let args = vec![
+                    "--working-directory".to_string(),
+                    target_path.to_string(),
+                    "-e".to_string(),
+                    ps,
+                    "-NoLogo".to_string(),
+                    "-NoExit".to_string(),
+                    "-EncodedCommand".to_string(),
+                    encoded,
+                ];
+                spawn_terminal_command(&alacritty, &args, target_path, false)?;
+                return Ok(TerminalCommandLaunchMode::ReadyToConfirm);
+            }
+            open_in_terminal(preset, custom_command, custom_args, target_path)?;
+            Ok(TerminalCommandLaunchMode::ClipboardFallback)
+        }
+        #[cfg(target_os = "macos")]
+        TerminalPreset::Auto | TerminalPreset::MacTerminal => {
+            let script_path = create_macos_confirm_command_file(target_path, trimmed_cmd)?;
+            let args = vec![
+                "-a".to_string(),
+                "Terminal".to_string(),
+                script_path.to_string_lossy().into_owned(),
+            ];
+            spawn_terminal_command("open", &args, target_path, false)?;
+            Ok(TerminalCommandLaunchMode::ReadyToConfirm)
+        }
+        #[cfg(target_os = "macos")]
+        TerminalPreset::ITerm => {
+            if resolve_macos_app("iTerm").is_none() {
+                return Err(t(
+                    "No se encontró iTerm2 en /Applications o ~/Applications.",
+                    "iTerm2 was not found in /Applications or ~/Applications.",
+                )
+                .to_string());
+            }
+            let script_path = create_macos_confirm_command_file(target_path, trimmed_cmd)?;
+            let args = vec![
+                "-a".to_string(),
+                "iTerm".to_string(),
+                script_path.to_string_lossy().into_owned(),
+            ];
+            spawn_terminal_command("open", &args, target_path, false)?;
+            Ok(TerminalCommandLaunchMode::ReadyToConfirm)
+        }
+        #[cfg(target_os = "macos")]
+        TerminalPreset::Kitty => {
+            let script_path = create_macos_confirm_command_file(target_path, trimmed_cmd)?;
+            let script_str = script_path.to_string_lossy().into_owned();
+            if let Some(resolved) = resolve_command_path("kitty") {
+                let args = vec![
+                    "--directory".to_string(),
+                    target_path.to_string(),
+                    "/bin/zsh".to_string(),
+                    script_str,
+                ];
+                spawn_terminal_command(&resolved, &args, target_path, false)?;
+                return Ok(TerminalCommandLaunchMode::ReadyToConfirm);
+            }
+            if resolve_macos_app("kitty").is_some() {
+                let args = vec![
+                    "-a".to_string(),
+                    "kitty".to_string(),
+                    "--args".to_string(),
+                    "--directory".to_string(),
+                    target_path.to_string(),
+                    "/bin/zsh".to_string(),
+                    script_str,
+                ];
+                spawn_terminal_command("open", &args, target_path, false)?;
+                return Ok(TerminalCommandLaunchMode::ReadyToConfirm);
+            }
+            let _ = fs::remove_file(&script_path);
+            Err(t(
+                "No se encontró 'kitty' en el sistema.",
+                "'kitty' was not found on the system.",
+            )
+            .to_string())
+        }
+        #[cfg(target_os = "macos")]
+        TerminalPreset::Alacritty => {
+            let script_path = create_macos_confirm_command_file(target_path, trimmed_cmd)?;
+            let script_str = script_path.to_string_lossy().into_owned();
+            if let Some(resolved) = resolve_command_path("alacritty") {
+                let args = vec![
+                    "--working-directory".to_string(),
+                    target_path.to_string(),
+                    "-e".to_string(),
+                    "/bin/zsh".to_string(),
+                    script_str,
+                ];
+                spawn_terminal_command(&resolved, &args, target_path, false)?;
+                return Ok(TerminalCommandLaunchMode::ReadyToConfirm);
+            }
+            if resolve_macos_app("Alacritty").is_some() {
+                let args = vec![
+                    "-a".to_string(),
+                    "Alacritty".to_string(),
+                    "--args".to_string(),
+                    "--working-directory".to_string(),
+                    target_path.to_string(),
+                    "-e".to_string(),
+                    "/bin/zsh".to_string(),
+                    script_str,
+                ];
+                spawn_terminal_command("open", &args, target_path, false)?;
+                return Ok(TerminalCommandLaunchMode::ReadyToConfirm);
+            }
+            let _ = fs::remove_file(&script_path);
+            Err(t(
+                "No se encontró 'alacritty' en el sistema.",
+                "'alacritty' was not found on the system.",
+            )
+            .to_string())
+        }
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+        TerminalPreset::Auto => {
+            if let Ok(term_env) = std::env::var("TERMINAL") {
+                let trimmed = term_env.trim();
+                if !trimmed.is_empty() && resolve_command_path(trimmed).is_some() {
+                    open_in_terminal(preset, custom_command, custom_args, target_path)?;
+                    return Ok(TerminalCommandLaunchMode::ClipboardFallback);
+                }
+            }
+            let bash_script = build_bash_confirm_script(trimmed_cmd);
+            let candidates: [(&str, Vec<String>); 8] = [
+                (
+                    "gnome-terminal",
+                    vec![
+                        format!("--working-directory={target_path}"),
+                        "--".to_string(),
+                        "bash".to_string(),
+                        "-c".to_string(),
+                        bash_script.clone(),
+                    ],
+                ),
+                (
+                    "konsole",
+                    vec![
+                        "--workdir".to_string(),
+                        target_path.to_string(),
+                        "-e".to_string(),
+                        "bash".to_string(),
+                        "-c".to_string(),
+                        bash_script.clone(),
+                    ],
+                ),
+                (
+                    "xfce4-terminal",
+                    vec![
+                        format!("--working-directory={target_path}"),
+                        "-x".to_string(),
+                        "bash".to_string(),
+                        "-c".to_string(),
+                        bash_script.clone(),
+                    ],
+                ),
+                (
+                    "kitty",
+                    vec![
+                        "--directory".to_string(),
+                        target_path.to_string(),
+                        "bash".to_string(),
+                        "-c".to_string(),
+                        bash_script.clone(),
+                    ],
+                ),
+                (
+                    "alacritty",
+                    vec![
+                        "--working-directory".to_string(),
+                        target_path.to_string(),
+                        "-e".to_string(),
+                        "bash".to_string(),
+                        "-c".to_string(),
+                        bash_script.clone(),
+                    ],
+                ),
+                (
+                    "wezterm",
+                    vec![
+                        "start".to_string(),
+                        "--cwd".to_string(),
+                        target_path.to_string(),
+                        "--".to_string(),
+                        "bash".to_string(),
+                        "-c".to_string(),
+                        bash_script.clone(),
+                    ],
+                ),
+                (
+                    "ghostty",
+                    vec![
+                        format!("--working-directory={target_path}"),
+                        "-e".to_string(),
+                        "bash".to_string(),
+                        "-c".to_string(),
+                        bash_script.clone(),
+                    ],
+                ),
+                (
+                    "xterm",
+                    vec![
+                        "-e".to_string(),
+                        "bash".to_string(),
+                        "-c".to_string(),
+                        bash_script,
+                    ],
+                ),
+            ];
+            for (bin, args) in candidates {
+                if let Some(resolved) = resolve_command_path(bin) {
+                    spawn_terminal_command(&resolved, &args, target_path, false)?;
+                    return Ok(TerminalCommandLaunchMode::ReadyToConfirm);
+                }
+            }
+            if let Some(resolved) = resolve_command_path("x-terminal-emulator") {
+                spawn_terminal_command(&resolved, &[], target_path, false)?;
+                return Ok(TerminalCommandLaunchMode::ClipboardFallback);
+            }
+            Err(t(
+                "No se encontró ninguna terminal compatible en el sistema.",
+                "No compatible terminal was found on the system.",
+            )
+            .to_string())
+        }
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+        TerminalPreset::GnomeTerminal => {
+            let resolved = resolve_command_path("gnome-terminal").ok_or_else(|| {
+                t(
+                    "No se encontró 'gnome-terminal' en el sistema.",
+                    "'gnome-terminal' was not found on the system.",
+                )
+                .to_string()
+            })?;
+            let args = vec![
+                format!("--working-directory={target_path}"),
+                "--".to_string(),
+                "bash".to_string(),
+                "-c".to_string(),
+                build_bash_confirm_script(trimmed_cmd),
+            ];
+            spawn_terminal_command(&resolved, &args, target_path, false)?;
+            Ok(TerminalCommandLaunchMode::ReadyToConfirm)
+        }
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+        TerminalPreset::Konsole => {
+            let resolved = resolve_command_path("konsole").ok_or_else(|| {
+                t(
+                    "No se encontró 'konsole' en el sistema.",
+                    "'konsole' was not found on the system.",
+                )
+                .to_string()
+            })?;
+            let args = vec![
+                "--workdir".to_string(),
+                target_path.to_string(),
+                "-e".to_string(),
+                "bash".to_string(),
+                "-c".to_string(),
+                build_bash_confirm_script(trimmed_cmd),
+            ];
+            spawn_terminal_command(&resolved, &args, target_path, false)?;
+            Ok(TerminalCommandLaunchMode::ReadyToConfirm)
+        }
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+        TerminalPreset::XfceTerminal => {
+            let resolved = resolve_command_path("xfce4-terminal").ok_or_else(|| {
+                t(
+                    "No se encontró 'xfce4-terminal' en el sistema.",
+                    "'xfce4-terminal' was not found on the system.",
+                )
+                .to_string()
+            })?;
+            let args = vec![
+                format!("--working-directory={target_path}"),
+                "-x".to_string(),
+                "bash".to_string(),
+                "-c".to_string(),
+                build_bash_confirm_script(trimmed_cmd),
+            ];
+            spawn_terminal_command(&resolved, &args, target_path, false)?;
+            Ok(TerminalCommandLaunchMode::ReadyToConfirm)
+        }
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+        TerminalPreset::Kitty => {
+            let resolved = resolve_command_path("kitty").ok_or_else(|| {
+                t(
+                    "No se encontró 'kitty' en el sistema.",
+                    "'kitty' was not found on the system.",
+                )
+                .to_string()
+            })?;
+            let args = vec![
+                "--directory".to_string(),
+                target_path.to_string(),
+                "bash".to_string(),
+                "-c".to_string(),
+                build_bash_confirm_script(trimmed_cmd),
+            ];
+            spawn_terminal_command(&resolved, &args, target_path, false)?;
+            Ok(TerminalCommandLaunchMode::ReadyToConfirm)
+        }
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+        TerminalPreset::Alacritty => {
+            let resolved = resolve_command_path("alacritty").ok_or_else(|| {
+                t(
+                    "No se encontró 'alacritty' en el sistema.",
+                    "'alacritty' was not found on the system.",
+                )
+                .to_string()
+            })?;
+            let args = vec![
+                "--working-directory".to_string(),
+                target_path.to_string(),
+                "-e".to_string(),
+                "bash".to_string(),
+                "-c".to_string(),
+                build_bash_confirm_script(trimmed_cmd),
+            ];
+            spawn_terminal_command(&resolved, &args, target_path, false)?;
+            Ok(TerminalCommandLaunchMode::ReadyToConfirm)
+        }
+        _ => Err(t(
+            "Esta opción de terminal no corresponde al sistema operativo actual. Usa 'Automática' o 'Personalizada'.",
+            "This terminal option does not match the current operating system. Use 'Automatic' or 'Custom'.",
+        )
+        .to_string()),
     }
 }
 
@@ -2209,29 +3612,363 @@ pub fn check_git_installed() -> Result<String, String> {
         Ok(output) => {
             let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
             Err(if stderr.is_empty() {
-                format!("'git --version' salió con código {:?}.", output.status.code())
+                if i18n::is_es() {
+                    format!("'git --version' salió con código {:?}.", output.status.code())
+                } else {
+                    format!("'git --version' exited with code {:?}.", output.status.code())
+                }
             } else {
                 stderr
             })
         }
-        Err(e) if e.kind() == ErrorKind::NotFound => {
-            Err("No se encontró el comando 'git' en el PATH del sistema.".to_string())
+        Err(e) if e.kind() == ErrorKind::NotFound => Err(t(
+            "No se encontró el comando 'git' en el PATH del sistema.",
+            "The 'git' command was not found in the system PATH.",
+        )
+        .to_string()),
+        Err(e) => Err(format!(
+            "{}: {e}",
+            t("No se pudo ejecutar 'git'", "Could not run 'git'")
+        )),
+    }
+}
+
+fn resolve_git_dir(repo_path: &str) -> Option<std::path::PathBuf> {
+    let raw = run_git(repo_path, &["rev-parse", "--git-dir"]).ok()?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let p = Path::new(trimmed);
+    if p.is_absolute() {
+        Some(p.to_path_buf())
+    } else {
+        Some(Path::new(repo_path).join(p))
+    }
+}
+
+fn extract_source_label_from_merge_msg(msg: &str) -> Option<String> {
+    let first_line = msg.lines().next()?.trim();
+    if let Some(start) = first_line.find('\'') {
+        let rest = &first_line[start + 1..];
+        if let Some(end) = rest.find('\'') {
+            let label = rest[..end].trim();
+            if !label.is_empty() {
+                return Some(label.to_string());
+            }
         }
-        Err(e) => Err(format!("No se pudo ejecutar 'git': {e}")),
+    }
+    None
+}
+
+fn short_head_hash_from_file(path: &Path) -> Option<String> {
+    let raw = fs::read_to_string(path).ok()?;
+    let first = raw.lines().next()?.trim();
+    if first.len() >= 7 {
+        Some(first[..7].to_string())
+    } else if !first.is_empty() {
+        Some(first.to_string())
+    } else {
+        None
+    }
+}
+
+pub fn get_repo_merge_state(repo_path: &str, files: &[WorkingFile]) -> RepoMergeState {
+    let conflicted_files: Vec<WorkingFile> = files
+        .iter()
+        .filter(|f| f.is_conflicted())
+        .cloned()
+        .collect();
+
+    let Some(git_dir) = resolve_git_dir(repo_path) else {
+        return RepoMergeState {
+            operation: None,
+            source_label: None,
+            default_merge_msg: None,
+            conflicted_files,
+        };
+    };
+
+    let merge_head = git_dir.join("MERGE_HEAD");
+    let rebase_merge = git_dir.join("rebase-merge");
+    let rebase_apply = git_dir.join("rebase-apply");
+    let cherry_head = git_dir.join("CHERRY_PICK_HEAD");
+    let revert_head = git_dir.join("REVERT_HEAD");
+
+    let operation = if merge_head.exists() {
+        Some(MergeOperationKind::Merge)
+    } else if rebase_merge.exists() || rebase_apply.exists() {
+        Some(MergeOperationKind::Rebase)
+    } else if cherry_head.exists() {
+        Some(MergeOperationKind::CherryPick)
+    } else if revert_head.exists() {
+        Some(MergeOperationKind::Revert)
+    } else {
+        None
+    };
+
+    let merge_msg_path = git_dir.join("MERGE_MSG");
+    let default_merge_msg = fs::read_to_string(&merge_msg_path)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    let source_label = default_merge_msg
+        .as_deref()
+        .and_then(extract_source_label_from_merge_msg)
+        .or_else(|| {
+            if operation == Some(MergeOperationKind::Merge) {
+                short_head_hash_from_file(&merge_head)
+            } else if operation == Some(MergeOperationKind::CherryPick) {
+                short_head_hash_from_file(&cherry_head)
+            } else if operation == Some(MergeOperationKind::Revert) {
+                short_head_hash_from_file(&revert_head)
+            } else if operation == Some(MergeOperationKind::Rebase) {
+                fs::read_to_string(rebase_merge.join("head-name"))
+                    .ok()
+                    .map(|s| s.trim().trim_start_matches("refs/heads/").to_string())
+                    .filter(|s| !s.is_empty())
+            } else {
+                None
+            }
+        });
+
+    RepoMergeState {
+        operation,
+        source_label,
+        default_merge_msg,
+        conflicted_files,
+    }
+}
+
+pub fn merge_branch(repo_path: &str, source_ref: &str, no_ff: bool) -> Result<MergeOutcome, String> {
+    let source = source_ref.trim();
+    if source.is_empty() || source.starts_with('-') {
+        return Err(t(
+            "Nombre de rama origen inválido para merge.",
+            "Invalid source branch name for merge.",
+        )
+        .to_string());
+    }
+
+    let mut cmd = Command::new("git");
+    apply_macos_path(&mut cmd);
+    cmd.arg("merge");
+    if no_ff {
+        cmd.arg("--no-ff");
+    }
+    cmd.arg(source).current_dir(repo_path);
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+
+    let output = cmd.output().map_err(|e| {
+        format!(
+            "{}: {e}",
+            t("No se pudo ejecutar git merge", "Could not run git merge")
+        )
+    })?;
+
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+
+    if output.status.success() {
+        let message = if !stdout.is_empty() {
+            stdout
+        } else if i18n::is_es() {
+            format!("Merge de '{source}' completado.")
+        } else {
+            format!("Merged '{source}' cleanly.")
+        };
+        return Ok(MergeOutcome::Merged { message });
+    }
+
+    let status_out = run_git(
+        repo_path,
+        &["-c", "core.quotepath=false", "status", "--porcelain", "-uall", "-z"],
+    )
+    .unwrap_or_default();
+    let files = parse_porcelain_z(&status_out);
+    let state = get_repo_merge_state(repo_path, &files);
+
+    if state.operation == Some(MergeOperationKind::Merge) || !state.conflicted_files.is_empty() {
+        let conflict_count = state.conflicted_files.len();
+        let message = if i18n::is_es() {
+            format!(
+                "Merge de '{source}' con {conflict_count} archivo(s) en conflicto."
+            )
+        } else {
+            format!(
+                "Merge of '{source}' has {conflict_count} conflicted file(s)."
+            )
+        };
+        return Ok(MergeOutcome::Conflicts { message });
+    }
+
+    Err(if !stderr.is_empty() {
+        stderr
+    } else if !stdout.is_empty() {
+        stdout
+    } else {
+        format!(
+            "{} ({:?})",
+            t("Error al ejecutar git merge", "git merge failed"),
+            output.status.code()
+        )
+    })
+}
+
+pub fn resolve_file_write_and_stage(
+    repo_path: &str,
+    rel_path: &str,
+    content: &str,
+    stage_after_write: bool,
+) -> Result<(), String> {
+    if !crate::merge_parser::is_safe_relative_path(rel_path) {
+        return Err(t(
+            "Ruta relativa inválida fuera del repositorio.",
+            "Invalid relative path outside repository.",
+        )
+        .to_string());
+    }
+
+    let full_path = Path::new(repo_path).join(rel_path);
+    if let Some(parent) = full_path.parent() {
+        fs::create_dir_all(parent).map_err(|e| {
+            format!(
+                "{}: {e}",
+                t(
+                    "No se pudo crear el directorio destino",
+                    "Could not create target directory"
+                )
+            )
+        })?;
+    }
+
+    fs::write(&full_path, content.as_bytes()).map_err(|e| {
+        format!(
+            "{}: {e}",
+            t(
+                "No se pudo escribir el archivo resuelto",
+                "Could not write resolved file"
+            )
+        )
+    })?;
+
+    if stage_after_write {
+        run_git(repo_path, &["add", "--", rel_path])?;
+    }
+    Ok(())
+}
+
+pub fn resolve_delete_modify_conflict(
+    repo_path: &str,
+    rel_path: &str,
+    resolution: DeleteModifyResolution,
+) -> Result<(), String> {
+    if !crate::merge_parser::is_safe_relative_path(rel_path) {
+        return Err(t(
+            "Ruta relativa inválida fuera del repositorio.",
+            "Invalid relative path outside repository.",
+        )
+        .to_string());
+    }
+
+    match resolution {
+        DeleteModifyResolution::KeepOurs => {
+            if let Err(err) = run_git(repo_path, &["checkout", "--ours", "--", rel_path]) {
+                if !Path::new(repo_path).join(rel_path).exists() {
+                    return Err(err);
+                }
+            }
+            run_git(repo_path, &["add", "--", rel_path])?;
+        }
+        DeleteModifyResolution::KeepTheirs => {
+            run_git(repo_path, &["checkout", "--theirs", "--", rel_path])?;
+            run_git(repo_path, &["add", "--", rel_path])?;
+        }
+        DeleteModifyResolution::DeleteFile => {
+            run_git(repo_path, &["rm", "-f", "--", rel_path])?;
+        }
+    }
+    Ok(())
+}
+
+pub fn continue_merge_operation(
+    repo_path: &str,
+    op: MergeOperationKind,
+    commit_message: Option<&str>,
+) -> Result<String, String> {
+    match op {
+        MergeOperationKind::Merge => {
+            if let Some(msg) = commit_message.map(str::trim).filter(|s| !s.is_empty()) {
+                run_git(repo_path, &["commit", "-m", msg])?;
+            } else {
+                run_git(repo_path, &["commit", "--no-edit"])?;
+            }
+            Ok(t("Merge finalizado y confirmado.", "Merge committed and finalized.").to_string())
+        }
+        MergeOperationKind::Rebase => {
+            run_git(repo_path, &["-c", "core.editor=true", "rebase", "--continue"])?;
+            Ok(t("Rebase continuado.", "Rebase continued.").to_string())
+        }
+        MergeOperationKind::CherryPick => {
+            run_git(
+                repo_path,
+                &["-c", "core.editor=true", "cherry-pick", "--continue"],
+            )?;
+            Ok(t("Cherry-pick continuado.", "Cherry-pick continued.").to_string())
+        }
+        MergeOperationKind::Revert => {
+            run_git(repo_path, &["-c", "core.editor=true", "revert", "--continue"])?;
+            Ok(t("Revert continuado.", "Revert continued.").to_string())
+        }
+    }
+}
+
+pub fn abort_merge_operation(repo_path: &str, op: MergeOperationKind) -> Result<String, String> {
+    match op {
+        MergeOperationKind::Merge => {
+            run_git(repo_path, &["merge", "--abort"])?;
+            Ok(t("Merge abortado.", "Merge aborted.").to_string())
+        }
+        MergeOperationKind::Rebase => {
+            run_git(repo_path, &["rebase", "--abort"])?;
+            Ok(t("Rebase abortado.", "Rebase aborted.").to_string())
+        }
+        MergeOperationKind::CherryPick => {
+            run_git(repo_path, &["cherry-pick", "--abort"])?;
+            Ok(t("Cherry-pick abortado.", "Cherry-pick aborted.").to_string())
+        }
+        MergeOperationKind::Revert => {
+            run_git(repo_path, &["revert", "--abort"])?;
+            Ok(t("Revert abortado.", "Revert aborted.").to_string())
+        }
     }
 }
 
 pub fn show_missing_git_dialog(details: &str) {
-    let description = format!(
-        "GitViewerRust requiere tener Git instalado y disponible en el PATH del sistema para poder abrir y gestionar repositorios.\n\n\
-        Instálalo desde: https://git-scm.com/downloads\n\
-        (Si ya lo instalaste, reinicia tu equipo o sesión para actualizar el PATH).\n\n\
-        Detalle: {details}"
-    );
+    let description = if i18n::is_es() {
+        format!(
+            "GitViewerRust requiere tener Git instalado y disponible en el PATH del sistema para poder abrir y gestionar repositorios.\n\n\
+            Instálalo desde: https://git-scm.com/downloads\n\
+            (Si ya lo instalaste, reinicia tu equipo o sesión para actualizar el PATH).\n\n\
+            Detalle: {details}"
+        )
+    } else {
+        format!(
+            "GitViewerRust requires Git to be installed and available in your system PATH to open and manage repositories.\n\n\
+            Install it from: https://git-scm.com/downloads\n\
+            (If you already installed it, restart your computer or session to refresh PATH).\n\n\
+            Details: {details}"
+        )
+    };
 
     rfd::MessageDialog::new()
         .set_level(rfd::MessageLevel::Error)
-        .set_title("Git no encontrado — GitViewerRust")
+        .set_title(t(
+            "Git no encontrado — GitViewerRust",
+            "Git not found — GitViewerRust",
+        ))
         .set_description(description)
         .set_buttons(rfd::MessageButtons::Ok)
         .show();
@@ -2568,5 +4305,381 @@ mod tests {
         assert!(is_unmerged_delete_error("error: the branch 'feat' is not fully merged."));
         assert!(is_unmerged_delete_error("If you are sure you want to delete it, run 'git branch -D feat'."));
         assert!(!is_unmerged_delete_error("branch 'feat' not found"));
+    }
+
+    #[test]
+    fn base64_and_terminal_confirm_scripts_are_safe() {
+        assert_eq!(encode_base64(b""), "");
+        assert_eq!(encode_base64(b"f"), "Zg==");
+        assert_eq!(encode_base64(b"fo"), "Zm8=");
+        assert_eq!(encode_base64(b"foo"), "Zm9v");
+        assert_eq!(encode_base64(b"git status"), "Z2l0IHN0YXR1cw==");
+
+        let tricky_cmd = "git log --grep=\"árbol\" --format='%h %s' | head -n 5 && echo $PATH";
+        let expected_b64 = encode_base64(tricky_cmd.as_bytes());
+
+        let ps_script = build_powershell_confirm_script(tricky_cmd);
+        assert!(ps_script.contains(&expected_b64));
+        assert!(!ps_script.contains(tricky_cmd));
+        assert!(ps_script.contains("Read-Host"));
+
+        let ps_encoded = encode_powershell_encoded_command(ps_script.as_str());
+        assert!(!ps_encoded.is_empty());
+        assert!(ps_encoded.chars().all(|c| c.is_ascii_alphanumeric() || "+/=".contains(c)));
+
+        let bash_script = build_bash_confirm_script(tricky_cmd);
+        assert!(bash_script.contains(&expected_b64));
+        assert!(!bash_script.contains(tricky_cmd));
+        assert!(bash_script.contains("read -r -e -i"));
+        assert!(bash_script.contains("exec bash -i"));
+    }
+
+    #[test]
+    fn detects_conflicted_porcelain_statuses() {
+        let mk = |x: char, y: char| WorkingFile {
+            status: format!("{x}{y}").trim().to_string(),
+            path: "f.txt".to_string(),
+            old_path: None,
+            index_status: x,
+            worktree_status: y,
+        };
+        assert!(mk('U', 'U').is_conflicted());
+        assert!(mk('A', 'A').is_conflicted());
+        assert!(mk('D', 'D').is_conflicted());
+        assert!(mk('A', 'U').is_conflicted());
+        assert!(mk('U', 'A').is_conflicted());
+        assert!(mk('D', 'U').is_conflicted());
+        assert!(mk('U', 'D').is_conflicted());
+
+        assert!(!mk('M', ' ').is_conflicted());
+        assert!(!mk(' ', 'M').is_conflicted());
+        assert!(!mk('?', '?').is_conflicted());
+        assert!(!mk('A', ' ').is_conflicted());
+    }
+
+    #[test]
+    fn merge_conflict_resolve_continue_and_abort_lifecycle() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(42);
+        let dir = std::env::temp_dir().join(format!("git_diff_ui_merge_test_{nonce}"));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create temp repo");
+        let repo = dir.to_string_lossy().into_owned();
+
+        run_git(&repo, &["init", "-b", "main"]).expect("git init");
+        run_git(&repo, &["config", "user.name", "Test User"]).expect("user.name");
+        run_git(&repo, &["config", "user.email", "test@example.com"]).expect("user.email");
+
+        let conflict_file = dir.join("shared.txt");
+        fs::write(&conflict_file, "base line\n").expect("write base");
+        run_git(&repo, &["add", "shared.txt"]).expect("add base");
+        run_git(&repo, &["commit", "-m", "initial"]).expect("commit base");
+
+        // Create branch with conflicting change
+        run_git(&repo, &["checkout", "-b", "feat/incoming"]).expect("checkout feat");
+        fs::write(&conflict_file, "from incoming\n").expect("write incoming");
+        run_git(&repo, &["commit", "-am", "incoming change"]).expect("commit incoming");
+
+        // Back to main with conflicting change
+        run_git(&repo, &["checkout", "main"]).expect("checkout main");
+        fs::write(&conflict_file, "from local\n").expect("write local");
+        run_git(&repo, &["commit", "-am", "local change"]).expect("commit local");
+
+        // 1. Merge triggers conflicts -> abort restores clean main
+        let outcome = merge_branch(&repo, "feat/incoming", false).expect("merge conflict");
+        assert!(matches!(outcome, MergeOutcome::Conflicts { .. }));
+
+        let status_out = run_git(
+            &repo,
+            &["-c", "core.quotepath=false", "status", "--porcelain", "-uall", "-z"],
+        )
+        .expect("status");
+        let files = parse_porcelain_z(&status_out);
+        let state = get_repo_merge_state(&repo, &files);
+        assert_eq!(state.operation, Some(MergeOperationKind::Merge));
+        assert_eq!(state.conflicted_files.len(), 1);
+        assert_eq!(state.conflicted_files[0].path, "shared.txt");
+
+        abort_merge_operation(&repo, MergeOperationKind::Merge).expect("abort merge");
+        let after_abort = get_repo_merge_state(&repo, &[]);
+        assert_eq!(after_abort.operation, None);
+        assert_eq!(fs::read_to_string(&conflict_file).unwrap().trim(), "from local");
+
+        // 2. Merge again -> parse markers -> resolve with BothCurrentFirst -> write & stage -> continue
+        let outcome2 = merge_branch(&repo, "feat/incoming", false).expect("merge conflict 2");
+        assert!(matches!(outcome2, MergeOutcome::Conflicts { .. }));
+
+        let raw_conflict = fs::read_to_string(&conflict_file).expect("read conflicted");
+        let mut parsed =
+            crate::merge_parser::parse_conflict_text("shared.txt", &raw_conflict, 'U', 'U');
+        assert_eq!(parsed.conflict_count(), 1);
+        parsed.apply_all(crate::merge_parser::ConflictChoice::BothCurrentFirst);
+        let resolved = parsed.render_resolved_text();
+
+        resolve_file_write_and_stage(&repo, "shared.txt", &resolved, true)
+            .expect("write and stage");
+        continue_merge_operation(&repo, MergeOperationKind::Merge, Some("Resolve conflict"))
+            .expect("continue merge");
+
+        let after_finish = get_repo_merge_state(&repo, &[]);
+        assert_eq!(after_finish.operation, None);
+        assert!(after_finish.conflicted_files.is_empty());
+        let final_text = fs::read_to_string(&conflict_file).unwrap();
+        assert!(final_text.contains("from local"));
+        assert!(final_text.contains("from incoming"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn push_pull_command_builders() {
+        assert_eq!(build_pull_command(false, None, None), "git pull");
+        assert_eq!(build_pull_command(true, None, None), "git pull --rebase");
+        assert_eq!(
+            build_pull_command(false, Some("origin"), Some("feat/new")),
+            "git pull origin feat/new"
+        );
+        assert_eq!(
+            build_pull_command(true, Some("origin"), Some("my branch")),
+            "git pull --rebase origin \"my branch\""
+        );
+        assert_eq!(build_push_command(None, None), "git push");
+        assert_eq!(
+            build_push_command(Some("origin"), Some("feat/new")),
+            "git push -u origin feat/new"
+        );
+    }
+
+    #[test]
+    fn push_pull_and_pull_conflict_lifecycle_with_local_bare_remote() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(99);
+        let root = std::env::temp_dir().join(format!("git_diff_ui_push_pull_test_{nonce}"));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).expect("create temp root");
+
+        let bare_dir = root.join("remote.git");
+        let clone_a_dir = root.join("clone_a");
+        let clone_b_dir = root.join("clone_b");
+        let root_str = root.to_string_lossy().into_owned();
+        let bare_str = bare_dir.to_string_lossy().into_owned();
+        let clone_a = clone_a_dir.to_string_lossy().into_owned();
+        let clone_b = clone_b_dir.to_string_lossy().into_owned();
+
+        run_git(&root_str, &["init", "--bare", "-b", "main", "remote.git"]).expect("init bare");
+
+        // Setup clone_a without upstream yet
+        fs::create_dir_all(&clone_a_dir).expect("mkdir clone_a");
+        run_git(&clone_a, &["init", "-b", "main"]).expect("init a");
+        run_git(&clone_a, &["config", "user.name", "User A"]).expect("user.name a");
+        run_git(&clone_a, &["config", "user.email", "a@example.com"]).expect("email a");
+        run_git(&clone_a, &["config", "pull.rebase", "false"]).expect("pull.rebase a");
+        run_git(&clone_a, &["remote", "add", "origin", &bare_str]).expect("add remote a");
+
+        fs::write(clone_a_dir.join("notes.txt"), "v1\n").expect("write v1");
+        run_git(&clone_a, &["add", "notes.txt"]).expect("add v1");
+        run_git(&clone_a, &["commit", "-m", "initial commit"]).expect("commit v1");
+
+        let sync0 = get_branch_sync_status(&clone_a);
+        assert_eq!(sync0.branch, "main");
+        assert_eq!(sync0.upstream, None);
+        assert_eq!(sync0.default_remote.as_deref(), Some("origin"));
+
+        // First push sets upstream
+        push_current_branch(&clone_a, Some("origin"), Some("main")).expect("push -u");
+        let sync1 = get_branch_sync_status(&clone_a);
+        assert_eq!(sync1.upstream.as_deref(), Some("origin/main"));
+        assert_eq!(sync1.ahead, 0);
+        assert_eq!(sync1.behind, 0);
+
+        // Clone into clone_b, commit & push
+        run_git(&root_str, &["clone", "-b", "main", &bare_str, "clone_b"]).expect("clone_b");
+        run_git(&clone_b, &["config", "user.name", "User B"]).expect("user.name b");
+        run_git(&clone_b, &["config", "user.email", "b@example.com"]).expect("email b");
+        fs::write(clone_b_dir.join("notes.txt"), "from clone_b\n").expect("write b");
+        run_git(&clone_b, &["commit", "-am", "commit from b"]).expect("commit b");
+
+        let sync_b = get_branch_sync_status(&clone_b);
+        assert_eq!(sync_b.ahead, 1);
+        push_current_branch(&clone_b, None, None).expect("push b");
+
+        // Conflicting commit in clone_a -> pull triggers Conflicts outcome
+        fs::write(clone_a_dir.join("notes.txt"), "from clone_a\n").expect("write a");
+        run_git(&clone_a, &["commit", "-am", "commit from a"]).expect("commit a");
+
+        let pull_res = pull_current_branch(&clone_a, false, None, None).expect("pull conflict");
+        assert!(matches!(pull_res, PullOutcome::Conflicts { .. }));
+
+        let status_out = run_git(
+            &clone_a,
+            &["-c", "core.quotepath=false", "status", "--porcelain", "-uall", "-z"],
+        )
+        .expect("status a");
+        let files = parse_porcelain_z(&status_out);
+        let merge_state = get_repo_merge_state(&clone_a, &files);
+        assert_eq!(merge_state.operation, Some(MergeOperationKind::Merge));
+        assert_eq!(merge_state.conflicted_files.len(), 1);
+        assert_eq!(merge_state.conflicted_files[0].path, "notes.txt");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn graph_log_tracks_parents_refs_and_head_across_branches() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(77);
+        let dir = std::env::temp_dir().join(format!("git_diff_ui_graph_test_{nonce}"));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create temp repo");
+        let repo = dir.to_string_lossy().into_owned();
+
+        run_git(&repo, &["init", "-b", "main"]).expect("git init");
+        run_git(&repo, &["config", "user.name", "Test User"]).expect("user.name");
+        run_git(&repo, &["config", "user.email", "test@example.com"]).expect("user.email");
+
+        fs::write(dir.join("app.txt"), "v1\n").expect("write v1");
+        run_git(&repo, &["add", "app.txt"]).expect("add v1");
+        run_git(&repo, &["commit", "-m", "initial"]).expect("commit 1");
+
+        // Branch feat/ui and commit
+        run_git(&repo, &["checkout", "-b", "feat/ui"]).expect("branch feat/ui");
+        fs::write(dir.join("ui.txt"), "ui\n").expect("write ui");
+        run_git(&repo, &["add", "ui.txt"]).expect("add ui");
+        run_git(&repo, &["commit", "-m", "add ui"]).expect("commit ui");
+
+        // Back to main, merge --no-ff
+        run_git(&repo, &["checkout", "main"]).expect("checkout main");
+        fs::write(dir.join("app.txt"), "v2\n").expect("write v2");
+        run_git(&repo, &["commit", "-am", "main v2"]).expect("commit v2");
+        run_git(&repo, &["merge", "--no-ff", "feat/ui", "-m", "Merge feat/ui"])
+            .expect("merge feat/ui");
+
+        // Create another unmerged branch on top so HEAD is not row 0 when querying --all
+        run_git(&repo, &["checkout", "-b", "feat/extra"]).expect("branch feat/extra");
+        fs::write(dir.join("extra.txt"), "extra\n").expect("write extra");
+        run_git(&repo, &["add", "extra.txt"]).expect("add extra");
+        run_git(&repo, &["commit", "-m", "extra work"]).expect("commit extra");
+        run_git(&repo, &["checkout", "main"]).expect("back to main");
+
+        let (commits, has_more) =
+            get_commit_graph_log(&repo, GraphBranchScope::All, 50).expect("graph log");
+        assert!(!has_more);
+        assert_eq!(commits.len(), 5);
+
+        let merge_c = commits
+            .iter()
+            .find(|c| c.subject == "Merge feat/ui")
+            .expect("merge commit");
+        assert!(merge_c.is_merge);
+        assert!(merge_c.is_head);
+        assert_eq!(merge_c.parents.len(), 2);
+        assert!(merge_c
+            .refs
+            .iter()
+            .any(|r| r.contains("refs/heads/main")));
+
+        let head_count = commits.iter().filter(|c| c.is_head).count();
+        assert_eq!(head_count, 1);
+
+        let extra_c = commits
+            .iter()
+            .find(|c| c.subject == "extra work")
+            .expect("extra commit");
+        assert!(!extra_c.is_head);
+        assert!(extra_c.refs.iter().any(|r| r == "refs/heads/feat/extra"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cherry_pick_clean_and_conflict_lifecycle() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(123);
+        let dir = std::env::temp_dir().join(format!("git_diff_ui_cherry_pick_{nonce}"));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create temp repo");
+        let repo = dir.to_string_lossy().into_owned();
+
+        run_git(&repo, &["init", "-b", "main"]).expect("git init");
+        run_git(&repo, &["config", "user.name", "Test User"]).expect("user.name");
+        run_git(&repo, &["config", "user.email", "test@example.com"]).expect("user.email");
+
+        let shared = dir.join("shared.txt");
+        fs::write(&shared, "base\n").expect("write base");
+        run_git(&repo, &["add", "shared.txt"]).expect("add base");
+        run_git(&repo, &["commit", "-m", "initial"]).expect("commit 1");
+
+        // Create branch with clean commit + conflicting commit
+        run_git(&repo, &["checkout", "-b", "feat/cp"]).expect("checkout feat/cp");
+        let feature_only = dir.join("only_cp.txt");
+        fs::write(&feature_only, "clean cp content\n").expect("write only_cp");
+        run_git(&repo, &["add", "only_cp.txt"]).expect("add only_cp");
+        run_git(&repo, &["commit", "-m", "clean cp commit"]).expect("commit clean cp");
+        let clean_hash = run_git(&repo, &["rev-parse", "HEAD"])
+            .expect("rev-parse clean")
+            .trim()
+            .to_string();
+
+        fs::write(&shared, "from feat/cp\n").expect("write conflict cp");
+        run_git(&repo, &["commit", "-am", "conflicting cp commit"]).expect("commit conflict cp");
+        let conflict_hash = run_git(&repo, &["rev-parse", "HEAD"])
+            .expect("rev-parse conflict")
+            .trim()
+            .to_string();
+
+        // Switch to main and make conflicting edit
+        run_git(&repo, &["checkout", "main"]).expect("checkout main");
+        fs::write(&shared, "from main\n").expect("write main");
+        run_git(&repo, &["commit", "-am", "main change"]).expect("commit main");
+
+        // 1. Clean cherry-pick applies smoothly
+        let out_clean = cherry_pick_commit(
+            &repo,
+            &clean_hash,
+            &clean_hash[..7],
+            false,
+            false,
+        )
+        .expect("clean cherry-pick");
+        assert!(matches!(out_clean, CherryPickOutcome::Applied { .. }));
+        assert_eq!(
+            fs::read_to_string(&feature_only).unwrap().trim(),
+            "clean cp content"
+        );
+
+        // 2. Conflicting cherry-pick transitions into CherryPick merge state -> abort restores main
+        let out_conflict = cherry_pick_commit(
+            &repo,
+            &conflict_hash,
+            &conflict_hash[..7],
+            false,
+            false,
+        )
+        .expect("conflict cherry-pick");
+        assert!(matches!(out_conflict, CherryPickOutcome::Conflicts { .. }));
+
+        let status_out = run_git(
+            &repo,
+            &["-c", "core.quotepath=false", "status", "--porcelain", "-uall", "-z"],
+        )
+        .expect("status");
+        let files = parse_porcelain_z(&status_out);
+        let state = get_repo_merge_state(&repo, &files);
+        assert_eq!(state.operation, Some(MergeOperationKind::CherryPick));
+        assert_eq!(state.conflicted_files.len(), 1);
+        assert_eq!(state.conflicted_files[0].path, "shared.txt");
+
+        abort_merge_operation(&repo, MergeOperationKind::CherryPick).expect("abort cherry-pick");
+        assert_eq!(fs::read_to_string(&shared).unwrap().trim(), "from main");
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

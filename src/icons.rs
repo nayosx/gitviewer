@@ -34,6 +34,11 @@ pub const ARROW_UP: &str = "\u{eaa1}";
 pub const ARROW_DOWN: &str = "\u{ea9a}";
 pub const CASE_SENSITIVE: &str = "\u{eab1}";
 pub const WHOLE_WORD: &str = "\u{eb7e}";
+pub const ZAP: &str = "\u{ea86}";
+pub const TRASH: &str = "\u{ea81}";
+pub const EXPORT: &str = "\u{ebac}";
+pub const IMPORT: &str = "\u{ea78}";
+pub const CLOUD_DOWNLOAD: &str = "\u{eaac}";
 
 /// Registers `codicon.ttf` as a fallback font for proportional and monospace text.
 pub fn install_fonts(ctx: &egui::Context) {
