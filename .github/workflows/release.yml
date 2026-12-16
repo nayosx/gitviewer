@@ -1,0 +1,67 @@
+name: Release Multiplataforma
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  build-macos-arm64:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - name: Ejecutar pruebas
+        run: cargo test --target aarch64-apple-darwin
+      - name: Empaquetar .app y .zip (Apple Silicon)
+        run: bash scripts/package_macos.sh aarch64-apple-darwin
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GitViewerRust-macos-arm64
+          path: target/aarch64-apple-darwin/release/GitViewerRust-macos-arm64.zip
+
+  build-linux-x64:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Instalar dependencias de sistema para Wayland/X11
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libwayland-dev libxcb-shape0-dev libxcb-xfixes0-dev
+      - name: Ejecutar pruebas
+        run: cargo test
+      - name: Compilar binario release
+        run: cargo build --release
+      - name: Empaquetar tar.gz
+        run: |
+          mkdir -p dist
+          cp target/release/GitViewerRust dist/GitViewerRust
+          cp assets/icon.png dist/icon.png
+          tar -czf target/release/GitViewerRust-linux-x86_64.tar.gz -C dist .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GitViewerRust-linux-x64
+          path: target/release/GitViewerRust-linux-x86_64.tar.gz
+
+  build-windows-x64:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnu
+      - uses: Swatinem/rust-cache@v2
+      - name: Ejecutar pruebas
+        run: cargo test --target x86_64-pc-windows-gnu
+      - name: Compilar binario release
+        run: cargo build --release --target x86_64-pc-windows-gnu
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GitViewerRust-windows-x64
+          path: target/x86_64-pc-windows-gnu/release/GitViewerRust.exe

@@ -1,0 +1,22 @@
+[package]
+name = "git_diff_ui"
+version = "1.14.12+2026"
+edition = "2024"
+
+[[bin]]
+name = "GitViewerRust"
+path = "src/main.rs"
+
+[dependencies]
+eframe = "0.31"
+rusqlite = { version = "0.44", default-features = false, features = ["bundled"] }
+rfd = "0.18"
+
+[target.'cfg(windows)'.dependencies]
+raw-window-handle = "0.6"
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+strip = true
+codegen-units = 1

@@ -1,0 +1,25 @@
+# Build & dependencies cache
+/target
+/vendor
+
+# Backups & temp files
+*.bak
+*.rs.bk
+*.tmp
+*.swp
+*~
+
+# Local SQLite databases
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.db
+
+# Editors & IDEs
+.vscode/
+.idea/
+
+# Windows OS files
+Thumbs.db
+Desktop.ini
+*.lnk
