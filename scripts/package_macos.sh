@@ -7,7 +7,8 @@ cd "$ROOT_DIR"
 TARGET="${1:-}"
 APP_NAME="GitViewerRust"
 BUNDLE_ID="com.gitdiffui.gitviewerrust"
-VERSION="1.14.12"
+VERSION="$(sed -nE 's/^version[[:space:]]*=[[:space:]]*"([^"+]+).*"/\1/p' "$ROOT_DIR/Cargo.toml" | head -n 1)"
+VERSION="${VERSION:-1.16.14}"
 
 if [[ -n "$TARGET" ]]; then
     cargo build --release --target "$TARGET"
@@ -92,7 +93,11 @@ if command -v codesign >/dev/null 2>&1; then
     codesign --force --deep --sign - "$APP_DIR"
 fi
 
-ARCH="$(uname -m)"
+case "$TARGET" in
+    aarch64-*) ARCH="arm64" ;;
+    x86_64-*)  ARCH="x86_64" ;;
+    *)         ARCH="$(uname -m)" ;;
+esac
 ZIP_PATH="$OUT_DIR/${APP_NAME}-macos-${ARCH}.zip"
 rm -f "$ZIP_PATH"
 ditto -c -k --keepParent "$APP_DIR" "$ZIP_PATH"

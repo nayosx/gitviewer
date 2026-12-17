@@ -89,6 +89,10 @@ impl GitDiffApp {
         let mut refresh_local_clicked = false;
         let mut fetch_prune_clicked = false;
         let mut open_create_clicked = false;
+        let mut open_create_tag_clicked = false;
+        let mut push_all_tags_clicked = false;
+        let mut push_single_tag: Option<String> = None;
+        let mut delete_single_tag: Option<String> = None;
         let mut switch_to_branch: Option<String> = None;
         let mut merge_branch_req: Option<String> = None;
         let mut rename_local: Option<(String, Option<(String, String)>)> = None;
@@ -107,7 +111,7 @@ impl GitDiffApp {
         let compact_modal =
             self.settings.toolbar_density.resolve_compact_cards(max_w) || max_w < 640.0;
 
-        egui::Window::new(i18n::t("Gestión de Ramas", "Branch Manager"))
+        egui::Window::new(i18n::t("Gestión de Ramas y Tags", "Branch & Tag Manager"))
             .id(egui::Id::new("branches_modal_window"))
             .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 22.0))
             .open(&mut open)
@@ -118,26 +122,64 @@ impl GitDiffApp {
             .max_height(max_h)
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.selectable_value(
-                        &mut self.branch_modal_tab,
-                        BranchModalTab::Local,
+                    let local_tab_label = if compact_modal {
+                        format!("{} ({})", icons::GIT_BRANCH, self.branch_catalog.local.len())
+                    } else {
                         format!(
                             "{} {} ({})",
                             icons::GIT_BRANCH,
                             i18n::t("Locales", "Local"),
                             self.branch_catalog.local.len()
-                        ),
-                    );
+                        )
+                    };
                     ui.selectable_value(
                         &mut self.branch_modal_tab,
-                        BranchModalTab::Remote,
+                        BranchModalTab::Local,
+                        local_tab_label,
+                    )
+                    .on_hover_text(i18n::t("Ramas locales", "Local branches"));
+
+                    let remote_tab_label = if compact_modal {
+                        format!(
+                            "{} ({})",
+                            icons::LINK_EXTERNAL,
+                            self.branch_catalog.remote.len()
+                        )
+                    } else {
                         format!(
                             "{} {} ({})",
                             icons::LINK_EXTERNAL,
                             i18n::t("Remotas", "Remote"),
                             self.branch_catalog.remote.len()
-                        ),
-                    );
+                        )
+                    };
+                    ui.selectable_value(
+                        &mut self.branch_modal_tab,
+                        BranchModalTab::Remote,
+                        remote_tab_label,
+                    )
+                    .on_hover_text(i18n::t("Ramas remotas", "Remote branches"));
+
+                    let tags_tab_label = if compact_modal {
+                        format!("{} ({})", icons::TAG, self.branch_catalog.tags.len())
+                    } else {
+                        format!(
+                            "{} {} ({})",
+                            icons::TAG,
+                            i18n::t("Tags", "Tags"),
+                            self.branch_catalog.tags.len()
+                        )
+                    };
+                    ui.selectable_value(
+                        &mut self.branch_modal_tab,
+                        BranchModalTab::Tags,
+                        tags_tab_label,
+                    )
+                    .on_hover_text(i18n::t(
+                        "Tags y versiones del repositorio",
+                        "Repository tags and versions",
+                    ));
+
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui
                             .add_enabled(
@@ -145,15 +187,15 @@ impl GitDiffApp {
                                 egui::Button::new(icons::REFRESH),
                             )
                             .on_hover_text(i18n::t(
-                                "Recargar lista local de ramas",
-                                "Reload local branch list",
+                                "Recargar lista local de ramas y tags",
+                                "Reload local branches and tags list",
                             ))
                             .clicked()
                         {
                             refresh_local_clicked = true;
                         }
                         let fetch_label = if compact_modal {
-                            format!("{} Fetch", icons::CLOUD_DOWNLOAD)
+                            icons::CLOUD_DOWNLOAD.to_string()
                         } else {
                             format!("{} Fetch (--prune)", icons::CLOUD_DOWNLOAD)
                         };
@@ -170,36 +212,90 @@ impl GitDiffApp {
                         {
                             fetch_prune_clicked = true;
                         }
-                        let new_branch_label = if compact_modal {
-                            format!("{} {}", icons::ADD, i18n::t("Nueva", "New"))
+                        if self.branch_modal_tab == BranchModalTab::Tags {
+                            let has_remote = self.default_remote_name().is_some();
+                            if has_remote && !self.branch_catalog.tags.is_empty() {
+                                let push_all_label = if compact_modal {
+                                    icons::CLOUD_UPLOAD.to_string()
+                                } else {
+                                    format!(
+                                        "{} {}",
+                                        icons::CLOUD_UPLOAD,
+                                        i18n::t("Push tags", "Push tags")
+                                    )
+                                };
+                                if ui
+                                    .add_enabled(
+                                        !self.is_running_git_action,
+                                        egui::Button::new(push_all_label),
+                                    )
+                                    .on_hover_text(i18n::t(
+                                        "Subir todos los tags locales al remoto (git push --tags)",
+                                        "Push all local tags to remote (git push --tags)",
+                                    ))
+                                    .clicked()
+                                {
+                                    push_all_tags_clicked = true;
+                                }
+                            }
+                            let new_tag_label = if compact_modal {
+                                icons::ADD.to_string()
+                            } else {
+                                format!("{} {}", icons::ADD, i18n::t("Nuevo tag", "New tag"))
+                            };
+                            if ui
+                                .add_enabled(
+                                    !self.is_running_git_action,
+                                    egui::Button::new(new_tag_label),
+                                )
+                                .on_hover_text(i18n::t(
+                                    "Crear nuevo tag o versión",
+                                    "Create new tag or version",
+                                ))
+                                .clicked()
+                            {
+                                open_create_tag_clicked = true;
+                            }
                         } else {
-                            format!("{} {}", icons::ADD, i18n::t("Nueva rama", "New branch"))
-                        };
-                        if ui
-                            .add_enabled(
-                                !self.is_running_git_action,
-                                egui::Button::new(new_branch_label),
-                            )
-                            .on_hover_text(i18n::t(
-                                "Crear nueva rama local",
-                                "Create new local branch",
-                            ))
-                            .clicked()
-                        {
-                            open_create_clicked = true;
+                            let new_branch_label = if compact_modal {
+                                icons::ADD.to_string()
+                            } else {
+                                format!("{} {}", icons::ADD, i18n::t("Nueva rama", "New branch"))
+                            };
+                            if ui
+                                .add_enabled(
+                                    !self.is_running_git_action,
+                                    egui::Button::new(new_branch_label),
+                                )
+                                .on_hover_text(i18n::t(
+                                    "Crear nueva rama local",
+                                    "Create new local branch",
+                                ))
+                                .clicked()
+                            {
+                                open_create_clicked = true;
+                            }
                         }
                     });
                 });
 
                 ui.separator();
 
+                let filter_hint = if self.branch_modal_tab == BranchModalTab::Tags {
+                    i18n::t(
+                        "Filtrar tags por nombre, hash o mensaje...",
+                        "Filter tags by name, hash, or message...",
+                    )
+                } else {
+                    i18n::t(
+                        "Filtrar ramas por nombre o último commit...",
+                        "Filter branches by name or last commit...",
+                    )
+                };
                 ui.horizontal(|ui| {
                     ui.add(
                         egui::TextEdit::singleline(&mut self.branch_search)
-                            .hint_text(i18n::t(
-                                "Filtrar ramas por nombre o último commit...",
-                                "Filter branches by name or last commit...",
-                            ))
+                            .hint_text(filter_hint)
                             .desired_width(f32::INFINITY),
                     );
                 });
@@ -657,6 +753,177 @@ impl GitDiffApp {
                             }
                         });
                     }
+                    BranchModalTab::Tags => {
+                        let has_remote = self.default_remote_name().is_some();
+                        let banner = if self.settings.enable_remote_branch_actions {
+                            i18n::t(
+                                "Los tags SemVer (ej. v1.2.3 o v1.2.3-release) permiten versionar y disparar releases al hacer Push al remoto.",
+                                "SemVer tags (e.g. v1.2.3 or v1.2.3-release) version your commits and trigger releases when pushed to remote.",
+                            )
+                        } else {
+                            i18n::t(
+                                "Acciones de red desactivadas en Configuración: puedes crear o eliminar tags locales y generar el comando Push para Terminal.",
+                                "Network actions disabled in Settings: you can create/delete local tags and generate the Push command for Terminal.",
+                            )
+                        };
+                        ui.label(RichText::new(banner).small().color(pal.text_muted));
+                        ui.add_space(4.0);
+
+                        ScrollArea::vertical().max_height(list_scroll_h - 28.0).show(ui, |ui| {
+                            let mut shown = 0usize;
+                            for tag in &self.branch_catalog.tags {
+                                if !q.is_empty()
+                                    && !tag.name.to_lowercase().contains(&q)
+                                    && !tag.short_hash.to_lowercase().contains(&q)
+                                    && !tag.subject.to_lowercase().contains(&q)
+                                    && !tag.annotation.to_lowercase().contains(&q)
+                                {
+                                    continue;
+                                }
+                                shown += 1;
+                                let is_semver = git::parse_semver_tag(&tag.name).is_ok();
+
+                                egui::Frame::NONE
+                                    .fill(pal.card_bg)
+                                    .stroke(Stroke::new(1.0_f32, pal.divider))
+                                    .corner_radius(5.0)
+                                    .inner_margin(egui::Margin::symmetric(10, 7))
+                                    .show(ui, |ui| {
+                                        ui.set_min_width(ui.available_width());
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.label(
+                                                RichText::new(format!("{} {}", icons::TAG, tag.name))
+                                                    .strong()
+                                                    .color(pal.warn_box_fg),
+                                            );
+                                            if tag.is_annotated {
+                                                ui.label(
+                                                    RichText::new(i18n::t("Anotado", "Annotated"))
+                                                        .small()
+                                                        .color(pal.ref_fg)
+                                                        .background_color(pal.ref_remote_bg),
+                                                );
+                                            } else {
+                                                ui.label(
+                                                    RichText::new(i18n::t("Ligero", "Lightweight"))
+                                                        .small()
+                                                        .color(pal.text_muted)
+                                                        .background_color(pal.sub_box_bg),
+                                                );
+                                            }
+                                            if is_semver {
+                                                ui.label(
+                                                    RichText::new("SemVer")
+                                                        .small()
+                                                        .color(pal.accent_blue)
+                                                        .background_color(pal.sub_box_bg),
+                                                );
+                                            }
+
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    let del_label = if compact_modal {
+                                                        icons::TRASH.to_string()
+                                                    } else {
+                                                        format!(
+                                                            "{} {}",
+                                                            icons::TRASH,
+                                                            i18n::t("Eliminar", "Delete")
+                                                        )
+                                                    };
+                                                    if ui
+                                                        .add_enabled(
+                                                            !self.is_running_git_action,
+                                                            egui::Button::new(del_label).small(),
+                                                        )
+                                                        .on_hover_text(i18n::t(
+                                                            "Eliminar tag (local y opcionalmente remoto)",
+                                                            "Delete tag (local and optionally remote)",
+                                                        ))
+                                                        .clicked()
+                                                    {
+                                                        delete_single_tag = Some(tag.name.clone());
+                                                    }
+
+                                                    if has_remote {
+                                                        let push_label = if compact_modal {
+                                                            icons::CLOUD_UPLOAD.to_string()
+                                                        } else {
+                                                            format!("{} Push", icons::CLOUD_UPLOAD)
+                                                        };
+                                                        if ui
+                                                            .add_enabled(
+                                                                !self.is_running_git_action,
+                                                                egui::Button::new(push_label)
+                                                                    .small(),
+                                                            )
+                                                            .on_hover_text(i18n::t(
+                                                                "Subir este tag al remoto",
+                                                                "Push this tag to remote",
+                                                            ))
+                                                            .clicked()
+                                                        {
+                                                            push_single_tag =
+                                                                Some(tag.name.clone());
+                                                        }
+                                                    }
+                                                },
+                                            );
+                                        });
+
+                                        if !tag.short_hash.is_empty()
+                                            || !tag.annotation.is_empty()
+                                            || !tag.subject.is_empty()
+                                        {
+                                            ui.horizontal_wrapped(|ui| {
+                                                if !tag.short_hash.is_empty() {
+                                                    ui.label(
+                                                        RichText::new(&tag.short_hash)
+                                                            .small()
+                                                            .monospace()
+                                                            .color(pal.accent_blue),
+                                                    );
+                                                }
+                                                let msg_line = if !tag.annotation.is_empty() {
+                                                    &tag.annotation
+                                                } else {
+                                                    &tag.subject
+                                                };
+                                                if !msg_line.is_empty() {
+                                                    ui.label(
+                                                        RichText::new(msg_line)
+                                                            .small()
+                                                            .color(pal.text_muted),
+                                                    );
+                                                }
+                                                if !tag.date_relative.is_empty() {
+                                                    ui.label(
+                                                        RichText::new(format!(
+                                                            "· {}",
+                                                            tag.date_relative
+                                                        ))
+                                                        .small()
+                                                        .color(pal.text_muted),
+                                                    );
+                                                }
+                                            });
+                                        }
+                                    });
+                                ui.add_space(5.0);
+                            }
+
+                            if shown == 0 && !self.is_loading_branches {
+                                ui.label(
+                                    RichText::new(i18n::t(
+                                        "No hay tags que coincidan en este repositorio.",
+                                        "No matching tags in this repository.",
+                                    ))
+                                    .color(pal.text_muted),
+                                );
+                            }
+                        });
+                    }
                 }
             });
 
@@ -691,6 +958,30 @@ impl GitDiffApp {
                 );
                 self.branch_fallback_cmd = Some(git::build_fetch_prune_command(None));
             }
+        } else if open_create_tag_clicked {
+            self.open_create_tag_modal(ctx, None);
+        } else if push_all_tags_clicked {
+            let remote_name = self
+                .default_remote_name()
+                .unwrap_or_else(|| "origin".to_string());
+            self.confirm_push_tag = Some(PushTagConfirmState::All {
+                remote_name,
+                tag_count: self.branch_catalog.tags.len(),
+            });
+        } else if let Some(tag_name) = push_single_tag {
+            let remote_name = self
+                .default_remote_name()
+                .unwrap_or_else(|| "origin".to_string());
+            self.confirm_push_tag = Some(PushTagConfirmState::Single {
+                tag_name,
+                remote_name,
+            });
+        } else if let Some(tag_name) = delete_single_tag {
+            self.delete_tag_modal = Some(DeleteTagModalState {
+                tag_name,
+                remote_name: self.default_remote_name(),
+                also_delete_remote: false,
+            });
         } else if open_create_clicked {
             self.create_branch_modal = Some(CreateBranchModalState {
                 name: String::new(),
@@ -866,7 +1157,7 @@ impl GitDiffApp {
     }
 
     pub(super) fn render_push_confirm_modal(&mut self, ctx: &egui::Context) {
-        let Some(state) = self.confirm_push.take() else {
+        let Some(mut state) = self.confirm_push.take() else {
             return;
         };
         let pal = theme::palette(self.settings.theme);
@@ -927,6 +1218,14 @@ impl GitDiffApp {
                         .color(pal.accent_blue),
                     );
                 }
+                ui.add_space(6.0);
+                ui.checkbox(
+                    &mut state.follow_tags,
+                    t(
+                        "Subir también tags anotados alcanzables (--follow-tags)",
+                        "Also push reachable annotated tags (--follow-tags)",
+                    ),
+                );
                 ui.add_space(4.0);
                 let note = if self.settings.enable_remote_branch_actions {
                     t(
@@ -958,7 +1257,7 @@ impl GitDiffApp {
             });
 
         if confirm_clicked {
-            self.spawn_push_current_branch(ctx, state.set_upstream_remote);
+            self.spawn_push_current_branch(ctx, state.set_upstream_remote, state.follow_tags);
         } else if !cancel_clicked && open {
             self.confirm_push = Some(state);
         }
@@ -1687,6 +1986,465 @@ impl GitDiffApp {
             }
         } else if !cancel_clicked && open {
             self.delete_branch_modal = Some(state);
+        }
+    }
+
+    pub(super) fn render_create_tag_modal(&mut self, ctx: &egui::Context) {
+        let Some(mut state) = self.create_tag_modal.take() else {
+            return;
+        };
+        let pal = theme::palette(self.settings.theme);
+
+        let mut open = true;
+        let mut confirm_clicked = false;
+        let mut cancel_clicked = false;
+        let screen = ctx.screen_rect();
+        let max_w = (screen.width() - 24.0).max(260.0);
+        let max_h = (screen.height() - 60.0).max(200.0);
+        let compact_modal =
+            self.settings.toolbar_density.resolve_compact_cards(max_w) || max_w < 640.0;
+        let (next_patch, next_minor, next_major) =
+            git::suggest_next_semver_tags(&self.branch_catalog.tags);
+
+        egui::Window::new(format!(
+            "{} {}",
+            icons::TAG,
+            i18n::t("Nuevo tag / versión", "New tag / version")
+        ))
+        .id(egui::Id::new("create_tag_window"))
+        .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 44.0))
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .default_width(470.0_f32.min(max_w))
+        .max_width(max_w)
+        .max_height(max_h)
+        .show(ctx, |ui| {
+            ui.label(i18n::t("Nombre del tag:", "Tag name:"));
+            ui.add(
+                egui::TextEdit::singleline(&mut state.name)
+                    .hint_text(format!(
+                        "{} {next_patch}",
+                        i18n::t("Ej.", "e.g.")
+                    ))
+                    .desired_width(f32::INFINITY),
+            );
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new(i18n::t("Sugerencias:", "Suggestions:"))
+                        .small()
+                        .color(pal.text_muted),
+                );
+                for (kind, ver) in [
+                    ("Patch", &next_patch),
+                    ("Minor", &next_minor),
+                    ("Major", &next_major),
+                ] {
+                    if ui.small_button(format!("{kind}: {ver}")).clicked() {
+                        state.name = ver.clone();
+                    }
+                }
+            });
+            ui.add_space(4.0);
+            ui.checkbox(
+                &mut state.require_semver,
+                i18n::t(
+                    "Exigir versión SemVer válida (ej. v1.2.3 o v1.2.3-release)",
+                    "Require valid SemVer version (e.g. v1.2.3 or v1.2.3-release)",
+                ),
+            );
+
+            let trimmed_name = state.name.trim();
+            let live_validation = if trimmed_name.is_empty() {
+                None
+            } else if trimmed_name.starts_with('-') {
+                Some(Err(i18n::t(
+                    "No puede empezar con '-'.",
+                    "Cannot start with '-'.",
+                )
+                .to_string()))
+            } else if trimmed_name.chars().any(char::is_whitespace)
+                || trimmed_name.contains("..")
+                || ['~', '^', ':', '\\', '?', '*', '[']
+                    .iter()
+                    .any(|ch| trimmed_name.contains(*ch))
+            {
+                Some(Err(i18n::t(
+                    "Contiene caracteres inválidos para un tag Git.",
+                    "Contains invalid characters for a Git tag.",
+                )
+                .to_string()))
+            } else if self
+                .branch_catalog
+                .tags
+                .iter()
+                .any(|t| t.name == trimmed_name)
+            {
+                Some(Err(i18n::t(
+                    "Ya existe un tag local con ese nombre.",
+                    "A local tag with that name already exists.",
+                )
+                .to_string()))
+            } else if state.require_semver {
+                Some(git::parse_semver_tag(trimmed_name).map(|_| ()))
+            } else {
+                Some(Ok(()))
+            };
+
+            match &live_validation {
+                Some(Ok(())) => {
+                    ui.label(
+                        RichText::new(format!(
+                            "{} {}",
+                            icons::CHECK,
+                            i18n::t("Nombre de versión/tag válido", "Valid version/tag name")
+                        ))
+                        .small()
+                        .color(pal.accent_blue),
+                    );
+                }
+                Some(Err(msg)) => {
+                    ui.label(RichText::new(msg).small().color(pal.error_fg));
+                }
+                None => {}
+            }
+
+            ui.add_space(4.0);
+            let target_label = state.target_ref.as_deref().unwrap_or_else(|| {
+                i18n::t("HEAD actual (último commit)", "Current HEAD (latest commit)")
+            });
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(i18n::t("Commit destino:", "Target commit:"))
+                        .small()
+                        .color(pal.text_muted),
+                );
+                ui.label(RichText::new(target_label).small().monospace());
+            });
+
+            ui.add_space(4.0);
+            ui.label(i18n::t(
+                "Mensaje de anotación (opcional; si lo dejas vacío será un tag ligero):",
+                "Annotation message (optional; leave empty for a lightweight tag):",
+            ));
+            ui.add(
+                egui::TextEdit::multiline(&mut state.annotation)
+                    .desired_rows(2)
+                    .desired_width(f32::INFINITY),
+            );
+
+            let has_remote = self.default_remote_name().is_some();
+            if has_remote {
+                ui.add_space(4.0);
+                ui.checkbox(
+                    &mut state.push_after_create,
+                    i18n::t(
+                        "Hacer Push del tag al remoto inmediatamente",
+                        "Push tag to remote immediately",
+                    ),
+                );
+                if state.push_after_create {
+                    if self.branch_catalog.remotes.len() > 1 {
+                        ui.horizontal(|ui| {
+                            ui.label(i18n::t("Remoto:", "Remote:"));
+                            egui::ComboBox::from_id_salt("create_tag_remote_combo")
+                                .selected_text(&state.remote_name)
+                                .show_ui(ui, |ui| {
+                                    for r in &self.branch_catalog.remotes {
+                                        ui.selectable_value(&mut state.remote_name, r.clone(), r);
+                                    }
+                                });
+                        });
+                    }
+                    if !self.settings.enable_remote_branch_actions {
+                        ui.label(
+                            RichText::new(i18n::t(
+                                "Las acciones remotas están desactivadas: se creará en local y se mostrará el comando Push para Terminal.",
+                                "Remote actions are disabled: it will be created locally and the Push command for Terminal will be shown.",
+                            ))
+                            .small()
+                            .color(pal.text_muted),
+                        );
+                    }
+                }
+            }
+
+            ui.separator();
+            ui.horizontal(|ui| {
+                let can_create = matches!(live_validation, Some(Ok(()))) && !self.is_running_git_action;
+                let create_label = if compact_modal {
+                    icons::TAG.to_string()
+                } else {
+                    format!("{} {}", icons::TAG, i18n::t("Crear tag", "Create tag"))
+                };
+                if ui
+                    .add_enabled(can_create, egui::Button::new(create_label))
+                    .on_hover_text(i18n::t("Crear tag", "Create tag"))
+                    .clicked()
+                {
+                    confirm_clicked = true;
+                }
+                let cancel_label = if compact_modal {
+                    icons::CLOSE.to_string()
+                } else {
+                    i18n::t("Cancelar", "Cancel").to_string()
+                };
+                if ui
+                    .button(cancel_label)
+                    .on_hover_text(i18n::t("Cancelar", "Cancel"))
+                    .clicked()
+                {
+                    cancel_clicked = true;
+                }
+            });
+        });
+
+        if confirm_clicked {
+            self.spawn_create_tag(
+                ctx,
+                state.name,
+                state.target_ref,
+                state.annotation,
+                state.require_semver,
+                state.push_after_create,
+                state.remote_name,
+            );
+        } else if !cancel_clicked && open {
+            self.create_tag_modal = Some(state);
+        }
+    }
+
+    pub(super) fn render_delete_tag_modal(&mut self, ctx: &egui::Context) {
+        let Some(mut state) = self.delete_tag_modal.take() else {
+            return;
+        };
+        let pal = theme::palette(self.settings.theme);
+
+        let mut open = true;
+        let mut confirm_clicked = false;
+        let mut cancel_clicked = false;
+        let screen = ctx.screen_rect();
+        let max_w = (screen.width() - 24.0).max(260.0);
+        let max_h = (screen.height() - 60.0).max(200.0);
+        let compact_modal =
+            self.settings.toolbar_density.resolve_compact_cards(max_w) || max_w < 640.0;
+
+        egui::Window::new(i18n::t("Eliminar tag", "Delete tag"))
+            .id(egui::Id::new("delete_tag_window"))
+            .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 44.0))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(440.0_f32.min(max_w))
+            .max_width(max_w)
+            .max_height(max_h)
+            .show(ctx, |ui| {
+                ui.label(if i18n::is_es() {
+                    format!("¿Eliminar el tag local '{}'?", state.tag_name)
+                } else {
+                    format!("Delete local tag '{}'?", state.tag_name)
+                });
+                if let Some(remote) = &state.remote_name {
+                    ui.add_space(6.0);
+                    ui.checkbox(
+                        &mut state.also_delete_remote,
+                        if i18n::is_es() {
+                            format!("Eliminar también en el remoto '{remote}'")
+                        } else {
+                            format!("Also delete on remote '{remote}'")
+                        },
+                    );
+                    if state.also_delete_remote && !self.settings.enable_remote_branch_actions {
+                        ui.label(
+                            RichText::new(i18n::t(
+                                "Las acciones remotas están desactivadas: se eliminará en local y se generará el comando para el remoto.",
+                                "Remote actions are disabled: it will be deleted locally and the remote command will be generated.",
+                            ))
+                            .small()
+                            .color(pal.text_muted),
+                        );
+                    }
+                }
+                ui.separator();
+                ui.horizontal(|ui| {
+                    let del_label = if compact_modal {
+                        icons::TRASH.to_string()
+                    } else {
+                        format!("{} {}", icons::TRASH, i18n::t("Eliminar", "Delete"))
+                    };
+                    if ui
+                        .add_enabled(!self.is_running_git_action, egui::Button::new(del_label))
+                        .on_hover_text(i18n::t("Eliminar tag", "Delete tag"))
+                        .clicked()
+                    {
+                        confirm_clicked = true;
+                    }
+                    let cancel_label = if compact_modal {
+                        icons::CLOSE.to_string()
+                    } else {
+                        i18n::t("Cancelar", "Cancel").to_string()
+                    };
+                    if ui
+                        .button(cancel_label)
+                        .on_hover_text(i18n::t("Cancelar", "Cancel"))
+                        .clicked()
+                    {
+                        cancel_clicked = true;
+                    }
+                });
+            });
+
+        if confirm_clicked {
+            let remote_target = if state.also_delete_remote {
+                state.remote_name
+            } else {
+                None
+            };
+            self.spawn_delete_tag(ctx, state.tag_name, remote_target);
+        } else if !cancel_clicked && open {
+            self.delete_tag_modal = Some(state);
+        }
+    }
+
+    pub(super) fn render_push_tag_confirm_modal(&mut self, ctx: &egui::Context) {
+        let Some(mut state) = self.confirm_push_tag.take() else {
+            return;
+        };
+        let pal = theme::palette(self.settings.theme);
+
+        let mut open = true;
+        let mut confirm_clicked = false;
+        let mut cancel_clicked = false;
+        let screen = ctx.screen_rect();
+        let max_w = (screen.width() - 24.0).max(260.0);
+        let max_h = (screen.height() - 60.0).max(200.0);
+        let compact_modal =
+            self.settings.toolbar_density.resolve_compact_cards(max_w) || max_w < 640.0;
+
+        let title = match &state {
+            PushTagConfirmState::Single { .. } => i18n::t("Confirmar Push de Tag", "Confirm Tag Push"),
+            PushTagConfirmState::All { .. } => {
+                i18n::t("Confirmar Push de Tags", "Confirm Push All Tags")
+            }
+        };
+
+        egui::Window::new(title)
+            .id(egui::Id::new("push_tag_confirm_window"))
+            .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 44.0))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(450.0_f32.min(max_w))
+            .max_width(max_w)
+            .max_height(max_h)
+            .show(ctx, |ui| {
+                match &mut state {
+                    PushTagConfirmState::Single {
+                        tag_name,
+                        remote_name,
+                    } => {
+                        ui.label(if i18n::is_es() {
+                            format!("Se subirá el tag '{tag_name}' al remoto '{remote_name}'.")
+                        } else {
+                            format!("Push tag '{tag_name}' to remote '{remote_name}'.")
+                        });
+                        if self.branch_catalog.remotes.len() > 1 {
+                            ui.add_space(4.0);
+                            ui.horizontal(|ui| {
+                                ui.label(i18n::t("Remoto:", "Remote:"));
+                                egui::ComboBox::from_id_salt("push_single_tag_remote")
+                                    .selected_text(remote_name.as_str())
+                                    .show_ui(ui, |ui| {
+                                        for r in &self.branch_catalog.remotes {
+                                            ui.selectable_value(remote_name, r.clone(), r);
+                                        }
+                                    });
+                            });
+                        }
+                    }
+                    PushTagConfirmState::All {
+                        remote_name,
+                        tag_count,
+                    } => {
+                        ui.label(if i18n::is_es() {
+                            format!("Se subirán todos los tags locales ({tag_count}) al remoto '{remote_name}' (--tags).")
+                        } else {
+                            format!("Push all local tags ({tag_count}) to remote '{remote_name}' (--tags).")
+                        });
+                        if self.branch_catalog.remotes.len() > 1 {
+                            ui.add_space(4.0);
+                            ui.horizontal(|ui| {
+                                ui.label(i18n::t("Remoto:", "Remote:"));
+                                egui::ComboBox::from_id_salt("push_all_tags_remote")
+                                    .selected_text(remote_name.as_str())
+                                    .show_ui(ui, |ui| {
+                                        for r in &self.branch_catalog.remotes {
+                                            ui.selectable_value(remote_name, r.clone(), r);
+                                        }
+                                    });
+                            });
+                        }
+                    }
+                }
+                ui.add_space(4.0);
+                let note = if self.settings.enable_remote_branch_actions {
+                    i18n::t(
+                        "Usa las credenciales configuradas en tu equipo. Si el tag inicia un workflow de release (ej. v*), se ejecutará en el remoto.",
+                        "Uses your system credentials. If the tag matches a release workflow (e.g. v*), it will trigger on the remote.",
+                    )
+                } else {
+                    i18n::t(
+                        "Las acciones de red están desactivadas en Configuración: se generará el comando listo para Terminal.",
+                        "Network actions are disabled in Settings: a command ready for Terminal will be generated.",
+                    )
+                };
+                ui.label(RichText::new(note).small().color(pal.text_muted));
+                ui.separator();
+                ui.horizontal(|ui| {
+                    let push_label = if compact_modal {
+                        icons::CLOUD_UPLOAD.to_string()
+                    } else {
+                        format!(
+                            "{} {}",
+                            icons::CLOUD_UPLOAD,
+                            i18n::t("Hacer Push", "Push")
+                        )
+                    };
+                    if ui
+                        .add_enabled(!self.is_running_git_action, egui::Button::new(push_label))
+                        .on_hover_text(i18n::t("Subir al remoto", "Push to remote"))
+                        .clicked()
+                    {
+                        confirm_clicked = true;
+                    }
+                    let cancel_label = if compact_modal {
+                        icons::CLOSE.to_string()
+                    } else {
+                        i18n::t("Cancelar", "Cancel").to_string()
+                    };
+                    if ui
+                        .button(cancel_label)
+                        .on_hover_text(i18n::t("Cancelar", "Cancel"))
+                        .clicked()
+                    {
+                        cancel_clicked = true;
+                    }
+                });
+            });
+
+        if confirm_clicked {
+            match state {
+                PushTagConfirmState::Single {
+                    tag_name,
+                    remote_name,
+                } => self.spawn_push_tag(ctx, remote_name, tag_name),
+                PushTagConfirmState::All { remote_name, .. } => {
+                    self.spawn_push_all_tags(ctx, remote_name);
+                }
+            }
+        } else if !cancel_clicked && open {
+            self.confirm_push_tag = Some(state);
         }
     }
 }

@@ -11,7 +11,7 @@ const ROW_HEIGHT: f32 = 28.0;
 const LANE_SPACING: f32 = 16.0;
 const LANE_LEFT_PAD: f32 = 12.0;
 const HASH_COL_W: f32 = 66.0;
-const AUTHOR_COL_W: f32 = 130.0;
+const AUTHOR_COL_W: f32 = 92.0;
 const DATE_COL_W: f32 = 105.0;
 const COL_GAP: f32 = 8.0;
 
@@ -28,6 +28,11 @@ pub enum GraphViewAction {
         suggested_name: String,
         track_remote: bool,
     },
+    CreateTagAt {
+        target_ref: String,
+    },
+    PushTag(String),
+    DeleteTag(String),
     RollbackTo {
         commit: LogCommit,
         mode: ResetMode,
@@ -107,6 +112,7 @@ pub fn render_branch_graph(
     pal: &ThemePalette,
     is_dark: bool,
     git_action_busy: bool,
+    compact_buttons: bool,
 ) -> Option<GraphViewAction> {
     let mut action: Option<GraphViewAction> = None;
     let avail_w = ui.available_width();
@@ -358,6 +364,7 @@ pub fn render_branch_graph(
             sel_row,
             pal,
             git_action_busy,
+            compact_buttons,
             &mut action,
         );
     }
@@ -860,7 +867,37 @@ fn render_graph_row(
                             ui.close_menu();
                         }
                     }
-                    ParsedRef::HeadBranch(_) | ParsedRef::DetachedHead | ParsedRef::Tag(_) => {}
+                    ParsedRef::HeadBranch(_) | ParsedRef::DetachedHead => {}
+                    ParsedRef::Tag(name) => {
+                        if ui
+                            .add_enabled(
+                                !git_action_busy,
+                                egui::Button::new(if i18n::is_es() {
+                                    format!("{} Push tag '{name}'", icons::CLOUD_UPLOAD)
+                                } else {
+                                    format!("{} Push tag '{name}'", icons::CLOUD_UPLOAD)
+                                }),
+                            )
+                            .clicked()
+                        {
+                            *action = Some(GraphViewAction::PushTag(name.clone()));
+                            ui.close_menu();
+                        }
+                        if ui
+                            .add_enabled(
+                                !git_action_busy,
+                                egui::Button::new(if i18n::is_es() {
+                                    format!("{} Eliminar tag '{name}'", icons::TRASH)
+                                } else {
+                                    format!("{} Delete tag '{name}'", icons::TRASH)
+                                }),
+                            )
+                            .clicked()
+                        {
+                            *action = Some(GraphViewAction::DeleteTag(name.clone()));
+                            ui.close_menu();
+                        }
+                    }
                 }
             }
         }
@@ -876,6 +913,19 @@ fn render_graph_row(
                 base_ref: commit.short_hash.clone(),
                 suggested_name: String::new(),
                 track_remote: false,
+            });
+            ui.close_menu();
+        }
+        if ui
+            .button(format!(
+                "{} {}",
+                icons::TAG,
+                t("Nuevo tag aquí", "New tag here")
+            ))
+            .clicked()
+        {
+            *action = Some(GraphViewAction::CreateTagAt {
+                target_ref: commit.short_hash.clone(),
             });
             ui.close_menu();
         }
@@ -1050,6 +1100,7 @@ fn render_selected_commit_inspector(
     row_layout: Option<&GraphRow>,
     pal: &ThemePalette,
     git_action_busy: bool,
+    compact_buttons: bool,
     action: &mut Option<GraphViewAction>,
 ) {
     egui::Frame::NONE
@@ -1146,7 +1197,55 @@ fn render_selected_commit_inspector(
                                     });
                                 }
                             }
-                            ParsedRef::HeadBranch(_) | ParsedRef::DetachedHead | ParsedRef::Tag(_) => {}
+                            ParsedRef::HeadBranch(_) | ParsedRef::DetachedHead => {}
+                            ParsedRef::Tag(name) => {
+                                let push_lbl = if compact_buttons {
+                                    format!("{} {name}", icons::CLOUD_UPLOAD)
+                                } else {
+                                    format!("{} Push {name}", icons::CLOUD_UPLOAD)
+                                };
+                                if ui
+                                    .add_enabled(
+                                        !git_action_busy,
+                                        egui::Button::new(push_lbl).small(),
+                                    )
+                                    .on_hover_text(if i18n::is_es() {
+                                        format!("Subir tag '{name}' al remoto")
+                                    } else {
+                                        format!("Push tag '{name}' to remote")
+                                    })
+                                    .clicked()
+                                {
+                                    *action = Some(GraphViewAction::PushTag(name.clone()));
+                                }
+                                let del_lbl = if compact_buttons {
+                                    format!("{} {name}", icons::TRASH)
+                                } else {
+                                    format!(
+                                        "{} {}",
+                                        icons::TRASH,
+                                        if i18n::is_es() {
+                                            format!("Eliminar {name}")
+                                        } else {
+                                            format!("Delete {name}")
+                                        }
+                                    )
+                                };
+                                if ui
+                                    .add_enabled(
+                                        !git_action_busy,
+                                        egui::Button::new(del_lbl).small(),
+                                    )
+                                    .on_hover_text(if i18n::is_es() {
+                                        format!("Eliminar tag '{name}'")
+                                    } else {
+                                        format!("Delete tag '{name}'")
+                                    })
+                                    .clicked()
+                                {
+                                    *action = Some(GraphViewAction::DeleteTag(name.clone()));
+                                }
+                            }
                         }
                     }
                 }
@@ -1163,6 +1262,24 @@ fn render_selected_commit_inspector(
                         base_ref: commit.short_hash.clone(),
                         suggested_name: String::new(),
                         track_remote: false,
+                    });
+                }
+
+                let new_tag_lbl = if compact_buttons {
+                    icons::TAG.to_string()
+                } else {
+                    format!("{} {}", icons::TAG, t("Nuevo tag aquí", "New tag here"))
+                };
+                if ui
+                    .add_enabled(!git_action_busy, egui::Button::new(new_tag_lbl).small())
+                    .on_hover_text(t(
+                        "Crear un tag / versión en este commit",
+                        "Create a tag / version on this commit",
+                    ))
+                    .clicked()
+                {
+                    *action = Some(GraphViewAction::CreateTagAt {
+                        target_ref: commit.short_hash.clone(),
                     });
                 }
 

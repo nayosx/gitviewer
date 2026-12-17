@@ -381,6 +381,7 @@ impl GitDiffApp {
         let mut copy_hash: Option<String> = None;
         let mut open_rollback: Option<RollbackConfirmState> = None;
         let mut open_revert: Option<RevertConfirmState> = None;
+        let mut open_create_tag: Option<String> = None;
         let mut card_action: Option<DiffCardAction> = None;
 
         let title = format!(
@@ -390,6 +391,8 @@ impl GitDiffApp {
         let screen = ctx.screen_rect();
         let max_w = (screen.width() - 24.0).max(260.0);
         let max_h = (screen.height() - 44.0).max(200.0);
+        let compact_modal =
+            self.settings.toolbar_density.resolve_compact_cards(max_w) || max_w < 640.0;
 
         egui::Window::new(title)
             .id(egui::Id::new("commit_detail_window"))
@@ -681,6 +684,22 @@ impl GitDiffApp {
                         });
                     }
 
+                    let tag_btn_label = if compact_modal {
+                        icons::TAG.to_string()
+                    } else {
+                        format!("{} {}", icons::TAG, t("Nuevo tag", "New tag"))
+                    };
+                    if ui
+                        .add_enabled(!self.is_running_git_action, egui::Button::new(tag_btn_label))
+                        .on_hover_text(t(
+                            "Crear un tag / versión en este commit",
+                            "Create a tag / version on this commit",
+                        ))
+                        .clicked()
+                    {
+                        open_create_tag = Some(state.commit.short_hash.clone());
+                    }
+
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.button(t("Cerrar", "Close")).clicked() {
                             close_clicked = true;
@@ -704,6 +723,9 @@ impl GitDiffApp {
         }
         if let Some(rv) = open_revert {
             self.confirm_revert = Some(rv);
+        }
+        if let Some(target_ref) = open_create_tag {
+            self.open_create_tag_modal(ctx, Some(target_ref));
         }
     }
 

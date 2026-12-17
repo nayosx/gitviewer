@@ -1402,6 +1402,7 @@ pub fn apply_theme(ctx: &egui::Context, mode: ThemeMode) {
     ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(sys_theme));
 }
 
+#[cfg(any(windows, test))]
 pub fn window_chrome_colors(mode: ThemeMode) -> (Color32, Color32, Color32) {
     if let Some(custom) = active_custom_theme_snapshot() {
         return (

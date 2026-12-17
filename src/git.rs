@@ -250,11 +250,23 @@ pub struct RemoteBranchInfo {
     pub date_relative: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TagInfo {
+    pub name: String,
+    pub short_hash: String,
+    pub full_hash: String,
+    pub subject: String,
+    pub date_relative: String,
+    pub is_annotated: bool,
+    pub annotation: String,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct BranchCatalog {
     pub local: Vec<LocalBranchInfo>,
     pub remote: Vec<RemoteBranchInfo>,
     pub remotes: Vec<String>,
+    pub tags: Vec<TagInfo>,
 }
 
 #[derive(Clone, Debug)]
@@ -531,19 +543,51 @@ pub fn build_pull_command(rebase: bool, remote: Option<&str>, branch: Option<&st
     cmd
 }
 
+#[cfg(test)]
 pub fn build_push_command(set_upstream_remote: Option<&str>, branch: Option<&str>) -> String {
+    build_push_command_with_options(set_upstream_remote, branch, false)
+}
+
+pub fn build_push_command_with_options(
+    set_upstream_remote: Option<&str>,
+    branch: Option<&str>,
+    follow_tags: bool,
+) -> String {
+    let tag_flag = if follow_tags { " --follow-tags" } else { "" };
     if let (Some(r), Some(b)) = (
         set_upstream_remote.map(str::trim).filter(|s| !s.is_empty()),
         branch.map(str::trim).filter(|s| !s.is_empty()),
     ) {
         format!(
-            "git push -u {} {}",
+            "git push{tag_flag} -u {} {}",
             shell_quote_arg(r),
             shell_quote_arg(b)
         )
     } else {
-        "git push".to_string()
+        format!("git push{tag_flag}")
     }
+}
+
+pub fn build_push_tag_command(remote: &str, tag_name: &str) -> String {
+    let ref_spec = format!("refs/tags/{}", tag_name.trim());
+    format!(
+        "git push {} {}",
+        shell_quote_arg(remote.trim()),
+        shell_quote_arg(&ref_spec)
+    )
+}
+
+pub fn build_push_all_tags_command(remote: &str) -> String {
+    format!("git push {} --tags", shell_quote_arg(remote.trim()))
+}
+
+pub fn build_remote_delete_tag_command(remote: &str, tag_name: &str) -> String {
+    let ref_spec = format!(":refs/tags/{}", tag_name.trim());
+    format!(
+        "git push {} {}",
+        shell_quote_arg(remote.trim()),
+        shell_quote_arg(&ref_spec)
+    )
 }
 
 pub fn build_remote_delete_command(remote: &str, branch: &str) -> String {
@@ -920,6 +964,292 @@ pub fn switch_branch(repo_path: &str, branch: &str, stash_first: bool) -> Result
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct SemVerTag {
+    pub major: u64,
+    pub minor: u64,
+    pub patch: u64,
+    pub has_v_prefix: bool,
+}
+
+fn is_valid_semver_num(part: &str) -> Option<u64> {
+    if part.is_empty() || !part.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    if part.len() > 1 && part.starts_with('0') {
+        return None;
+    }
+    part.parse::<u64>().ok()
+}
+
+fn is_valid_semver_ident_list(raw: &str, allow_leading_zero_numeric: bool) -> bool {
+    if raw.is_empty() {
+        return false;
+    }
+    raw.split('.').all(|seg| {
+        if seg.is_empty()
+            || !seg
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-')
+        {
+            return false;
+        }
+        if !allow_leading_zero_numeric
+            && seg.len() > 1
+            && seg.starts_with('0')
+            && seg.chars().all(|c| c.is_ascii_digit())
+        {
+            return false;
+        }
+        true
+    })
+}
+
+/// Validates a semantic version tag (`v1.2.3`, `1.2.3-rc.1+2026`, `v1.16.13-release`).
+pub fn parse_semver_tag(raw_name: &str) -> Result<SemVerTag, String> {
+    let trimmed = raw_name.trim();
+    let (has_v_prefix, rest) = if let Some(after_v) = trimmed.strip_prefix('v') {
+        (true, after_v)
+    } else {
+        (false, trimmed)
+    };
+    let (without_build, build_part) = match rest.split_once('+') {
+        Some((l, r)) => (l, Some(r)),
+        None => (rest, None),
+    };
+    if let Some(build) = build_part {
+        if !is_valid_semver_ident_list(build, true) {
+            return Err(t(
+                "Metadatos de compilación (+build) inválidos en la versión.",
+                "Invalid build metadata (+build) in version.",
+            )
+            .to_string());
+        }
+    }
+    let (core, pre_part) = match without_build.split_once('-') {
+        Some((l, r)) => (l, Some(r)),
+        None => (without_build, None),
+    };
+    if let Some(pre) = pre_part {
+        if !is_valid_semver_ident_list(pre, false) {
+            return Err(t(
+                "Sufijo de pre-lanzamiento (-prerelease) inválido en la versión.",
+                "Invalid pre-release suffix (-prerelease) in version.",
+            )
+            .to_string());
+        }
+    }
+    let mut nums = core.split('.');
+    let Some(maj_s) = nums.next() else {
+        return Err(t("Versión vacía.", "Empty version.").to_string());
+    };
+    let Some(min_s) = nums.next() else {
+        return Err(t(
+            "Formato SemVer esperado: vMAJOR.MINOR.PATCH (ej. v1.2.3).",
+            "Expected SemVer format: vMAJOR.MINOR.PATCH (e.g. v1.2.3).",
+        )
+        .to_string());
+    };
+    let Some(pat_s) = nums.next() else {
+        return Err(t(
+            "Formato SemVer esperado: vMAJOR.MINOR.PATCH (ej. v1.2.3).",
+            "Expected SemVer format: vMAJOR.MINOR.PATCH (e.g. v1.2.3).",
+        )
+        .to_string());
+    };
+    if nums.next().is_some() {
+        return Err(t(
+            "La versión base solo debe tener 3 números: MAJOR.MINOR.PATCH.",
+            "Base version must have exactly 3 numbers: MAJOR.MINOR.PATCH.",
+        )
+        .to_string());
+    }
+    let (Some(major), Some(minor), Some(patch)) = (
+        is_valid_semver_num(maj_s),
+        is_valid_semver_num(min_s),
+        is_valid_semver_num(pat_s),
+    ) else {
+        return Err(t(
+            "MAJOR, MINOR y PATCH deben ser enteros sin ceros a la izquierda (ej. v1.0.2).",
+            "MAJOR, MINOR, and PATCH must be integers without leading zeros (e.g. v1.0.2).",
+        )
+        .to_string());
+    };
+    Ok(SemVerTag {
+        major,
+        minor,
+        patch,
+        has_v_prefix,
+    })
+}
+
+pub fn suggest_next_semver_tags(tags: &[TagInfo]) -> (String, String, String) {
+    let best = tags
+        .iter()
+        .filter_map(|tag| parse_semver_tag(&tag.name).ok())
+        .max_by(|a, b| (a.major, a.minor, a.patch).cmp(&(b.major, b.minor, b.patch)));
+
+    match best {
+        Some(v) => {
+            let prefix = if v.has_v_prefix { "v" } else { "" };
+            (
+                format!("{prefix}{}.{}.{}", v.major, v.minor, v.patch + 1),
+                format!("{prefix}{}.{}.0", v.major, v.minor + 1),
+                format!("{prefix}{}.0.0", v.major + 1),
+            )
+        }
+        None => (
+            "v0.1.0".to_string(),
+            "v0.2.0".to_string(),
+            "v1.0.0".to_string(),
+        ),
+    }
+}
+
+pub fn validate_tag_name(
+    repo_path: &str,
+    raw_name: &str,
+    require_semver: bool,
+) -> Result<String, String> {
+    let name = raw_name.trim();
+    if name.is_empty() {
+        return Err(t(
+            "El nombre del tag no puede estar vacío.",
+            "Tag name cannot be empty.",
+        )
+        .to_string());
+    }
+    if name.starts_with('-') {
+        return Err(t(
+            "El nombre del tag no puede empezar con '-'.",
+            "Tag name cannot start with '-'.",
+        )
+        .to_string());
+    }
+    let full_ref = format!("refs/tags/{name}");
+    run_git(repo_path, &["check-ref-format", &full_ref]).map_err(|_| {
+        if i18n::is_es() {
+            format!("Nombre de tag inválido: '{name}'. Evita espacios, '..', '~', '^', ':' o '\\'.")
+        } else {
+            format!("Invalid tag name: '{name}'. Avoid spaces, '..', '~', '^', ':', or '\\'.")
+        }
+    })?;
+    if require_semver {
+        parse_semver_tag(name)?;
+    }
+    Ok(name.to_string())
+}
+
+pub fn list_tags(repo_path: &str) -> Result<Vec<TagInfo>, String> {
+    let out = run_git_c_locale(
+        repo_path,
+        &[
+            "for-each-ref",
+            "--sort=-creatordate",
+            "--format=%(refname:short)%1f%(objecttype)%1f%(*objectname:short)%1f%(objectname:short)%1f%(*objectname)%1f%(objectname)%1f%(creatordate:relative)%1f%(*contents:subject)%1f%(contents:subject)%1e",
+            "refs/tags",
+        ],
+    )?;
+
+    let mut tags = Vec::new();
+    for rec in out.split('\x1e') {
+        let line = rec.trim_matches(|c| c == '\r' || c == '\n');
+        if line.is_empty() {
+            continue;
+        }
+        let mut parts = line.splitn(9, '\x1f');
+        let name = parts.next().unwrap_or("").trim().to_string();
+        if name.is_empty() {
+            continue;
+        }
+        let object_type = parts.next().unwrap_or("").trim();
+        let deref_short = parts.next().unwrap_or("").trim();
+        let obj_short = parts.next().unwrap_or("").trim();
+        let deref_full = parts.next().unwrap_or("").trim();
+        let obj_full = parts.next().unwrap_or("").trim();
+        let date_relative = parts.next().unwrap_or("").trim().to_string();
+        let deref_subject = parts.next().unwrap_or("").trim();
+        let obj_subject = parts.next().unwrap_or("").trim();
+
+        let is_annotated = object_type == "tag";
+        let short_hash = if !deref_short.is_empty() {
+            deref_short.to_string()
+        } else {
+            obj_short.to_string()
+        };
+        let full_hash = if !deref_full.is_empty() {
+            deref_full.to_string()
+        } else {
+            obj_full.to_string()
+        };
+        let (subject, annotation) = if is_annotated {
+            (deref_subject.to_string(), obj_subject.to_string())
+        } else {
+            (obj_subject.to_string(), String::new())
+        };
+
+        tags.push(TagInfo {
+            name,
+            short_hash,
+            full_hash,
+            subject,
+            date_relative,
+            is_annotated,
+            annotation,
+        });
+    }
+    Ok(tags)
+}
+
+pub fn create_tag(
+    repo_path: &str,
+    raw_name: &str,
+    target_ref: Option<&str>,
+    annotation_message: Option<&str>,
+    require_semver: bool,
+) -> Result<String, String> {
+    let valid_name = validate_tag_name(repo_path, raw_name, require_semver)?;
+    let msg = annotation_message
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let target = target_ref
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.starts_with('-'));
+
+    let mut args: Vec<&str> = vec!["tag"];
+    if let Some(m) = msg {
+        args.push("-a");
+        args.push(&valid_name);
+        args.push("-m");
+        args.push(m);
+    } else {
+        args.push(&valid_name);
+    }
+    if let Some(t_ref) = target {
+        args.push(t_ref);
+    }
+
+    run_git(repo_path, &args)?;
+    Ok(if i18n::is_es() {
+        format!("Tag '{valid_name}' creado.")
+    } else {
+        format!("Tag '{valid_name}' created.")
+    })
+}
+
+pub fn delete_local_tag(repo_path: &str, tag_name: &str) -> Result<String, String> {
+    let name = tag_name.trim();
+    if name.is_empty() || name.starts_with('-') {
+        return Err(t("Nombre de tag inválido.", "Invalid tag name.").to_string());
+    }
+    run_git(repo_path, &["tag", "-d", name])?;
+    Ok(if i18n::is_es() {
+        format!("Tag local '{name}' eliminado.")
+    } else {
+        format!("Local tag '{name}' deleted.")
+    })
+}
+
 pub fn validate_branch_name(repo_path: &str, raw_name: &str) -> Result<String, String> {
     let name = raw_name.trim();
     if name.is_empty() {
@@ -1026,10 +1356,13 @@ pub fn list_branch_catalog(repo_path: &str) -> Result<BranchCatalog, String> {
         });
     }
 
+    let tags = list_tags(repo_path).unwrap_or_default();
+
     Ok(BranchCatalog {
         local,
         remote,
         remotes,
+        tags,
     })
 }
 
@@ -1270,10 +1603,20 @@ pub fn pull_current_branch(
     }
 }
 
+#[cfg(test)]
 pub fn push_current_branch(
     repo_path: &str,
     set_upstream_remote: Option<&str>,
     branch: Option<&str>,
+) -> Result<String, RemoteActionError> {
+    push_current_branch_with_options(repo_path, set_upstream_remote, branch, false)
+}
+
+pub fn push_current_branch_with_options(
+    repo_path: &str,
+    set_upstream_remote: Option<&str>,
+    branch: Option<&str>,
+    follow_tags: bool,
 ) -> Result<String, RemoteActionError> {
     let clean_r = set_upstream_remote
         .map(str::trim)
@@ -1282,13 +1625,17 @@ pub fn push_current_branch(
         .map(str::trim)
         .filter(|s| !s.is_empty() && !s.starts_with('-'));
 
-    let fallback_command = build_push_command(clean_r, clean_b);
+    let fallback_command = build_push_command_with_options(clean_r, clean_b, follow_tags);
     let setting_upstream = clean_r.is_some() && clean_b.is_some();
-    let args: Vec<&str> = if let (Some(r), Some(b)) = (clean_r, clean_b) {
-        vec!["push", "-u", r, b]
-    } else {
-        vec!["push"]
-    };
+    let mut args: Vec<&str> = vec!["push"];
+    if follow_tags {
+        args.push("--follow-tags");
+    }
+    if let (Some(r), Some(b)) = (clean_r, clean_b) {
+        args.push("-u");
+        args.push(r);
+        args.push(b);
+    }
 
     run_git_network(repo_path, &args, 45).map_err(|(message, is_auth_or_timeout)| {
         RemoteActionError {
@@ -1304,12 +1651,102 @@ pub fn push_current_branch(
             "Branch published and pushed to remote (push -u).",
         )
         .to_string()
+    } else if follow_tags {
+        t(
+            "Cambios y tags anotados subidos al remoto (push --follow-tags).",
+            "Changes and annotated tags pushed to remote (push --follow-tags).",
+        )
+        .to_string()
     } else {
         t(
             "Cambios subidos al remoto (push).",
             "Changes pushed to remote.",
         )
         .to_string()
+    })
+}
+
+pub fn push_tag(
+    repo_path: &str,
+    remote: &str,
+    tag_name: &str,
+) -> Result<String, RemoteActionError> {
+    let r = remote.trim();
+    let tag = tag_name.trim();
+    if r.is_empty() || r.starts_with('-') || tag.is_empty() || tag.starts_with('-') {
+        return Err(RemoteActionError {
+            message: t("Remoto o tag inválido.", "Invalid remote or tag.").to_string(),
+            fallback_command: String::new(),
+            is_auth_or_timeout: false,
+        });
+    }
+    let ref_spec = format!("refs/tags/{tag}");
+    let fallback_command = build_push_tag_command(r, tag);
+    run_git_network(repo_path, &["push", r, &ref_spec], 45).map_err(
+        |(message, is_auth_or_timeout)| RemoteActionError {
+            message,
+            fallback_command,
+            is_auth_or_timeout,
+        },
+    )?;
+    Ok(if i18n::is_es() {
+        format!("Tag '{tag}' subido a '{r}'.")
+    } else {
+        format!("Tag '{tag}' pushed to '{r}'.")
+    })
+}
+
+pub fn push_all_tags(repo_path: &str, remote: &str) -> Result<String, RemoteActionError> {
+    let r = remote.trim();
+    if r.is_empty() || r.starts_with('-') {
+        return Err(RemoteActionError {
+            message: t("Remoto inválido.", "Invalid remote.").to_string(),
+            fallback_command: String::new(),
+            is_auth_or_timeout: false,
+        });
+    }
+    let fallback_command = build_push_all_tags_command(r);
+    run_git_network(repo_path, &["push", r, "--tags"], 45).map_err(
+        |(message, is_auth_or_timeout)| RemoteActionError {
+            message,
+            fallback_command,
+            is_auth_or_timeout,
+        },
+    )?;
+    Ok(if i18n::is_es() {
+        format!("Todos los tags subidos a '{r}'.")
+    } else {
+        format!("All tags pushed to '{r}'.")
+    })
+}
+
+pub fn delete_remote_tag(
+    repo_path: &str,
+    remote: &str,
+    tag_name: &str,
+) -> Result<String, RemoteActionError> {
+    let r = remote.trim();
+    let tag = tag_name.trim();
+    if r.is_empty() || r.starts_with('-') || tag.is_empty() || tag.starts_with('-') {
+        return Err(RemoteActionError {
+            message: t("Remoto o tag inválido.", "Invalid remote or tag.").to_string(),
+            fallback_command: String::new(),
+            is_auth_or_timeout: false,
+        });
+    }
+    let ref_spec = format!(":refs/tags/{tag}");
+    let fallback_command = build_remote_delete_tag_command(r, tag);
+    run_git_network(repo_path, &["push", r, &ref_spec], 30).map_err(
+        |(message, is_auth_or_timeout)| RemoteActionError {
+            message,
+            fallback_command,
+            is_auth_or_timeout,
+        },
+    )?;
+    Ok(if i18n::is_es() {
+        format!("Tag '{tag}' eliminado de '{r}'.")
+    } else {
+        format!("Tag '{tag}' deleted from '{r}'.")
     })
 }
 
@@ -4681,5 +5118,95 @@ mod tests {
         assert_eq!(fs::read_to_string(&shared).unwrap().trim(), "from main");
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn semver_and_tag_lifecycle_with_remote_push_and_delete() {
+        assert!(parse_semver_tag("v1.16.13-release").is_ok());
+        assert!(parse_semver_tag("v1.2.3").is_ok());
+        assert!(parse_semver_tag("1.2.3-rc.1+2026").is_ok());
+        assert!(parse_semver_tag("v01.2.3").is_err());
+        assert!(parse_semver_tag("v1.2").is_err());
+        assert!(parse_semver_tag("latest").is_err());
+
+        assert_eq!(
+            build_push_command_with_options(None, None, true),
+            "git push --follow-tags"
+        );
+        assert_eq!(
+            build_push_tag_command("origin", "v1.0.0"),
+            "git push origin refs/tags/v1.0.0"
+        );
+        assert_eq!(
+            build_push_all_tags_command("origin"),
+            "git push origin --tags"
+        );
+        assert_eq!(
+            build_remote_delete_tag_command("origin", "v1.0.0"),
+            "git push origin :refs/tags/v1.0.0"
+        );
+
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(99);
+        let root = std::env::temp_dir().join(format!("git_diff_ui_tags_{nonce}"));
+        let _ = fs::remove_dir_all(&root);
+        let bare = root.join("remote.git");
+        let local = root.join("local");
+        fs::create_dir_all(&bare).expect("create bare");
+        fs::create_dir_all(&local).expect("create local");
+        let bare_str = bare.to_string_lossy().into_owned();
+        let local_str = local.to_string_lossy().into_owned();
+
+        run_git(&bare_str, &["init", "--bare"]).expect("bare init");
+        run_git(&local_str, &["init", "-b", "main"]).expect("local init");
+        run_git(&local_str, &["config", "user.name", "Test User"]).expect("user.name");
+        run_git(&local_str, &["config", "user.email", "test@example.com"]).expect("user.email");
+        fs::write(local.join("README.md"), "hello\n").expect("write readme");
+        run_git(&local_str, &["add", "README.md"]).expect("add readme");
+        run_git(&local_str, &["commit", "-m", "initial"]).expect("commit");
+        run_git(&local_str, &["remote", "add", "origin", &bare_str]).expect("add origin");
+        push_current_branch(&local_str, Some("origin"), Some("main")).expect("push main");
+
+        // Invalid tag name rejected
+        assert!(validate_tag_name(&local_str, "bad tag", false).is_err());
+        assert!(create_tag(&local_str, "not-semver", None, None, true).is_err());
+
+        // Create annotated & lightweight tags
+        create_tag(&local_str, "v1.0.0", None, Some("First release"), true).expect("create v1.0.0");
+        create_tag(&local_str, "v1.1.0-beta.1", None, None, true).expect("create v1.1.0-beta.1");
+
+        let tags = list_tags(&local_str).expect("list_tags");
+        assert_eq!(tags.len(), 2);
+        let v1 = tags.iter().find(|t| t.name == "v1.0.0").expect("v1.0.0");
+        assert!(v1.is_annotated);
+        assert_eq!(v1.annotation, "First release");
+        assert_eq!(v1.subject, "initial");
+
+        let (next_patch, next_minor, next_major) = suggest_next_semver_tags(&tags);
+        assert_eq!(next_patch, "v1.1.1");
+        assert_eq!(next_minor, "v1.2.0");
+        assert_eq!(next_major, "v2.0.0");
+
+        // Push single tag & verify on bare remote
+        push_tag(&local_str, "origin", "v1.0.0").expect("push v1.0.0");
+        let remote_refs = run_git(&bare_str, &["show-ref", "--tags"]).expect("remote show-ref");
+        assert!(remote_refs.contains("refs/tags/v1.0.0"));
+        assert!(!remote_refs.contains("refs/tags/v1.1.0-beta.1"));
+
+        // Push all tags
+        push_all_tags(&local_str, "origin").expect("push all tags");
+        let remote_refs_2 = run_git(&bare_str, &["show-ref", "--tags"]).expect("remote show-ref 2");
+        assert!(remote_refs_2.contains("refs/tags/v1.1.0-beta.1"));
+
+        // Delete remote & local tag
+        delete_remote_tag(&local_str, "origin", "v1.1.0-beta.1").expect("delete remote tag");
+        let remote_refs_3 = run_git(&bare_str, &["show-ref", "--tags"]).expect("remote show-ref 3");
+        assert!(!remote_refs_3.contains("refs/tags/v1.1.0-beta.1"));
+        delete_local_tag(&local_str, "v1.1.0-beta.1").expect("delete local tag");
+        assert_eq!(list_tags(&local_str).unwrap().len(), 1);
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

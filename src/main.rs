@@ -47,7 +47,7 @@ use merge_view::MergeViewAction;
 use search::{DiffLineFilter, MatchOrigin, SearchOptions, SearchScope, TextSearchResults};
 
 const APP_NAME: &str = "GitViewerRust";
-const APP_VERSION: &str = "1.16.12.2026";
+const APP_VERSION: &str = "1.16.14.2026";
 #[cfg(target_os = "macos")]
 const CMD_KEY: &str = "Cmd";
 #[cfg(not(target_os = "macos"))]
@@ -142,6 +142,7 @@ enum MainWorkspaceView {
 enum BranchModalTab {
     Local,
     Remote,
+    Tags,
 }
 
 struct MergeBranchConfirmState {
@@ -160,6 +161,33 @@ struct PullConfirmState {
 
 struct PushConfirmState {
     set_upstream_remote: Option<String>,
+    follow_tags: bool,
+}
+
+struct CreateTagModalState {
+    name: String,
+    target_ref: Option<String>,
+    annotation: String,
+    require_semver: bool,
+    push_after_create: bool,
+    remote_name: String,
+}
+
+struct DeleteTagModalState {
+    tag_name: String,
+    remote_name: Option<String>,
+    also_delete_remote: bool,
+}
+
+enum PushTagConfirmState {
+    Single {
+        tag_name: String,
+        remote_name: String,
+    },
+    All {
+        remote_name: String,
+        tag_count: usize,
+    },
 }
 
 struct CreateBranchModalState {
@@ -464,6 +492,9 @@ struct GitDiffApp {
     create_branch_modal: Option<CreateBranchModalState>,
     rename_branch_modal: Option<RenameBranchModalState>,
     delete_branch_modal: Option<DeleteBranchModalState>,
+    create_tag_modal: Option<CreateTagModalState>,
+    delete_tag_modal: Option<DeleteTagModalState>,
+    confirm_push_tag: Option<PushTagConfirmState>,
 
     // Global Git shortcuts modal
     git_shortcuts: Vec<GitShortcutRecord>,
@@ -757,6 +788,9 @@ impl GitDiffApp {
             create_branch_modal: None,
             rename_branch_modal: None,
             delete_branch_modal: None,
+            create_tag_modal: None,
+            delete_tag_modal: None,
+            confirm_push_tag: None,
             git_shortcuts,
             show_shortcuts_modal: false,
             shortcut_search: String::new(),
@@ -948,6 +982,15 @@ impl GitDiffApp {
         if self.delete_branch_modal.take().is_some() {
             return true;
         }
+        if self.confirm_push_tag.take().is_some() {
+            return true;
+        }
+        if self.delete_tag_modal.take().is_some() {
+            return true;
+        }
+        if self.create_tag_modal.take().is_some() {
+            return true;
+        }
         if self.rename_branch_modal.take().is_some() {
             return true;
         }
@@ -1106,6 +1149,9 @@ impl GitDiffApp {
         self.create_branch_modal = None;
         self.rename_branch_modal = None;
         self.delete_branch_modal = None;
+        self.create_tag_modal = None;
+        self.delete_tag_modal = None;
+        self.confirm_push_tag = None;
         self.active_branch_list_req_id = None;
     }
 
@@ -3342,6 +3388,422 @@ impl GitDiffApp {
         });
     }
 
+    fn default_remote_name(&self) -> Option<String> {
+        self.branch_sync
+            .default_remote
+            .clone()
+            .or_else(|| self.branch_catalog.remotes.first().cloned())
+    }
+
+    fn open_create_tag_modal(&mut self, ctx: &egui::Context, target_ref: Option<String>) {
+        if self.selected_project().is_none() {
+            return;
+        }
+        if self.branch_catalog.tags.is_empty() && !self.is_loading_branches {
+            self.spawn_branch_list(ctx);
+        }
+        self.create_tag_modal = Some(CreateTagModalState {
+            name: String::new(),
+            target_ref,
+            annotation: String::new(),
+            require_semver: true,
+            push_after_create: false,
+            remote_name: self
+                .default_remote_name()
+                .unwrap_or_else(|| "origin".to_string()),
+        });
+    }
+
+    fn spawn_create_tag(
+        &mut self,
+        ctx: &egui::Context,
+        name: String,
+        target_ref: Option<String>,
+        annotation: String,
+        require_semver: bool,
+        push_after_create: bool,
+        remote_name: String,
+    ) {
+        if self.is_running_git_action {
+            return;
+        }
+        let Some((project_id, repo_path)) = self
+            .selected_project()
+            .map(|p| (p.record.id, p.record.path.clone()))
+        else {
+            return;
+        };
+
+        let remote_enabled = self.settings.enable_remote_branch_actions;
+        let target_workspace_notice = !self.show_branches_modal;
+        self.is_running_git_action = true;
+        self.running_git_action_label = Some(if push_after_create && remote_enabled {
+            t("Creando y subiendo tag...", "Creating and pushing tag...").to_string()
+        } else {
+            t("Creando tag...", "Creating tag...").to_string()
+        });
+        if target_workspace_notice {
+            self.remote_sync_error = None;
+            self.remote_sync_fallback_cmd = None;
+        } else {
+            self.branch_error = None;
+            self.branch_fallback_cmd = None;
+        }
+        let tx = self.branch_action_tx.clone();
+        let ctx_clone = ctx.clone();
+        let is_es = i18n::is_es();
+
+        std::thread::spawn(move || {
+            let clean_name = name.trim().to_string();
+            let res = match git::create_tag(
+                &repo_path,
+                &clean_name,
+                target_ref.as_deref(),
+                Some(&annotation),
+                require_semver,
+            ) {
+                Ok(created_msg) if push_after_create && remote_enabled => {
+                    match git::push_tag(&repo_path, &remote_name, &clean_name) {
+                        Ok(push_msg) => BranchActionResult {
+                            project_id,
+                            success_toast: Some(format!("{created_msg} {push_msg}")),
+                            error: None,
+                            fallback_command: None,
+                            offer_force_delete: None,
+                            refresh_repo: true,
+                            refresh_branches: true,
+                            open_conflict_resolver: false,
+                            target_workspace_notice,
+                        },
+                        Err(err) => BranchActionResult {
+                            project_id,
+                            success_toast: Some(created_msg),
+                            error: Some(format_remote_action_error(&err)),
+                            fallback_command: (!err.fallback_command.is_empty())
+                                .then_some(err.fallback_command),
+                            offer_force_delete: None,
+                            refresh_repo: true,
+                            refresh_branches: true,
+                            open_conflict_resolver: false,
+                            target_workspace_notice,
+                        },
+                    }
+                }
+                Ok(created_msg) if push_after_create => {
+                    let cmd = git::build_push_tag_command(&remote_name, &clean_name);
+                    BranchActionResult {
+                        project_id,
+                        success_toast: Some(created_msg),
+                        error: Some(
+                            i18n::tr(
+                                if is_es { i18n::Lang::Es } else { i18n::Lang::En },
+                                "El tag se creó en local. Las acciones remotas están desactivadas en Configuración; ejecuta este comando en tu terminal:",
+                                "Tag created locally. Remote actions are disabled in Settings; run this command in your terminal:",
+                            )
+                            .to_string(),
+                        ),
+                        fallback_command: Some(cmd),
+                        offer_force_delete: None,
+                        refresh_repo: true,
+                        refresh_branches: true,
+                        open_conflict_resolver: false,
+                        target_workspace_notice,
+                    }
+                }
+                Ok(created_msg) => BranchActionResult {
+                    project_id,
+                    success_toast: Some(created_msg),
+                    error: None,
+                    fallback_command: None,
+                    offer_force_delete: None,
+                    refresh_repo: true,
+                    refresh_branches: true,
+                    open_conflict_resolver: false,
+                    target_workspace_notice,
+                },
+                Err(e) => BranchActionResult {
+                    project_id,
+                    success_toast: None,
+                    error: Some(e),
+                    fallback_command: None,
+                    offer_force_delete: None,
+                    refresh_repo: false,
+                    refresh_branches: false,
+                    open_conflict_resolver: false,
+                    target_workspace_notice,
+                },
+            };
+            let _ = tx.send(res);
+            ctx_clone.request_repaint();
+        });
+    }
+
+    fn spawn_delete_tag(
+        &mut self,
+        ctx: &egui::Context,
+        tag_name: String,
+        remote_target: Option<String>,
+    ) {
+        if self.is_running_git_action {
+            return;
+        }
+        let Some((project_id, repo_path)) = self
+            .selected_project()
+            .map(|p| (p.record.id, p.record.path.clone()))
+        else {
+            return;
+        };
+
+        let remote_enabled = self.settings.enable_remote_branch_actions;
+        let target_workspace_notice = !self.show_branches_modal;
+        self.is_running_git_action = true;
+        self.running_git_action_label =
+            Some(t("Eliminando tag...", "Deleting tag...").to_string());
+        if target_workspace_notice {
+            self.remote_sync_error = None;
+            self.remote_sync_fallback_cmd = None;
+        } else {
+            self.branch_error = None;
+            self.branch_fallback_cmd = None;
+        }
+        let tx = self.branch_action_tx.clone();
+        let ctx_clone = ctx.clone();
+        let is_es = i18n::is_es();
+
+        std::thread::spawn(move || {
+            let res = match git::delete_local_tag(&repo_path, &tag_name) {
+                Ok(local_msg) => match remote_target {
+                    Some(remote) if remote_enabled => {
+                        match git::delete_remote_tag(&repo_path, &remote, &tag_name) {
+                            Ok(remote_msg) => BranchActionResult {
+                                project_id,
+                                success_toast: Some(format!("{local_msg} {remote_msg}")),
+                                error: None,
+                                fallback_command: None,
+                                offer_force_delete: None,
+                                refresh_repo: true,
+                                refresh_branches: true,
+                                open_conflict_resolver: false,
+                                target_workspace_notice,
+                            },
+                            Err(err) => BranchActionResult {
+                                project_id,
+                                success_toast: Some(local_msg),
+                                error: Some(format_remote_action_error(&err)),
+                                fallback_command: (!err.fallback_command.is_empty())
+                                    .then_some(err.fallback_command),
+                                offer_force_delete: None,
+                                refresh_repo: true,
+                                refresh_branches: true,
+                                open_conflict_resolver: false,
+                                target_workspace_notice,
+                            },
+                        }
+                    }
+                    Some(remote) => {
+                        let cmd = git::build_remote_delete_tag_command(&remote, &tag_name);
+                        BranchActionResult {
+                            project_id,
+                            success_toast: Some(local_msg),
+                            error: Some(
+                                i18n::tr(
+                                    if is_es { i18n::Lang::Es } else { i18n::Lang::En },
+                                    "Las acciones remotas están desactivadas en Configuración. Ejecuta este comando si deseas eliminar el tag en el remoto:",
+                                    "Remote actions are disabled in Settings. Run this command if you also want to delete the tag on the remote:",
+                                )
+                                .to_string(),
+                            ),
+                            fallback_command: Some(cmd),
+                            offer_force_delete: None,
+                            refresh_repo: true,
+                            refresh_branches: true,
+                            open_conflict_resolver: false,
+                            target_workspace_notice,
+                        }
+                    }
+                    None => BranchActionResult {
+                        project_id,
+                        success_toast: Some(local_msg),
+                        error: None,
+                        fallback_command: None,
+                        offer_force_delete: None,
+                        refresh_repo: true,
+                        refresh_branches: true,
+                        open_conflict_resolver: false,
+                        target_workspace_notice,
+                    },
+                },
+                Err(e) => BranchActionResult {
+                    project_id,
+                    success_toast: None,
+                    error: Some(e),
+                    fallback_command: None,
+                    offer_force_delete: None,
+                    refresh_repo: false,
+                    refresh_branches: false,
+                    open_conflict_resolver: false,
+                    target_workspace_notice,
+                },
+            };
+            let _ = tx.send(res);
+            ctx_clone.request_repaint();
+        });
+    }
+
+    fn spawn_push_tag(&mut self, ctx: &egui::Context, remote: String, tag_name: String) {
+        if self.is_running_git_action {
+            return;
+        }
+        let Some((project_id, repo_path)) = self
+            .selected_project()
+            .map(|p| (p.record.id, p.record.path.clone()))
+        else {
+            return;
+        };
+
+        let target_workspace_notice = !self.show_branches_modal;
+        if target_workspace_notice {
+            self.remote_sync_error = None;
+            self.remote_sync_fallback_cmd = None;
+        } else {
+            self.branch_error = None;
+            self.branch_fallback_cmd = None;
+        }
+
+        if !self.settings.enable_remote_branch_actions {
+            let msg = t(
+                "Las acciones remotas están desactivadas en Configuración. Ejecuta este comando en tu terminal:",
+                "Remote actions are disabled in Settings. Run this command in your terminal:",
+            )
+            .to_string();
+            let cmd = git::build_push_tag_command(&remote, &tag_name);
+            if target_workspace_notice {
+                self.remote_sync_error = Some(msg);
+                self.remote_sync_fallback_cmd = Some(cmd);
+            } else {
+                self.branch_error = Some(msg);
+                self.branch_fallback_cmd = Some(cmd);
+            }
+            return;
+        }
+
+        self.is_running_git_action = true;
+        self.running_git_action_label = Some(if i18n::is_es() {
+            format!("Subiendo tag '{tag_name}' a '{remote}'...")
+        } else {
+            format!("Pushing tag '{tag_name}' to '{remote}'...")
+        });
+        let tx = self.branch_action_tx.clone();
+        let ctx_clone = ctx.clone();
+
+        std::thread::spawn(move || {
+            let res = match git::push_tag(&repo_path, &remote, &tag_name) {
+                Ok(msg) => BranchActionResult {
+                    project_id,
+                    success_toast: Some(msg),
+                    error: None,
+                    fallback_command: None,
+                    offer_force_delete: None,
+                    refresh_repo: false,
+                    refresh_branches: false,
+                    open_conflict_resolver: false,
+                    target_workspace_notice,
+                },
+                Err(err) => BranchActionResult {
+                    project_id,
+                    success_toast: None,
+                    error: Some(format_remote_action_error(&err)),
+                    fallback_command: (!err.fallback_command.is_empty())
+                        .then_some(err.fallback_command),
+                    offer_force_delete: None,
+                    refresh_repo: false,
+                    refresh_branches: false,
+                    open_conflict_resolver: false,
+                    target_workspace_notice,
+                },
+            };
+            let _ = tx.send(res);
+            ctx_clone.request_repaint();
+        });
+    }
+
+    fn spawn_push_all_tags(&mut self, ctx: &egui::Context, remote: String) {
+        if self.is_running_git_action {
+            return;
+        }
+        let Some((project_id, repo_path)) = self
+            .selected_project()
+            .map(|p| (p.record.id, p.record.path.clone()))
+        else {
+            return;
+        };
+
+        let target_workspace_notice = !self.show_branches_modal;
+        if target_workspace_notice {
+            self.remote_sync_error = None;
+            self.remote_sync_fallback_cmd = None;
+        } else {
+            self.branch_error = None;
+            self.branch_fallback_cmd = None;
+        }
+
+        if !self.settings.enable_remote_branch_actions {
+            let msg = t(
+                "Las acciones remotas están desactivadas en Configuración. Ejecuta este comando en tu terminal:",
+                "Remote actions are disabled in Settings. Run this command in your terminal:",
+            )
+            .to_string();
+            let cmd = git::build_push_all_tags_command(&remote);
+            if target_workspace_notice {
+                self.remote_sync_error = Some(msg);
+                self.remote_sync_fallback_cmd = Some(cmd);
+            } else {
+                self.branch_error = Some(msg);
+                self.branch_fallback_cmd = Some(cmd);
+            }
+            return;
+        }
+
+        self.is_running_git_action = true;
+        self.running_git_action_label = Some(if i18n::is_es() {
+            format!("Subiendo todos los tags a '{remote}'...")
+        } else {
+            format!("Pushing all tags to '{remote}'...")
+        });
+        let tx = self.branch_action_tx.clone();
+        let ctx_clone = ctx.clone();
+
+        std::thread::spawn(move || {
+            let res = match git::push_all_tags(&repo_path, &remote) {
+                Ok(msg) => BranchActionResult {
+                    project_id,
+                    success_toast: Some(msg),
+                    error: None,
+                    fallback_command: None,
+                    offer_force_delete: None,
+                    refresh_repo: false,
+                    refresh_branches: false,
+                    open_conflict_resolver: false,
+                    target_workspace_notice,
+                },
+                Err(err) => BranchActionResult {
+                    project_id,
+                    success_toast: None,
+                    error: Some(format_remote_action_error(&err)),
+                    fallback_command: (!err.fallback_command.is_empty())
+                        .then_some(err.fallback_command),
+                    offer_force_delete: None,
+                    refresh_repo: false,
+                    refresh_branches: false,
+                    open_conflict_resolver: false,
+                    target_workspace_notice,
+                },
+            };
+            let _ = tx.send(res);
+            ctx_clone.request_repaint();
+        });
+    }
+
     fn spawn_fetch_remote_prune(&mut self, ctx: &egui::Context, target_workspace_notice: bool) {
         if self.is_running_git_action {
             return;
@@ -3857,6 +4319,7 @@ impl GitDiffApp {
         &mut self,
         ctx: &egui::Context,
         set_upstream_remote: Option<String>,
+        follow_tags: bool,
     ) {
         if self.is_running_git_action {
             return;
@@ -3885,9 +4348,10 @@ impl GitDiffApp {
                 )
                 .to_string(),
             );
-            self.remote_sync_fallback_cmd = Some(git::build_push_command(
+            self.remote_sync_fallback_cmd = Some(git::build_push_command_with_options(
                 set_upstream_remote.as_deref(),
                 branch_opt.as_deref(),
+                follow_tags,
             ));
             return;
         }
@@ -3897,6 +4361,12 @@ impl GitDiffApp {
             t(
                 "Publicando rama y subiendo cambios (git push -u)...",
                 "Publishing branch and pushing (git push -u)...",
+            )
+            .to_string()
+        } else if follow_tags {
+            t(
+                "Subiendo cambios y tags al remoto (git push --follow-tags)...",
+                "Pushing changes and tags to remote (git push --follow-tags)...",
             )
             .to_string()
         } else {
@@ -3910,10 +4380,11 @@ impl GitDiffApp {
         let ctx_clone = ctx.clone();
 
         std::thread::spawn(move || {
-            let res = match git::push_current_branch(
+            let res = match git::push_current_branch_with_options(
                 &repo_path,
                 set_upstream_remote.as_deref(),
                 branch_opt.as_deref(),
+                follow_tags,
             ) {
                 Ok(msg) => BranchActionResult {
                     project_id,
@@ -4120,6 +4591,25 @@ impl GitDiffApp {
                     track_remote,
                     switch_after_create: true,
                     stash_first: !self.working_files.is_empty(),
+                });
+            }
+            GraphViewAction::CreateTagAt { target_ref } => {
+                self.open_create_tag_modal(ctx, Some(target_ref));
+            }
+            GraphViewAction::PushTag(tag_name) => {
+                let remote_name = self
+                    .default_remote_name()
+                    .unwrap_or_else(|| "origin".to_string());
+                self.confirm_push_tag = Some(PushTagConfirmState::Single {
+                    tag_name,
+                    remote_name,
+                });
+            }
+            GraphViewAction::DeleteTag(tag_name) => {
+                self.delete_tag_modal = Some(DeleteTagModalState {
+                    tag_name,
+                    remote_name: self.default_remote_name(),
+                    also_delete_remote: false,
                 });
             }
             GraphViewAction::RollbackTo { commit, mode } => {
@@ -5213,6 +5703,7 @@ impl GitDiffApp {
 
             if self.active_view == MainWorkspaceView::BranchGraph {
                 let is_dark = theme::effective_base_mode(self.settings.theme) == ThemeMode::Dark;
+                let compact_buttons = self.settings.toolbar_density.resolve_compact_cards(avail_w);
                 let action = graph_view::render_branch_graph(
                     ui,
                     &self.graph_commits,
@@ -5228,6 +5719,7 @@ impl GitDiffApp {
                     &pal,
                     is_dark,
                     self.is_running_git_action,
+                    compact_buttons,
                 );
                 if let Some(act) = action {
                     self.handle_graph_view_action(ctx, act);
@@ -6162,6 +6654,7 @@ impl GitDiffApp {
                             };
                             self.confirm_push = Some(PushConfirmState {
                                 set_upstream_remote: set_up,
+                                follow_tags: false,
                             });
                         }
                     }
@@ -6777,6 +7270,9 @@ impl GitDiffApp {
         self.render_create_branch_modal(ctx);
         self.render_rename_branch_modal(ctx);
         self.render_delete_branch_modal(ctx);
+        self.render_create_tag_modal(ctx);
+        self.render_delete_tag_modal(ctx);
+        self.render_push_tag_confirm_modal(ctx);
         self.render_shortcuts_modal(ctx);
         self.render_shortcut_form_modal(ctx);
         self.render_delete_shortcut_confirm_modal(ctx);

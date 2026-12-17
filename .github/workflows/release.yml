@@ -10,7 +10,26 @@ permissions:
   contents: write
 
 jobs:
+  validate-tag:
+    name: Validar tag SemVer
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Validar formato SemVer del tag
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+            if [[ ! "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
+              echo "Error: el tag '$TAG' no cumple el formato SemVer esperado (ej. v1.16.13 o v1.16.13-release)." >&2
+              exit 1
+            fi
+            echo "Tag válido: $TAG"
+          else
+            echo "Ejecución manual sin tag (${GITHUB_REF}); omitiendo validación de tag."
+          fi
+
   build-macos-arm64:
+    needs: validate-tag
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
@@ -28,6 +47,7 @@ jobs:
           path: target/aarch64-apple-darwin/release/GitViewerRust-macos-arm64.zip
 
   build-linux-x64:
+    needs: validate-tag
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -53,6 +73,7 @@ jobs:
           path: target/release/GitViewerRust-linux-x86_64.tar.gz
 
   build-windows-x64:
+    needs: validate-tag
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7

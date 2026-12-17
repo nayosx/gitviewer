@@ -6,17 +6,19 @@ Notas para configurar y mantener la compilación automática de `GitViewerRust` 
 
 ## 1. Qué incluye el workflow actual
 
-El archivo `.github/workflows/release.yml` define **3 jobs** paralelos en runners nativos (sin cross-compilación complicada):
+El archivo `.github/workflows/release.yml` define **5 jobs** (validación previa, **3 compilaciones paralelas** en runners nativos y publicación automática del Release):
 
-| Job | Runner | Qué hace | Artefacto generado |
+| Job | Runner | Qué hace | Artefacto / resultado |
 |---|---|---|---|
+| `validate-tag` | `ubuntu-latest` | Valida que `refs/tags/*` cumpla formato SemVer (`vMAJOR.MINOR.PATCH[-prerelease][+build]`; se omite en `workflow_dispatch`) | Gate previo a las compilaciones |
 | `build-macos-arm64` | `macos-latest` (Apple Silicon) | `cargo test` + `bash scripts/package_macos.sh aarch64-apple-darwin` | `GitViewerRust-macos-arm64.zip` (contiene `GitViewerRust.app`) |
 | `build-linux-x64` | `ubuntu-latest` | Instala libs X11/Wayland, `cargo test`, `cargo build --release` | `GitViewerRust-linux-x86_64.tar.gz` |
 | `build-windows-x64` | `windows-latest` | `cargo test` + `cargo build --release` (`x86_64-pc-windows-gnu`) | `GitViewerRust.exe` |
+| `publish-release` | `ubuntu-latest` | Descarga los 3 artefactos y ejecuta `gh release create` (solo en tags `v*`) | GitHub Release publicado |
 
 ### Disparadores configurados (`on:`)
-- **`workflow_dispatch`**: ejecución manual desde la pestaña **Actions** en GitHub cuando quieras generar instaladores de prueba.
-- **`push: tags: ['v*']`**: ejecución automática cada vez que subas un tag de versión (ej. `v1.14.12`).
+- **`workflow_dispatch`**: ejecución manual desde la pestaña **Actions** en GitHub cuando quieras generar compilados de prueba (sube Artifacts sin publicar Release).
+- **`push: tags: ['v*']`**: ejecución automática cada vez que subas un tag de versión válido (ej. `v1.16.14-release`).
 
 ---
 
@@ -29,14 +31,14 @@ El archivo `.github/workflows/release.yml` define **3 jobs** paralelos en runner
 2. **Permisos de Actions en GitHub**:
    - Ve a **Settings → Actions → General** en tu repositorio.
    - Verifica que Actions esté habilitado (**Allow all actions and reusable workflows**).
-   - Si más adelante agregas creación automática de Releases (ver sección 4), en **Workflow permissions** selecciona **Read and write permissions**.
+   - El workflow ya declara `permissions: contents: write` para publicar Releases automáticamente con `gh release create`; verifica en **Settings → Actions → General → Workflow permissions** que no esté restringido a solo lectura.
 3. **Ejecución manual de prueba**:
    - Entra a la pestaña **Actions** → selecciona **Release Multiplataforma** → clic en **Run workflow**.
    - Al terminar, descarga los 3 binarios desde la sección **Artifacts** al fondo del run.
 4. **Ejecución por tag**:
    ```bash
-   git tag v1.15.0
-   git push origin v1.15.0
+   git tag v1.16.14-release
+   git push origin v1.16.14-release
    ```
 
 ---
@@ -52,31 +54,9 @@ El archivo `.github/workflows/release.yml` define **3 jobs** paralelos en runner
 
 ---
 
-## 4. Mejora futura: publicar Release automático en GitHub
+## 4. Publicación automática en GitHub Releases
 
-Ahora mismo el workflow sube **Artifacts** (descargables por usuarios logueados en GitHub, con expiración de 90 días). Si quieres que al hacer push de un tag `v*` cree automáticamente una página en **Releases** con los 3 archivos adjuntos para descarga directa:
-
-1. Activa **Read and write permissions** en **Settings → Actions → General → Workflow permissions**.
-2. Agrega este job al final de `.github/workflows/release.yml`:
-
-```yaml
-  publish-release:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: [build-macos-arm64, build-linux-x64, build-windows-x64]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v8
-        with:
-          path: artifacts
-      - uses: softprops/action-gh-release@v2
-        with:
-          files: |
-            artifacts/GitViewerRust-macos-arm64/GitViewerRust-macos-arm64.zip
-            artifacts/GitViewerRust-linux-x64/GitViewerRust-linux-x86_64.tar.gz
-            artifacts/GitViewerRust-windows-x64/GitViewerRust.exe
-```
+El job `publish-release` ya está integrado en `.github/workflows/release.yml`: cuando se dispara por un tag `refs/tags/v*` y pasan `validate-tag` más las 3 compilaciones, descarga los 3 artefactos (`GitViewerRust-macos-arm64.zip`, `GitViewerRust-linux-x86_64.tar.gz` y `GitViewerRust.exe`) y crea automáticamente el Release en GitHub con `gh release create --verify-tag --generate-notes`. En ejecuciones manuales (`workflow_dispatch`) solo quedan disponibles como **Artifacts**.
 
 ---
 
@@ -97,8 +77,7 @@ Si en el futuro contratas una cuenta **Apple Developer ($99 USD/año)** y quiere
 
 ## 6. Checklist rápido antes de crear un tag de release
 
-Cuando subas de versión, actualiza el número en estos 4 lugares antes de hacer `git tag`:
+Cuando subas de versión, actualiza el número en estos 3 lugares antes de hacer `git tag` (`scripts/package_macos.sh` lee la versión automáticamente desde `Cargo.toml`):
 1. `Cargo.toml` (`version = "..."`)
 2. `src/main.rs` (`APP_VERSION`)
 3. `build.rs` (`FILEVERSION` / `PRODUCTVERSION` / `FileVersion` / `ProductVersion`)
-4. `scripts/package_macos.sh` (`VERSION`)

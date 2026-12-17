@@ -9,7 +9,7 @@ Guía para compilar, probar y empaquetar `GitViewerRust` desde el código fuente
 1. **Rust toolchain actualizado**
    - `edition = "2024"` y `rfd = "0.18"` requieren **`rustc >= 1.92`** (recomendado instalar/actualizar con `rustup update stable`).
 2. **Git instalado y en `PATH`**
-   - La aplicación verifica `git --version` al iniciar y ejecuta `git` localmente para diffs, historial, stash y gestión de ramas.
+   - La aplicación verifica `git --version` al iniciar y ejecuta `git` localmente para diffs, historial, stash, tags y gestión de ramas.
 3. **Compilador de C**
    - Requerido por `rusqlite` (`features = ["bundled"]`) para compilar SQLite (`sqlite3.c`) estáticamente dentro del binario.
 4. **Crates principales (`Cargo.toml`)**
@@ -18,7 +18,7 @@ Guía para compilar, probar y empaquetar `GitViewerRust` desde el código fuente
    - `rfd = "0.18"` (diálogos nativos de carpetas/archivos; en Linux usa `xdg-portal` + `wayland`)
    - `raw-window-handle = "0.6"` (solo en Windows, para barra de título/chrome en `theme.rs`)
 
-> **Autenticación con remotos (opcional):** si usas acciones remotas de ramas (`Fetch --prune`, renombrar/eliminar en remoto), `GitViewerRust` reutiliza la autenticación que tengas configurada en `git` (por ejemplo `gh auth setup-git` con GitHub CLI, Git Credential Manager o llaves SSH). Si falla o pide entrada interactiva, la app muestra el comando listo para copiar o abrir en Terminal.
+> **Autenticación con remotos (opcional):** si usas acciones remotas (`Fetch --prune`, `Pull`, `Push`, gestión remota de ramas y tags), `GitViewerRust` reutiliza la autenticación que tengas configurada en `git` (por ejemplo `gh auth setup-git` con GitHub CLI, Git Credential Manager o llaves SSH). Si falla o pide entrada interactiva, la app muestra el comando listo para copiar o abrir en Terminal.
 
 ---
 
