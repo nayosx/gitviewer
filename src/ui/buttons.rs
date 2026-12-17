@@ -24,6 +24,7 @@ pub struct Button {
     compact: bool,
     loading: bool,
     reveal: bool,
+    toolbar: bool,
     emphasis: Option<Color32>,
     primary_colors: Option<(Color32, Color32)>,
 }
@@ -38,6 +39,7 @@ impl Button {
             compact: false,
             loading: false,
             reveal: true,
+            toolbar: false,
             emphasis: None,
             primary_colors: None,
         }
@@ -52,6 +54,12 @@ impl Button {
     pub fn toggle(text: impl Into<WidgetText>, selected: bool) -> Self {
         let mut button = Self::new(text, Variant::Toggle);
         button.selected = selected;
+        button
+    }
+
+    pub fn toolbar_toggle(text: impl Into<WidgetText>, selected: bool) -> Self {
+        let mut button = Self::toggle(text, selected);
+        button.toolbar = true;
         button
     }
 
@@ -144,6 +152,8 @@ impl Widget for Button {
             let base = self.emphasis.unwrap_or_else(|| {
                 if self.selected {
                     selected_fill
+                } else if self.toolbar && !visuals.dark_mode {
+                    visuals.widgets.inactive.bg_fill
                 } else if matches!(self.variant, Variant::Secondary) {
                     if visuals.dark_mode {
                         visuals.widgets.inactive.weak_bg_fill
