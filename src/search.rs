@@ -486,12 +486,11 @@ impl ExcludeMatcher {
                     if file_name == *kw {
                         true
                     } else {
-                        let toks = smart_tokens
-                            .get_or_insert_with(|| extract_smart_tokens(&norm_orig));
+                        let toks =
+                            smart_tokens.get_or_insert_with(|| extract_smart_tokens(&norm_orig));
                         let plural = (kw.len() >= 3).then(|| format!("{kw}s"));
-                        toks.iter().any(|tok| {
-                            tok == kw || plural.as_deref().is_some_and(|p| tok == p)
-                        })
+                        toks.iter()
+                            .any(|tok| tok == kw || plural.as_deref().is_some_and(|p| tok == p))
                     }
                 }
             };
@@ -549,10 +548,7 @@ fn is_word_char(ch: char) -> bool {
 
 #[inline]
 fn passes_word_boundary(text: &str, start: usize, end: usize) -> bool {
-    let prev_is_word = text[..start]
-        .chars()
-        .next_back()
-        .is_some_and(is_word_char);
+    let prev_is_word = text[..start].chars().next_back().is_some_and(is_word_char);
     if prev_is_word {
         return false;
     }
@@ -847,19 +843,18 @@ pub fn search_in_repo(
     }
 
     let mut cmd = Command::new("git");
-    cmd.current_dir(repo_path)
-        .args([
-            "-c",
-            "core.quotepath=false",
-            "grep",
-            "--no-color",
-            "-n",
-            "--column",
-            "-I",
-            "-F",
-            "--untracked",
-            "-z",
-        ]);
+    cmd.current_dir(repo_path).args([
+        "-c",
+        "core.quotepath=false",
+        "grep",
+        "--no-color",
+        "-n",
+        "--column",
+        "-I",
+        "-F",
+        "--untracked",
+        "-z",
+    ]);
     if !options.case_sensitive {
         cmd.arg("-i");
     }
@@ -1300,7 +1295,11 @@ index 1111111..2222222 100644
         fs::create_dir_all(&dir).expect("create temp dir");
         let repo = dir.to_string_lossy().into_owned();
 
-        fs::write(dir.join("hello.txt"), "línea uno\r\nlínea dos\nline three\n").expect("hello");
+        fs::write(
+            dir.join("hello.txt"),
+            "línea uno\r\nlínea dos\nline three\n",
+        )
+        .expect("hello");
         fs::write(dir.join("bin.dat"), b"PNG\0\x01\x02\x03").expect("bin");
         let big = "abcd1234\n".repeat(300_000); // ~2.7 MB > MAX_PREVIEW_BYTES
         fs::write(dir.join("huge.txt"), &big).expect("huge");
@@ -1318,7 +1317,10 @@ index 1111111..2222222 100644
         }
 
         let bin = load_file_preview(&repo, "bin.dat");
-        assert!(matches!(bin.content, FilePreviewContent::Binary { byte_len: 7 }));
+        assert!(matches!(
+            bin.content,
+            FilePreviewContent::Binary { byte_len: 7 }
+        ));
 
         let huge = load_file_preview(&repo, "huge.txt");
         match huge.content {

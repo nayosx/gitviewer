@@ -11,13 +11,20 @@ use crate::merge_parser::{
     ConflictBlock, ConflictChoice, HoverPreview, MergeSegment, ParsedConflictFile,
 };
 use crate::theme::ThemePalette;
+use crate::ui::{self, tokens, typography};
 
 pub enum MergeViewAction {
     BackToChanges,
     SelectFile(String),
     ReloadFile(String),
-    SaveAndStage { rel_path: String, content: String },
-    SaveDraftOnly { rel_path: String, content: String },
+    SaveAndStage {
+        rel_path: String,
+        content: String,
+    },
+    SaveDraftOnly {
+        rel_path: String,
+        content: String,
+    },
     ResolveDeleteModify {
         rel_path: String,
         resolution: DeleteModifyResolution,
@@ -39,10 +46,7 @@ struct SideVisuals {
     tag: Option<(&'static str, Color32)>,
 }
 
-fn compute_side_visuals(
-    hover: HoverPreview,
-    pal: &ThemePalette,
-) -> (SideVisuals, SideVisuals) {
+fn compute_side_visuals(hover: HoverPreview, pal: &ThemePalette) -> (SideVisuals, SideVisuals) {
     let cur_base = SideVisuals {
         bg: pal.conflict_current_bg,
         fg: pal.conflict_current_fg,
@@ -131,8 +135,8 @@ fn choice_badge_text(choice: &ConflictChoice) -> &'static str {
     match choice {
         ConflictChoice::Current => t("✓ Actual", "✓ Current"),
         ConflictChoice::Incoming => t("✓ Entrante", "✓ Incoming"),
-        ConflictChoice::BothCurrentFirst => t("✓ Ambos (A→E)", "✓ Both (C→I)"),
-        ConflictChoice::BothIncomingFirst => t("✓ Ambos (E→A)", "✓ Both (I→C)"),
+        ConflictChoice::BothCurrentFirst => t("Ambos (actual primero)", "Both (current first)"),
+        ConflictChoice::BothIncomingFirst => t("Ambos (entrante primero)", "Both (incoming first)"),
         ConflictChoice::Manual(_) => t("✓ Manual", "✓ Manual"),
     }
 }
@@ -257,7 +261,7 @@ fn render_all_resolved_empty_state(
     egui::Frame::NONE
         .fill(pal.conflict_resolved_bg)
         .stroke(Stroke::new(1.0_f32, pal.conflict_resolved_border))
-        .corner_radius(8.0)
+        .corner_radius(tokens::CARD_RADIUS)
         .inner_margin(egui::Margin::symmetric(20, 18))
         .show(ui, |ui| {
             ui.set_max_width(580.0);
@@ -392,10 +396,7 @@ fn render_file_sidebar(
                 let (prog_text, prog_color) = file_progress_badge(f, cached, pal);
 
                 let p = Path::new(&f.path);
-                let file_name = p
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or(&f.path);
+                let file_name = p.file_name().and_then(|n| n.to_str()).unwrap_or(&f.path);
                 let parent_dir = p
                     .parent()
                     .and_then(|d| d.to_str())
@@ -415,7 +416,7 @@ fn render_file_sidebar(
                             pal.card_border
                         },
                     ))
-                    .corner_radius(5.0)
+                    .corner_radius(tokens::CARD_RADIUS)
                     .inner_margin(egui::Margin::symmetric(8, 6));
 
                 let resp = frame
@@ -434,10 +435,7 @@ fn render_file_sidebar(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
                                     ui.label(
-                                        RichText::new(prog_text)
-                                            .small()
-                                            .strong()
-                                            .color(prog_color),
+                                        RichText::new(prog_text).small().strong().color(prog_color),
                                     );
                                 },
                             );
@@ -445,10 +443,8 @@ fn render_file_sidebar(
                         ui.add(egui::Label::new(RichText::new(file_name).strong()).truncate());
                         if let Some(dir) = parent_dir {
                             ui.add(
-                                egui::Label::new(
-                                    RichText::new(dir).small().color(pal.text_muted),
-                                )
-                                .truncate(),
+                                egui::Label::new(RichText::new(dir).small().color(pal.text_muted))
+                                    .truncate(),
                             );
                         }
                     })
@@ -570,8 +566,11 @@ fn render_active_file_pane(
         ui.horizontal(|ui| {
             ui.spinner();
             ui.label(
-                RichText::new(t("Cargando archivo en conflicto...", "Loading conflicted file..."))
-                    .color(pal.text_muted),
+                RichText::new(t(
+                    "Cargando archivo en conflicto...",
+                    "Loading conflicted file...",
+                ))
+                .color(pal.text_muted),
             );
         });
         return;
@@ -606,21 +605,15 @@ fn render_active_file_pane(
         } else {
             format!("Resolved: {resolved_conflicts} / {total_conflicts}")
         };
-        ui.label(
-            RichText::new(prog_label).strong().color(if all_resolved {
-                pal.success_fg
-            } else {
-                pal.warn_box_fg
-            }),
-        );
+        ui.label(RichText::new(prog_label).strong().color(if all_resolved {
+            pal.success_fg
+        } else {
+            pal.warn_box_fg
+        }));
 
         ui.separator();
         if ui
-            .small_button(format!(
-                "{} {}",
-                icons::ARROW_UP,
-                t("Anterior", "Prev")
-            ))
+            .small_button(format!("{} {}", icons::ARROW_UP, t("Anterior", "Prev")))
             .clicked()
         {
             if *active_conflict_idx == 0 {
@@ -631,11 +624,7 @@ fn render_active_file_pane(
             *pending_scroll_conflict = Some(*active_conflict_idx);
         }
         if ui
-            .small_button(format!(
-                "{} {}",
-                icons::ARROW_DOWN,
-                t("Siguiente", "Next")
-            ))
+            .small_button(format!("{} {}", icons::ARROW_DOWN, t("Siguiente", "Next")))
             .clicked()
         {
             *active_conflict_idx = (*active_conflict_idx + 1) % total_conflicts;
@@ -713,7 +702,9 @@ fn render_active_file_pane(
             let save_clicked = save_btn.clicked();
             if !all_resolved {
                 let tip = if i18n::is_es() {
-                    format!("Falta resolver {remaining} conflicto(s) antes de marcar como resuelto.")
+                    format!(
+                        "Falta resolver {remaining} conflicto(s) antes de marcar como resuelto."
+                    )
                 } else {
                     format!("Resolve {remaining} remaining conflict(s) before marking resolved.")
                 };
@@ -806,7 +797,7 @@ fn render_special_conflict_card(
     egui::Frame::NONE
         .fill(pal.warn_box_bg)
         .stroke(Stroke::new(1.0_f32, pal.warn_box_border))
-        .corner_radius(6.0)
+        .corner_radius(tokens::CARD_RADIUS)
         .inner_margin(egui::Margin::symmetric(14, 12))
         .show(ui, |ui| {
             ui.set_max_width(720.0);
@@ -951,7 +942,7 @@ fn render_context_segment(
     egui::Frame::NONE
         .fill(pal.diff_card_bg)
         .stroke(Stroke::new(1.0_f32, pal.divider))
-        .corner_radius(4.0)
+        .corner_radius(tokens::CARD_RADIUS)
         .inner_margin(egui::Margin::symmetric(8, 4))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
@@ -1022,7 +1013,9 @@ fn render_numbered_lines(
                         .font(FontId::monospace(11.5))
                         .color(line_num_fg),
                 );
-                let rt = RichText::new(text).font(FontId::monospace(12.0)).color(fg);
+                let rt = RichText::new(text)
+                    .font(FontId::monospace(typography::CODE))
+                    .color(fg);
                 if word_wrap {
                     ui.add(egui::Label::new(rt).wrap());
                 } else {
@@ -1071,8 +1064,8 @@ fn render_conflict_card(
 
     let card_resp = egui::Frame::NONE
         .fill(pal.card_bg)
-        .stroke(Stroke::new(1.5_f32, card_border))
-        .corner_radius(6.0)
+        .stroke(Stroke::new(1.0_f32, card_border))
+        .corner_radius(tokens::CARD_RADIUS)
         .inner_margin(egui::Margin::symmetric(10, 8))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
@@ -1087,25 +1080,10 @@ fn render_conflict_card(
                         .strong()
                         .color(pal.accent_blue),
                 );
-                match &block.choice {
-                    None => {
-                        ui.label(
-                            RichText::new(t("Pendiente", "Pending"))
-                                .small()
-                                .strong()
-                                .color(pal.warn_box_fg)
-                                .background_color(pal.warn_box_bg),
-                        );
-                    }
-                    Some(c) => {
-                        ui.label(
-                            RichText::new(choice_badge_text(c))
-                                .small()
-                                .strong()
-                                .color(pal.conflict_resolved_fg)
-                                .background_color(pal.conflict_resolved_bg),
-                        );
-                    }
+                if let Some(choice) = &block.choice {
+                    ui::badge(ui, choice_badge_text(choice), pal.conflict_resolved_bg, pal.conflict_resolved_fg);
+                } else {
+                    ui::badge(ui, t("Pendiente", "Pending"), pal.warn_box_bg, pal.warn_box_fg);
                 }
                 ui.label(
                     RichText::new(format!("L{}", block.start_line))
@@ -1173,7 +1151,7 @@ fn render_conflict_card(
                     matches!(block.choice, Some(ConflictChoice::BothCurrentFirst));
                 let both_ci_btn = ui
                     .add(
-                        egui::Button::new(t("Ambos (A→E)", "Both (C→I)"))
+                        egui::Button::new(t("Ambos (actual primero)", "Both (current first)"))
                             .small()
                             .selected(both_ci_selected),
                     )
@@ -1195,7 +1173,7 @@ fn render_conflict_card(
                     matches!(block.choice, Some(ConflictChoice::BothIncomingFirst));
                 let both_ic_btn = ui
                     .add(
-                        egui::Button::new(t("Ambos (E→A)", "Both (I→C)"))
+                        egui::Button::new(t("Ambos (entrante primero)", "Both (incoming first)"))
                             .small()
                             .selected(both_ic_selected),
                     )
@@ -1289,7 +1267,7 @@ fn render_conflict_card(
                         render_side_block(
                             ui,
                             ("manual_ref_cur", rel_path, block.id),
-                            &format!("<<<<<<< {}", block.current_label),
+                            &format!("{} · {}", t("Actual", "Current"), block.current_label),
                             &block.current_lines,
                             cur_vis,
                             word_wrap,
@@ -1299,7 +1277,7 @@ fn render_conflict_card(
                         render_side_block(
                             ui,
                             ("manual_ref_inc", rel_path, block.id),
-                            &format!(">>>>>>> {}", block.incoming_label),
+                            &format!("{} · {}", t("Entrante", "Incoming"), block.incoming_label),
                             &block.incoming_lines,
                             inc_vis,
                             word_wrap,
@@ -1311,7 +1289,7 @@ fn render_conflict_card(
                 let row_count = block.manual_draft.lines().count().clamp(4, 16);
                 ui.add(
                     egui::TextEdit::multiline(&mut block.manual_draft)
-                        .font(FontId::monospace(12.0))
+                        .font(FontId::monospace(typography::CODE))
                         .desired_rows(row_count)
                         .desired_width(f32::INFINITY),
                 );
@@ -1347,7 +1325,7 @@ fn render_conflict_card(
                 egui::Frame::NONE
                     .fill(pal.conflict_resolved_bg)
                     .stroke(Stroke::new(1.0_f32, pal.conflict_resolved_border))
-                    .corner_radius(5.0)
+                    .corner_radius(tokens::CARD_RADIUS)
                     .inner_margin(egui::Margin::symmetric(8, 6))
                     .show(ui, |ui| {
                         ui.set_min_width(ui.available_width());
@@ -1378,7 +1356,7 @@ fn render_conflict_card(
                 let cur_hdr_hovered = render_side_block(
                     ui,
                     ("cmp_cur", rel_path, block.id),
-                    &format!("<<<<<<< {}", block.current_label),
+                    &format!("{} · {}", t("Actual", "Current"), block.current_label),
                     &block.current_lines,
                     cur_vis,
                     word_wrap,
@@ -1391,15 +1369,15 @@ fn render_conflict_card(
                 if let Some(base_lines) = &block.base_lines {
                     ui.add_space(4.0);
                     let base_hdr = match &block.base_label {
-                        Some(lbl) if !lbl.is_empty() => format!("||||||| {lbl}"),
-                        _ => t("||||||| Base común", "||||||| Common base").to_string(),
+                        Some(lbl) if !lbl.is_empty() => format!("Base · {lbl}"),
+                        _ => t("Base común", "Common base").to_string(),
                     };
                     let base_vis = SideVisuals {
                         bg: pal.conflict_base_bg,
                         fg: pal.conflict_base_fg,
                         border: pal.divider,
                         border_width: 1.0_f32,
-                        tag: Some((t("Base", "Base"), pal.conflict_base_fg)),
+                        tag: None,
                     };
                     render_side_block(
                         ui,
@@ -1417,7 +1395,7 @@ fn render_conflict_card(
                 let inc_hdr_hovered = render_side_block(
                     ui,
                     ("cmp_inc", rel_path, block.id),
-                    &format!(">>>>>>> {}", block.incoming_label),
+                    &format!("{} · {}", t("Entrante", "Incoming"), block.incoming_label),
                     &block.incoming_lines,
                     inc_vis,
                     word_wrap,
@@ -1457,7 +1435,7 @@ fn render_side_block(
     let frame_resp = egui::Frame::NONE
         .fill(vis.bg)
         .stroke(Stroke::new(vis.border_width, vis.border))
-        .corner_radius(4.0)
+        .corner_radius(tokens::CARD_RADIUS)
         .inner_margin(egui::Margin {
             left: 11,
             right: 8,
@@ -1476,17 +1454,9 @@ fn render_side_block(
                             .color(vis.fg),
                     );
                     if let Some((tag_text, tag_color)) = vis.tag {
-                        ui.with_layout(
-                            egui::Layout::right_to_left(egui::Align::Center),
-                            |ui| {
-                                ui.label(
-                                    RichText::new(tag_text)
-                                        .small()
-                                        .strong()
-                                        .color(tag_color),
-                                );
-                            },
-                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(RichText::new(tag_text).small().strong().color(tag_color));
+                        });
                     }
                 })
                 .response
@@ -1522,7 +1492,9 @@ fn render_plain_code_lines(
     word_wrap: bool,
 ) {
     let joined = lines.join("\n");
-    let rt = RichText::new(joined).font(FontId::monospace(12.0)).color(fg);
+    let rt = RichText::new(joined)
+        .font(FontId::monospace(typography::CODE))
+        .color(fg);
     if word_wrap {
         ui.add(egui::Label::new(rt).wrap());
     } else {

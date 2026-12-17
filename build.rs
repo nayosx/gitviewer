@@ -11,8 +11,7 @@ fn main() {
         return;
     }
 
-    let manifest_dir =
-        PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
+    let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     let assets_dir = manifest_dir.join("assets");
     let icon_path = assets_dir.join("icon.ico");
     assert!(
@@ -42,11 +41,11 @@ fn main() {
         "        BLOCK \"040904b0\"\n",
         "        BEGIN\n",
         "            VALUE \"FileDescription\", \"GitViewerRust\"\n",
-        "            VALUE \"FileVersion\", \"1.16.15.2026\"\n",
+        "            VALUE \"FileVersion\", \"1.16.16.2026\"\n",
         "            VALUE \"InternalName\", \"GitViewerRust\"\n",
         "            VALUE \"OriginalFilename\", \"GitViewerRust.exe\"\n",
         "            VALUE \"ProductName\", \"GitViewerRust\"\n",
-        "            VALUE \"ProductVersion\", \"1.16.15.2026\"\n",
+        "            VALUE \"ProductVersion\", \"1.16.16.2026\"\n",
         "        END\n",
         "    END\n",
         "    BLOCK \"VarFileInfo\"\n",

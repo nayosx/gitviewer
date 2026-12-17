@@ -70,18 +70,15 @@ pub fn detect_language(rel_path: &str) -> SyntaxLang {
         return SyntaxLang::Config;
     }
 
-    let ext = file_name
-        .rsplit_once('.')
-        .map(|(_, e)| e)
-        .unwrap_or("");
+    let ext = file_name.rsplit_once('.').map(|(_, e)| e).unwrap_or("");
 
     match ext {
         "rs" => SyntaxLang::Rust,
         "js" | "jsx" | "ts" | "tsx" | "mjs" | "cjs" | "mts" | "cts" => SyntaxLang::JavaScript,
         "py" | "pyi" | "pyw" => SyntaxLang::Python,
         "go" => SyntaxLang::Go,
-        "c" | "h" | "cpp" | "cc" | "cxx" | "hpp" | "hh" | "hxx" | "java" | "kt" | "kts"
-        | "cs" | "swift" | "dart" | "php" | "scala" | "m" | "mm" => SyntaxLang::CStyle,
+        "c" | "h" | "cpp" | "cc" | "cxx" | "hpp" | "hh" | "hxx" | "java" | "kt" | "kts" | "cs"
+        | "swift" | "dart" | "php" | "scala" | "m" | "mm" => SyntaxLang::CStyle,
         "json" | "jsonc" | "json5" | "arb" => SyntaxLang::Json,
         "html" | "htm" | "xml" | "svg" | "vue" | "svelte" | "xhtml" | "csproj" | "plist" => {
             SyntaxLang::Markup
@@ -99,7 +96,12 @@ pub fn detect_language(rel_path: &str) -> SyntaxLang {
     }
 }
 
-fn push_span(spans: &mut Vec<(usize, usize, SyntaxTokenKind)>, start: usize, end: usize, kind: SyntaxTokenKind) {
+fn push_span(
+    spans: &mut Vec<(usize, usize, SyntaxTokenKind)>,
+    start: usize,
+    end: usize,
+    kind: SyntaxTokenKind,
+) {
     if start >= end {
         return;
     }
@@ -127,72 +129,338 @@ fn is_keyword(word: &str, lang: SyntaxLang) -> bool {
     match lang {
         SyntaxLang::Rust => matches!(
             word,
-            "as" | "async" | "await" | "break" | "const" | "continue" | "crate" | "dyn"
-                | "else" | "enum" | "extern" | "false" | "fn" | "for" | "if" | "impl" | "in"
-                | "let" | "loop" | "match" | "mod" | "move" | "mut" | "pub" | "ref" | "return"
-                | "self" | "Self" | "static" | "struct" | "super" | "trait" | "true" | "type"
-                | "unsafe" | "use" | "where" | "while"
+            "as" | "async"
+                | "await"
+                | "break"
+                | "const"
+                | "continue"
+                | "crate"
+                | "dyn"
+                | "else"
+                | "enum"
+                | "extern"
+                | "false"
+                | "fn"
+                | "for"
+                | "if"
+                | "impl"
+                | "in"
+                | "let"
+                | "loop"
+                | "match"
+                | "mod"
+                | "move"
+                | "mut"
+                | "pub"
+                | "ref"
+                | "return"
+                | "self"
+                | "Self"
+                | "static"
+                | "struct"
+                | "super"
+                | "trait"
+                | "true"
+                | "type"
+                | "unsafe"
+                | "use"
+                | "where"
+                | "while"
         ),
         SyntaxLang::JavaScript => matches!(
             word,
-            "as" | "async" | "await" | "break" | "case" | "catch" | "class" | "const"
-                | "continue" | "debugger" | "default" | "delete" | "do" | "else" | "enum"
-                | "export" | "extends" | "false" | "finally" | "for" | "from" | "function"
-                | "get" | "if" | "implements" | "import" | "in" | "instanceof" | "interface"
-                | "let" | "new" | "null" | "of" | "package" | "private" | "protected"
-                | "public" | "readonly" | "return" | "set" | "static" | "super" | "switch"
-                | "this" | "throw" | "true" | "try" | "type" | "typeof" | "undefined" | "var"
-                | "void" | "while" | "with" | "yield"
+            "as" | "async"
+                | "await"
+                | "break"
+                | "case"
+                | "catch"
+                | "class"
+                | "const"
+                | "continue"
+                | "debugger"
+                | "default"
+                | "delete"
+                | "do"
+                | "else"
+                | "enum"
+                | "export"
+                | "extends"
+                | "false"
+                | "finally"
+                | "for"
+                | "from"
+                | "function"
+                | "get"
+                | "if"
+                | "implements"
+                | "import"
+                | "in"
+                | "instanceof"
+                | "interface"
+                | "let"
+                | "new"
+                | "null"
+                | "of"
+                | "package"
+                | "private"
+                | "protected"
+                | "public"
+                | "readonly"
+                | "return"
+                | "set"
+                | "static"
+                | "super"
+                | "switch"
+                | "this"
+                | "throw"
+                | "true"
+                | "try"
+                | "type"
+                | "typeof"
+                | "undefined"
+                | "var"
+                | "void"
+                | "while"
+                | "with"
+                | "yield"
         ),
         SyntaxLang::Python => matches!(
             word,
-            "False" | "None" | "True" | "and" | "as" | "assert" | "async" | "await" | "break"
-                | "class" | "continue" | "def" | "del" | "elif" | "else" | "except"
-                | "finally" | "for" | "from" | "global" | "if" | "import" | "in" | "is"
-                | "lambda" | "match" | "case" | "nonlocal" | "not" | "or" | "pass" | "raise"
-                | "return" | "self" | "try" | "while" | "with" | "yield"
+            "False"
+                | "None"
+                | "True"
+                | "and"
+                | "as"
+                | "assert"
+                | "async"
+                | "await"
+                | "break"
+                | "class"
+                | "continue"
+                | "def"
+                | "del"
+                | "elif"
+                | "else"
+                | "except"
+                | "finally"
+                | "for"
+                | "from"
+                | "global"
+                | "if"
+                | "import"
+                | "in"
+                | "is"
+                | "lambda"
+                | "match"
+                | "case"
+                | "nonlocal"
+                | "not"
+                | "or"
+                | "pass"
+                | "raise"
+                | "return"
+                | "self"
+                | "try"
+                | "while"
+                | "with"
+                | "yield"
         ),
         SyntaxLang::Go => matches!(
             word,
-            "break" | "case" | "chan" | "const" | "continue" | "default" | "defer" | "else"
-                | "fallthrough" | "false" | "for" | "func" | "go" | "goto" | "if" | "import"
-                | "interface" | "map" | "nil" | "package" | "range" | "return" | "select"
-                | "struct" | "switch" | "true" | "type" | "var"
+            "break"
+                | "case"
+                | "chan"
+                | "const"
+                | "continue"
+                | "default"
+                | "defer"
+                | "else"
+                | "fallthrough"
+                | "false"
+                | "for"
+                | "func"
+                | "go"
+                | "goto"
+                | "if"
+                | "import"
+                | "interface"
+                | "map"
+                | "nil"
+                | "package"
+                | "range"
+                | "return"
+                | "select"
+                | "struct"
+                | "switch"
+                | "true"
+                | "type"
+                | "var"
         ),
         SyntaxLang::CStyle => matches!(
             word,
-            "abstract" | "async" | "await" | "bool" | "break" | "case" | "catch" | "class"
-                | "const" | "continue" | "default" | "delete" | "do" | "echo" | "else" | "enum"
-                | "extends" | "false" | "final" | "finally" | "fn" | "for" | "foreach" | "fun"
-                | "function" | "if" | "implements" | "import" | "in" | "include" | "inline"
-                | "interface" | "internal" | "let" | "namespace" | "new" | "null" | "nullptr"
-                | "override" | "package" | "private" | "protected" | "public" | "readonly"
-                | "return" | "sealed" | "sizeof" | "static" | "struct" | "super" | "switch"
-                | "template" | "this" | "throw" | "throws" | "true" | "try" | "typedef"
-                | "typename" | "using" | "val" | "var" | "virtual" | "void" | "while"
+            "abstract"
+                | "async"
+                | "await"
+                | "bool"
+                | "break"
+                | "case"
+                | "catch"
+                | "class"
+                | "const"
+                | "continue"
+                | "default"
+                | "delete"
+                | "do"
+                | "echo"
+                | "else"
+                | "enum"
+                | "extends"
+                | "false"
+                | "final"
+                | "finally"
+                | "fn"
+                | "for"
+                | "foreach"
+                | "fun"
+                | "function"
+                | "if"
+                | "implements"
+                | "import"
+                | "in"
+                | "include"
+                | "inline"
+                | "interface"
+                | "internal"
+                | "let"
+                | "namespace"
+                | "new"
+                | "null"
+                | "nullptr"
+                | "override"
+                | "package"
+                | "private"
+                | "protected"
+                | "public"
+                | "readonly"
+                | "return"
+                | "sealed"
+                | "sizeof"
+                | "static"
+                | "struct"
+                | "super"
+                | "switch"
+                | "template"
+                | "this"
+                | "throw"
+                | "throws"
+                | "true"
+                | "try"
+                | "typedef"
+                | "typename"
+                | "using"
+                | "val"
+                | "var"
+                | "virtual"
+                | "void"
+                | "while"
         ),
         SyntaxLang::Json => matches!(word, "true" | "false" | "null"),
-        SyntaxLang::Config => matches!(word, "true" | "false" | "null" | "yes" | "no" | "on" | "off"),
+        SyntaxLang::Config => matches!(
+            word,
+            "true" | "false" | "null" | "yes" | "no" | "on" | "off"
+        ),
         SyntaxLang::Shell => matches!(
             word,
-            "if" | "then" | "else" | "elif" | "fi" | "for" | "in" | "do" | "done" | "while"
-                | "until" | "case" | "esac" | "function" | "return" | "local" | "export"
-                | "readonly" | "param" | "foreach" | "switch" | "try" | "catch" | "finally"
-                | "true" | "false" | "null"
+            "if" | "then"
+                | "else"
+                | "elif"
+                | "fi"
+                | "for"
+                | "in"
+                | "do"
+                | "done"
+                | "while"
+                | "until"
+                | "case"
+                | "esac"
+                | "function"
+                | "return"
+                | "local"
+                | "export"
+                | "readonly"
+                | "param"
+                | "foreach"
+                | "switch"
+                | "try"
+                | "catch"
+                | "finally"
+                | "true"
+                | "false"
+                | "null"
         ),
         SyntaxLang::Sql => matches!(
             word.to_ascii_lowercase().as_str(),
-            "select" | "from" | "where" | "insert" | "into" | "values" | "update" | "set"
-                | "delete" | "create" | "table" | "alter" | "drop" | "index" | "join" | "inner"
-                | "left" | "right" | "outer" | "on" | "as" | "and" | "or" | "not" | "null"
-                | "is" | "in" | "order" | "by" | "group" | "having" | "limit" | "offset"
-                | "union" | "distinct" | "primary" | "key" | "foreign" | "references"
-                | "default" | "true" | "false" | "begin" | "commit" | "rollback"
+            "select"
+                | "from"
+                | "where"
+                | "insert"
+                | "into"
+                | "values"
+                | "update"
+                | "set"
+                | "delete"
+                | "create"
+                | "table"
+                | "alter"
+                | "drop"
+                | "index"
+                | "join"
+                | "inner"
+                | "left"
+                | "right"
+                | "outer"
+                | "on"
+                | "as"
+                | "and"
+                | "or"
+                | "not"
+                | "null"
+                | "is"
+                | "in"
+                | "order"
+                | "by"
+                | "group"
+                | "having"
+                | "limit"
+                | "offset"
+                | "union"
+                | "distinct"
+                | "primary"
+                | "key"
+                | "foreign"
+                | "references"
+                | "default"
+                | "true"
+                | "false"
+                | "begin"
+                | "commit"
+                | "rollback"
         ),
         SyntaxLang::Css => matches!(
             word,
-            "important" | "from" | "to" | "and" | "or" | "not" | "only" | "screen" | "none"
-                | "auto" | "inherit" | "initial" | "unset"
+            "important"
+                | "from"
+                | "to"
+                | "and"
+                | "or"
+                | "not"
+                | "only"
+                | "screen"
+                | "none"
+                | "auto"
+                | "inherit"
+                | "initial"
+                | "unset"
         ),
         SyntaxLang::Markup | SyntaxLang::Markdown | SyntaxLang::Plain => false,
     }
@@ -202,40 +470,147 @@ fn is_builtin_type(word: &str, lang: SyntaxLang) -> bool {
     match lang {
         SyntaxLang::Rust => matches!(
             word,
-            "bool" | "char" | "str" | "usize" | "isize" | "u8" | "u16" | "u32" | "u64"
-                | "u128" | "i8" | "i16" | "i32" | "i64" | "i128" | "f32" | "f64" | "String"
-                | "Vec" | "Option" | "Result" | "Box" | "Arc" | "Rc" | "HashMap" | "HashSet"
-                | "Path" | "PathBuf"
+            "bool"
+                | "char"
+                | "str"
+                | "usize"
+                | "isize"
+                | "u8"
+                | "u16"
+                | "u32"
+                | "u64"
+                | "u128"
+                | "i8"
+                | "i16"
+                | "i32"
+                | "i64"
+                | "i128"
+                | "f32"
+                | "f64"
+                | "String"
+                | "Vec"
+                | "Option"
+                | "Result"
+                | "Box"
+                | "Arc"
+                | "Rc"
+                | "HashMap"
+                | "HashSet"
+                | "Path"
+                | "PathBuf"
         ),
         SyntaxLang::JavaScript => matches!(
             word,
-            "string" | "number" | "boolean" | "any" | "unknown" | "never" | "object"
-                | "symbol" | "bigint" | "Promise" | "Array" | "Record" | "Partial" | "Map"
-                | "Set" | "Error" | "Date"
+            "string"
+                | "number"
+                | "boolean"
+                | "any"
+                | "unknown"
+                | "never"
+                | "object"
+                | "symbol"
+                | "bigint"
+                | "Promise"
+                | "Array"
+                | "Record"
+                | "Partial"
+                | "Map"
+                | "Set"
+                | "Error"
+                | "Date"
         ),
         SyntaxLang::Python => matches!(
             word,
-            "int" | "float" | "str" | "bool" | "bytes" | "list" | "dict" | "set" | "tuple"
-                | "object" | "Any" | "Optional" | "Union" | "List" | "Dict" | "Set" | "Tuple"
+            "int"
+                | "float"
+                | "str"
+                | "bool"
+                | "bytes"
+                | "list"
+                | "dict"
+                | "set"
+                | "tuple"
+                | "object"
+                | "Any"
+                | "Optional"
+                | "Union"
+                | "List"
+                | "Dict"
+                | "Set"
+                | "Tuple"
         ),
         SyntaxLang::Go => matches!(
             word,
-            "bool" | "byte" | "complex64" | "complex128" | "error" | "float32" | "float64"
-                | "int" | "int8" | "int16" | "int32" | "int64" | "rune" | "string" | "uint"
-                | "uint8" | "uint16" | "uint32" | "uint64" | "uintptr" | "any"
+            "bool"
+                | "byte"
+                | "complex64"
+                | "complex128"
+                | "error"
+                | "float32"
+                | "float64"
+                | "int"
+                | "int8"
+                | "int16"
+                | "int32"
+                | "int64"
+                | "rune"
+                | "string"
+                | "uint"
+                | "uint8"
+                | "uint16"
+                | "uint32"
+                | "uint64"
+                | "uintptr"
+                | "any"
         ),
         SyntaxLang::CStyle => matches!(
             word,
-            "int" | "long" | "short" | "char" | "float" | "double" | "bool" | "boolean"
-                | "byte" | "uint" | "size_t" | "int8_t" | "uint8_t" | "int16_t" | "uint16_t"
-                | "int32_t" | "uint32_t" | "int64_t" | "uint64_t" | "string" | "String"
-                | "List" | "Map" | "Set" | "Object" | "Dynamic"
+            "int"
+                | "long"
+                | "short"
+                | "char"
+                | "float"
+                | "double"
+                | "bool"
+                | "boolean"
+                | "byte"
+                | "uint"
+                | "size_t"
+                | "int8_t"
+                | "uint8_t"
+                | "int16_t"
+                | "uint16_t"
+                | "int32_t"
+                | "uint32_t"
+                | "int64_t"
+                | "uint64_t"
+                | "string"
+                | "String"
+                | "List"
+                | "Map"
+                | "Set"
+                | "Object"
+                | "Dynamic"
         ),
         SyntaxLang::Sql => matches!(
             word.to_ascii_lowercase().as_str(),
-            "integer" | "int" | "bigint" | "smallint" | "text" | "varchar" | "char"
-                | "boolean" | "real" | "numeric" | "decimal" | "blob" | "date" | "timestamp"
-                | "json" | "jsonb" | "uuid"
+            "integer"
+                | "int"
+                | "bigint"
+                | "smallint"
+                | "text"
+                | "varchar"
+                | "char"
+                | "boolean"
+                | "real"
+                | "numeric"
+                | "decimal"
+                | "blob"
+                | "date"
+                | "timestamp"
+                | "json"
+                | "jsonb"
+                | "uuid"
         ),
         _ => false,
     }
@@ -397,9 +772,7 @@ pub fn tokenize_line(line: &str, lang: SyntaxLang) -> Vec<(usize, usize, SyntaxT
 
         // Comments
         if lang == SyntaxLang::Markup && bytes[i..].starts_with(b"<!--") {
-            let end = line[i + 4..]
-                .find("-->")
-                .map_or(len, |rel| i + 4 + rel + 3);
+            let end = line[i + 4..].find("-->").map_or(len, |rel| i + 4 + rel + 3);
             push_span(&mut spans, i, end, SyntaxTokenKind::Comment);
             i = end;
             after_lt = false;
@@ -415,9 +788,7 @@ pub fn tokenize_line(line: &str, lang: SyntaxLang) -> Vec<(usize, usize, SyntaxT
                 | SyntaxLang::Sql
         ) && bytes[i..].starts_with(b"/*")
         {
-            let end = line[i + 2..]
-                .find("*/")
-                .map_or(len, |rel| i + 2 + rel + 2);
+            let end = line[i + 2..].find("*/").map_or(len, |rel| i + 2 + rel + 2);
             push_span(&mut spans, i, end, SyntaxTokenKind::Comment);
             i = end;
             after_lt = false;
@@ -434,9 +805,7 @@ pub fn tokenize_line(line: &str, lang: SyntaxLang) -> Vec<(usize, usize, SyntaxT
             if lang == SyntaxLang::Rust
                 && (bytes[i..].starts_with(b"#[") || bytes[i..].starts_with(b"#!["))
             {
-                let end = line[i..]
-                    .find(']')
-                    .map_or(len, |rel| i + rel + 1);
+                let end = line[i..].find(']').map_or(len, |rel| i + rel + 1);
                 push_span(&mut spans, i, end, SyntaxTokenKind::Type);
                 i = end;
                 after_lt = false;
@@ -521,7 +890,11 @@ pub fn tokenize_line(line: &str, lang: SyntaxLang) -> Vec<(usize, usize, SyntaxT
         if b == b'`'
             && matches!(
                 lang,
-                SyntaxLang::JavaScript | SyntaxLang::Go | SyntaxLang::Markdown | SyntaxLang::Shell | SyntaxLang::Sql
+                SyntaxLang::JavaScript
+                    | SyntaxLang::Go
+                    | SyntaxLang::Markdown
+                    | SyntaxLang::Shell
+                    | SyntaxLang::Sql
             )
         {
             let end = scan_quoted(bytes, i, b'`');
@@ -663,13 +1036,7 @@ pub fn tokenize_line(line: &str, lang: SyntaxLang) -> Vec<(usize, usize, SyntaxT
     spans
 }
 
-fn push_fmt_segment(
-    job: &mut LayoutJob,
-    text: &str,
-    font: &FontId,
-    fg: Color32,
-    bg: Color32,
-) {
+fn push_fmt_segment(job: &mut LayoutJob, text: &str, font: &FontId, fg: Color32, bg: Color32) {
     if text.is_empty() {
         return;
     }
@@ -769,7 +1136,10 @@ mod tests {
     #[test]
     fn detect_language_maps_common_extensions() {
         assert_eq!(detect_language("src/main.rs"), SyntaxLang::Rust);
-        assert_eq!(detect_language("web/app.component.tsx"), SyntaxLang::JavaScript);
+        assert_eq!(
+            detect_language("web/app.component.tsx"),
+            SyntaxLang::JavaScript
+        );
         assert_eq!(detect_language("scripts/deploy.py"), SyntaxLang::Python);
         assert_eq!(detect_language("package.json"), SyntaxLang::Json);
         assert_eq!(detect_language("Cargo.toml"), SyntaxLang::Config);
@@ -784,10 +1154,8 @@ mod tests {
     fn tokenize_rust_line_identifies_keywords_types_functions_strings_numbers_and_comments() {
         let line = r#"pub fn count_items(name: String) -> usize { println!("hi", 42); // ok }"#;
         let spans = tokenize_line(line, SyntaxLang::Rust);
-        let texts: Vec<(&str, SyntaxTokenKind)> = spans
-            .iter()
-            .map(|&(s, e, k)| (&line[s..e], k))
-            .collect();
+        let texts: Vec<(&str, SyntaxTokenKind)> =
+            spans.iter().map(|&(s, e, k)| (&line[s..e], k)).collect();
 
         assert!(texts.contains(&("pub", SyntaxTokenKind::Keyword)));
         assert!(texts.contains(&("fn", SyntaxTokenKind::Keyword)));
@@ -804,10 +1172,8 @@ mod tests {
     fn tokenize_json_distinguishes_keys_strings_numbers_and_booleans() {
         let line = r#"  "timeout_ms": 1500, "name": "demo", "enabled": true"#;
         let spans = tokenize_line(line, SyntaxLang::Json);
-        let texts: Vec<(&str, SyntaxTokenKind)> = spans
-            .iter()
-            .map(|&(s, e, k)| (&line[s..e], k))
-            .collect();
+        let texts: Vec<(&str, SyntaxTokenKind)> =
+            spans.iter().map(|&(s, e, k)| (&line[s..e], k)).collect();
 
         assert!(texts.contains(&("\"timeout_ms\"", SyntaxTokenKind::Type)));
         assert!(texts.contains(&("1500", SyntaxTokenKind::Number)));
@@ -820,11 +1186,26 @@ mod tests {
     #[test]
     fn tokenize_utf8_lines_cover_full_range_without_gaps() {
         let cases = [
-            (SyntaxLang::Rust, "let árbol = \"café \\\"añejo\\\"\"; // nota rápida"),
-            (SyntaxLang::JavaScript, "const función = `hola ${nombre}`; // 123"),
-            (SyntaxLang::Python, "def saludar(título: str = 'España'): # comentario"),
-            (SyntaxLang::Markup, "<div class=\"título\"><!-- comentario --></div>"),
-            (SyntaxLang::Json, "{\"descripción\": \"acción\", \"count\": 3}"),
+            (
+                SyntaxLang::Rust,
+                "let árbol = \"café \\\"añejo\\\"\"; // nota rápida",
+            ),
+            (
+                SyntaxLang::JavaScript,
+                "const función = `hola ${nombre}`; // 123",
+            ),
+            (
+                SyntaxLang::Python,
+                "def saludar(título: str = 'España'): # comentario",
+            ),
+            (
+                SyntaxLang::Markup,
+                "<div class=\"título\"><!-- comentario --></div>",
+            ),
+            (
+                SyntaxLang::Json,
+                "{\"descripción\": \"acción\", \"count\": 3}",
+            ),
         ];
         for (lang, line) in cases {
             let spans = tokenize_line(line, lang);

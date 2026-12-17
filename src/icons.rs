@@ -46,9 +46,10 @@ pub const GLOBE: &str = "\u{eb01}";
 /// Registers `codicon.ttf` as a fallback font for proportional and monospace text.
 pub fn install_fonts(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
-    fonts
-        .font_data
-        .insert("codicon".to_string(), Arc::new(egui::FontData::from_static(CODICON_TTF)));
+    fonts.font_data.insert(
+        "codicon".to_string(),
+        Arc::new(egui::FontData::from_static(CODICON_TTF)),
+    );
 
     if let Some(family) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
         family.push("codicon".to_string());

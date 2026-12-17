@@ -571,7 +571,10 @@ end
         if let MergeSegment::Conflict(block) = &parsed.segments[1] {
             assert_eq!(block.current_label, "ours");
             assert_eq!(block.base_label.as_deref(), Some("base_label"));
-            assert_eq!(block.base_lines.as_deref(), Some(&["old_base".to_string()][..]));
+            assert_eq!(
+                block.base_lines.as_deref(),
+                Some(&["old_base".to_string()][..])
+            );
             assert_eq!(block.incoming_label, "theirs");
         } else {
             panic!("expected conflict block");

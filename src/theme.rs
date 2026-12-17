@@ -9,6 +9,7 @@ use eframe::egui::{Color32, CornerRadius, Shadow, Stroke};
 
 use crate::db::ThemeMode;
 use crate::i18n::{self, t};
+use crate::ui::tokens;
 
 const MAX_THEME_FILE_BYTES: usize = 256 * 1024;
 
@@ -17,13 +18,20 @@ pub struct ThemePalette {
     pub card_bg: Color32,
     pub card_selected_bg: Color32,
     pub card_header_bg: Color32,
+    pub toolbar_bg: Color32,
+    pub window_header_bg: Color32,
     pub card_border: Color32,
     pub card_selected_border: Color32,
     pub diff_card_bg: Color32,
     pub canvas_bg: Color32,
+    pub graph_surface_bg: Color32,
+    pub graph_row_alt_bg: Color32,
+    pub file_preview_bg: Color32,
     pub sub_box_bg: Color32,
     pub text_muted: Color32,
+    pub disabled_text_target_bg: Color32,
     pub accent_blue: Color32,
+    pub button_pressed_bg: Color32,
     pub badge_local_bg: Color32,
     pub badge_local_fg: Color32,
     pub staged_badge_bg: Color32,
@@ -87,19 +95,133 @@ pub struct ThemePalette {
     pub syntax_operator: Color32,
 }
 
-pub fn base_palette(mode: ThemeMode) -> ThemePalette {
+impl ThemePalette {
+    pub fn graph_lane(&self, index: usize) -> Color32 {
+        let colors = [
+            self.accent_blue,
+            self.status_added,
+            self.status_modified,
+            self.status_renamed,
+            self.status_deleted,
+            self.syntax_type,
+            self.syntax_function,
+            self.syntax_number,
+        ];
+        colors[index % colors.len()]
+    }
+}
+
+fn base_palette(mode: ThemeMode) -> ThemePalette {
+    let inherited = inherited_palette(mode);
+    if mode == ThemeMode::Dark {
+        return inherited;
+    }
+
+    // Snow Silver palette for the built-in Light theme.
+    ThemePalette {
+        card_bg: Color32::from_rgb(241, 241, 241),
+        card_selected_bg: Color32::from_rgb(228, 238, 248),
+        card_header_bg: Color32::from_rgb(240, 240, 240),
+        toolbar_bg: Color32::from_rgb(237, 237, 237),
+        window_header_bg: Color32::from_rgb(237, 237, 237),
+        card_border: Color32::from_rgb(215, 215, 215),
+        card_selected_border: Color32::from_rgb(57, 123, 196),
+        diff_card_bg: Color32::from_rgb(255, 255, 255),
+        canvas_bg: Color32::from_rgb(237, 237, 237),
+        graph_surface_bg: Color32::WHITE,
+        graph_row_alt_bg: Color32::from_rgb(250, 250, 250),
+        file_preview_bg: Color32::WHITE,
+        sub_box_bg: Color32::from_rgb(242, 242, 242),
+        text_muted: Color32::from_rgb(100, 100, 100),
+        disabled_text_target_bg: Color32::WHITE,
+        accent_blue: Color32::from_rgb(57, 123, 196),
+        button_pressed_bg: Color32::from_rgb(225, 225, 225),
+        badge_local_bg: Color32::from_rgb(242, 242, 242),
+        badge_local_fg: Color32::from_rgb(37, 37, 37),
+        staged_badge_bg: Color32::from_rgb(225, 240, 226),
+        staged_badge_fg: Color32::from_rgb(34, 107, 53),
+        ref_remote_bg: Color32::from_rgb(242, 242, 242),
+        ref_local_bg: Color32::from_rgb(241, 241, 241),
+        ref_fg: Color32::from_rgb(37, 37, 37),
+        warn_box_bg: Color32::from_rgb(248, 244, 232),
+        warn_box_border: Color32::from_rgb(150, 101, 0),
+        warn_box_fg: Color32::from_rgb(150, 101, 0),
+        error_fg: Color32::from_rgb(191, 48, 48),
+        success_fg: Color32::from_rgb(40, 125, 60),
+        star_active: Color32::from_rgb(150, 101, 0),
+        star_inactive: Color32::from_rgb(146, 146, 146),
+        status_added: Color32::from_rgb(34, 107, 53),
+        status_deleted: Color32::from_rgb(165, 38, 48),
+        status_renamed: Color32::from_rgb(57, 123, 196),
+        status_modified: Color32::from_rgb(150, 101, 0),
+        commit_btn_enabled: Color32::from_rgb(57, 123, 196),
+        commit_btn_disabled: Color32::from_rgb(242, 242, 242),
+        commit_btn_fg: Color32::WHITE,
+        toast_bg: Color32::from_rgb(40, 125, 60),
+        line_num_fg: Color32::from_rgb(146, 146, 146),
+        divider: Color32::from_rgb(225, 225, 225),
+        search_match_bg: Color32::from_rgb(228, 238, 248),
+        search_match_fg: Color32::from_rgb(37, 37, 37),
+        diff_del_bg: Color32::from_rgb(248, 234, 234),
+        diff_del_fg: Color32::from_rgb(165, 38, 48),
+        diff_del_inline: Color32::from_rgb(239, 218, 218),
+        diff_add_bg: Color32::from_rgb(241, 247, 241),
+        diff_add_fg: Color32::from_rgb(34, 107, 53),
+        diff_add_inline: Color32::from_rgb(216, 233, 218),
+        diff_hunk_bg: Color32::from_rgb(247, 247, 247),
+        diff_hunk_fg: Color32::from_rgb(57, 123, 196),
+        diff_empty_bg: Color32::from_rgb(250, 250, 250),
+        diff_empty_fg: Color32::from_rgb(146, 146, 146),
+        diff_ctx_fg: Color32::from_rgb(37, 37, 37),
+        conflict_dim_fg: Color32::from_rgb(100, 100, 100),
+        conflict_dim_bg: Color32::from_rgb(242, 242, 242),
+        conflict_resolved_bg: Color32::from_rgb(241, 247, 241),
+        conflict_resolved_border: Color32::from_rgb(40, 125, 60),
+        conflict_resolved_fg: Color32::from_rgb(34, 107, 53),
+        conflict_current_bg: Color32::from_rgb(228, 238, 248),
+        conflict_current_fg: Color32::from_rgb(37, 37, 37),
+        conflict_current_border: Color32::from_rgb(57, 123, 196),
+        conflict_current_hover_bg: Color32::from_rgb(238, 244, 250),
+        conflict_current_hover_border: Color32::from_rgb(57, 123, 196),
+        conflict_incoming_bg: Color32::from_rgb(225, 240, 226),
+        conflict_incoming_fg: Color32::from_rgb(34, 107, 53),
+        conflict_incoming_border: Color32::from_rgb(40, 125, 60),
+        conflict_incoming_hover_bg: Color32::from_rgb(240, 247, 241),
+        conflict_incoming_hover_border: Color32::from_rgb(40, 125, 60),
+        conflict_base_bg: Color32::from_rgb(242, 242, 242),
+        conflict_base_fg: Color32::from_rgb(100, 100, 100),
+        syntax_keyword: Color32::from_rgb(191, 48, 48),
+        syntax_string: Color32::from_rgb(34, 107, 53),
+        syntax_comment: Color32::from_rgb(100, 100, 100),
+        syntax_number: Color32::from_rgb(57, 123, 196),
+        syntax_type: Color32::from_rgb(150, 101, 0),
+        syntax_function: Color32::from_rgb(111, 74, 150),
+        syntax_operator: Color32::from_rgb(57, 123, 196),
+        ..inherited
+    }
+}
+
+// Keep the original fallback values of partial JSON themes stable.
+fn inherited_palette(mode: ThemeMode) -> ThemePalette {
     match mode {
         ThemeMode::Dark => ThemePalette {
             card_bg: Color32::from_rgb(18, 22, 29),
             card_selected_bg: Color32::from_rgb(24, 34, 48),
             card_header_bg: Color32::from_rgb(22, 27, 34),
+            toolbar_bg: Color32::TRANSPARENT,
+            window_header_bg: Color32::from_rgb(24, 34, 48),
             card_border: Color32::from_rgb(33, 38, 45),
             card_selected_border: Color32::from_rgb(88, 166, 255),
             diff_card_bg: Color32::from_rgb(13, 17, 23),
             canvas_bg: Color32::from_rgb(16, 20, 27),
+            graph_surface_bg: Color32::from_rgb(16, 20, 27),
+            graph_row_alt_bg: Color32::TRANSPARENT,
+            file_preview_bg: Color32::from_rgb(16, 20, 27),
             sub_box_bg: Color32::from_rgb(28, 33, 40),
             text_muted: Color32::from_rgb(139, 148, 158),
+            disabled_text_target_bg: Color32::from_rgb(22, 27, 34),
             accent_blue: Color32::from_rgb(88, 166, 255),
+            button_pressed_bg: Color32::from_rgb(24, 34, 48),
             badge_local_bg: Color32::from_rgb(24, 38, 56),
             badge_local_fg: Color32::from_rgb(121, 192, 255),
             staged_badge_bg: Color32::from_rgb(22, 54, 32),
@@ -163,17 +285,23 @@ pub fn base_palette(mode: ThemeMode) -> ThemePalette {
             syntax_operator: Color32::from_rgb(121, 192, 255),
         },
         ThemeMode::Light => ThemePalette {
-            // Mac OS X Lion inspired brushed aluminum / light silver-gray palette
             card_bg: Color32::from_rgb(238, 240, 243),
             card_selected_bg: Color32::from_rgb(213, 228, 247),
             card_header_bg: Color32::from_rgb(220, 223, 229),
+            toolbar_bg: Color32::TRANSPARENT,
+            window_header_bg: Color32::from_rgb(213, 228, 247),
             card_border: Color32::from_rgb(194, 199, 208),
             card_selected_border: Color32::from_rgb(74, 137, 220),
             diff_card_bg: Color32::from_rgb(246, 247, 249),
             canvas_bg: Color32::WHITE,
+            graph_surface_bg: Color32::WHITE,
+            graph_row_alt_bg: Color32::TRANSPARENT,
+            file_preview_bg: Color32::WHITE,
             sub_box_bg: Color32::from_rgb(226, 229, 234),
             text_muted: Color32::from_rgb(87, 96, 106),
+            disabled_text_target_bg: Color32::from_rgb(220, 223, 229),
             accent_blue: Color32::from_rgb(30, 102, 204),
+            button_pressed_bg: Color32::from_rgb(213, 228, 247),
             badge_local_bg: Color32::from_rgb(214, 228, 246),
             badge_local_fg: Color32::from_rgb(26, 86, 173),
             staged_badge_bg: Color32::from_rgb(210, 239, 218),
@@ -246,6 +374,7 @@ pub struct VisualColors {
     pub extreme_bg: Color32,
     pub text_primary: Color32,
     pub selection_bg: Color32,
+    pub hover_bg: Color32,
     pub chrome_caption: Color32,
     pub chrome_text: Color32,
     pub chrome_border: Color32,
@@ -264,7 +393,25 @@ pub struct CustomThemeDef {
 
 static ACTIVE_CUSTOM_THEME: RwLock<Option<CustomThemeDef>> = RwLock::new(None);
 
-pub fn base_visual_colors(mode: ThemeMode) -> VisualColors {
+fn base_visual_colors(mode: ThemeMode) -> VisualColors {
+    if mode == ThemeMode::Dark {
+        return inherited_visual_colors(mode);
+    }
+
+    VisualColors {
+        panel_fill: Color32::from_rgb(233, 233, 233),
+        window_fill: Color32::from_rgb(237, 237, 237),
+        extreme_bg: Color32::from_rgb(255, 255, 255),
+        text_primary: Color32::from_rgb(37, 37, 37),
+        selection_bg: Color32::from_rgb(228, 238, 248),
+        hover_bg: Color32::from_rgb(234, 234, 234),
+        chrome_caption: Color32::from_rgb(243, 243, 243),
+        chrome_text: Color32::from_rgb(37, 37, 37),
+        chrome_border: Color32::from_rgb(215, 215, 215),
+    }
+}
+
+fn inherited_visual_colors(mode: ThemeMode) -> VisualColors {
     match mode {
         ThemeMode::Dark => VisualColors {
             panel_fill: Color32::from_rgb(13, 17, 23),
@@ -272,6 +419,7 @@ pub fn base_visual_colors(mode: ThemeMode) -> VisualColors {
             extreme_bg: Color32::from_rgb(1, 4, 9),
             text_primary: Color32::from_rgb(230, 237, 243),
             selection_bg: Color32::from_rgb(31, 111, 235),
+            hover_bg: Color32::from_rgb(36, 44, 54),
             chrome_caption: Color32::from_rgb(13, 17, 23),
             chrome_text: Color32::from_rgb(230, 237, 243),
             chrome_border: Color32::from_rgb(48, 54, 61),
@@ -282,6 +430,7 @@ pub fn base_visual_colors(mode: ThemeMode) -> VisualColors {
             extreme_bg: Color32::from_rgb(250, 251, 252),
             text_primary: Color32::from_rgb(31, 36, 43),
             selection_bg: Color32::from_rgb(74, 137, 220),
+            hover_bg: Color32::from_rgb(216, 222, 232),
             chrome_caption: Color32::from_rgb(228, 230, 234),
             chrome_text: Color32::from_rgb(31, 36, 43),
             chrome_border: Color32::from_rgb(176, 182, 192),
@@ -295,28 +444,37 @@ pub fn set_active_custom_theme(theme: Option<CustomThemeDef>) {
     }
 }
 
+#[cfg(any(windows, test))]
 fn active_custom_theme_snapshot() -> Option<CustomThemeDef> {
     ACTIVE_CUSTOM_THEME.read().ok().and_then(|g| g.clone())
 }
 
 pub fn effective_base_mode(fallback: ThemeMode) -> ThemeMode {
-    active_custom_theme_snapshot()
-        .map(|c| c.base)
+    ACTIVE_CUSTOM_THEME
+        .read()
+        .ok()
+        .and_then(|g| g.as_ref().map(|c| c.base))
         .unwrap_or(fallback)
 }
 
 pub fn palette(mode: ThemeMode) -> ThemePalette {
-    if let Some(custom) = active_custom_theme_snapshot() {
-        return custom.palette;
-    }
-    base_palette(mode)
+    ACTIVE_CUSTOM_THEME
+        .read()
+        .ok()
+        .and_then(|g| g.as_ref().map(|c| c.palette))
+        .unwrap_or_else(|| base_palette(mode))
 }
 
 pub fn resolve_draft_theme<'a>(
     mode: ThemeMode,
     custom_id: &str,
     catalog: &'a [CustomThemeDef],
-) -> (ThemeMode, VisualColors, ThemePalette, Option<&'a CustomThemeDef>) {
+) -> (
+    ThemeMode,
+    VisualColors,
+    ThemePalette,
+    Option<&'a CustomThemeDef>,
+) {
     let trimmed = custom_id.trim();
     if !trimmed.is_empty()
         && let Some(found) = catalog.iter().find(|c| c.id == trimmed)
@@ -361,14 +519,29 @@ pub fn format_hex_color(c: Color32) -> String {
     }
 }
 
-fn blend_color(a: Color32, b: Color32, t: f32) -> Color32 {
+pub(crate) fn blend_color(a: Color32, b: Color32, t: f32) -> Color32 {
     let t = t.clamp(0.0, 1.0);
     let mix = |x: u8, y: u8| -> u8 {
         ((x as f32) * (1.0 - t) + (y as f32) * t)
             .round()
             .clamp(0.0, 255.0) as u8
     };
-    Color32::from_rgba_unmultiplied(mix(a.r(), b.r()), mix(a.g(), b.g()), mix(a.b(), b.b()), a.a())
+    Color32::from_rgba_unmultiplied(
+        mix(a.r(), b.r()),
+        mix(a.g(), b.g()),
+        mix(a.b(), b.b()),
+        a.a(),
+    )
+}
+
+pub(crate) fn readable_on(background: Color32) -> Color32 {
+    let linear = egui::Rgba::from(background);
+    let luminance = 0.2126 * linear.r() + 0.7152 * linear.g() + 0.0722 * linear.b();
+    if luminance > 0.179 {
+        Color32::BLACK
+    } else {
+        Color32::WHITE
+    }
 }
 
 struct ThemeJsonCursor<'a> {
@@ -455,11 +628,7 @@ impl<'a> ThemeJsonCursor<'a> {
         let mut out = String::new();
         loop {
             let b = self.peek().ok_or_else(|| {
-                t(
-                    "Cadena JSON sin cierre '\"'.",
-                    "Unterminated JSON string.",
-                )
-                .to_string()
+                t("Cadena JSON sin cierre '\"'.", "Unterminated JSON string.").to_string()
             })?;
             if b == b'"' {
                 self.pos += 1;
@@ -501,14 +670,20 @@ impl<'a> ThemeJsonCursor<'a> {
                             let cp = 0x10000
                                 + ((((code as u32) - 0xD800) << 10) | ((low as u32) - 0xDC00));
                             let ch = char::from_u32(cp).ok_or_else(|| {
-                                t("Código Unicode inválido en JSON.", "Invalid Unicode in JSON.")
-                                    .to_string()
+                                t(
+                                    "Código Unicode inválido en JSON.",
+                                    "Invalid Unicode in JSON.",
+                                )
+                                .to_string()
                             })?;
                             out.push(ch);
                         } else {
                             let ch = char::from_u32(code as u32).ok_or_else(|| {
-                                t("Código Unicode inválido en JSON.", "Invalid Unicode in JSON.")
-                                    .to_string()
+                                t(
+                                    "Código Unicode inválido en JSON.",
+                                    "Invalid Unicode in JSON.",
+                                )
+                                .to_string()
                             })?;
                             out.push(ch);
                         }
@@ -669,13 +844,18 @@ impl<'a> ThemeJsonCursor<'a> {
     }
 }
 
-fn parse_color_field(colors: &HashMap<String, String>, key: &str) -> Result<Option<Color32>, String> {
+fn parse_color_field(
+    colors: &HashMap<String, String>,
+    key: &str,
+) -> Result<Option<Color32>, String> {
     let Some(raw) = colors.get(key) else {
         return Ok(None);
     };
     parse_hex_color(raw).map(Some).ok_or_else(|| {
         if i18n::is_es() {
-            format!("Color hexadecimal inválido en '{key}': '{raw}' (usa #RGB, #RRGGBB o #RRGGBBAA).")
+            format!(
+                "Color hexadecimal inválido en '{key}': '{raw}' (usa #RGB, #RRGGBB o #RRGGBBAA)."
+            )
         } else {
             format!("Invalid hex color for '{key}': '{raw}' (use #RGB, #RRGGBB or #RRGGBBAA).")
         }
@@ -756,8 +936,8 @@ pub fn parse_theme_json(
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| t("Personalizado", "Custom").to_string());
 
-    let mut visuals = base_visual_colors(base);
-    let mut pal = base_palette(base);
+    let mut visuals = inherited_visual_colors(base);
+    let mut pal = inherited_palette(base);
 
     // Pass 1: shorthand cascade keys
     if let Some(c) = parse_color_field(&colors, "panel_bg")? {
@@ -796,6 +976,9 @@ pub fn parse_theme_json(
     if let Some(c) = parse_color_field(&colors, "canvas_bg")? {
         pal.canvas_bg = c;
     }
+    pal.graph_surface_bg = pal.canvas_bg;
+    pal.graph_row_alt_bg = pal.graph_surface_bg;
+    pal.file_preview_bg = pal.canvas_bg;
 
     // Pass 2: fine-grained VisualColors & ThemePalette keys
     if let Some(c) = parse_color_field(&colors, "panel_fill")? {
@@ -807,6 +990,19 @@ pub fn parse_theme_json(
     if let Some(c) = parse_color_field(&colors, "text_primary")? {
         visuals.text_primary = c;
     }
+    let explicit_disabled_target =
+        if let Some(c) = parse_color_field(&colors, "disabled_text_target_bg")? {
+            pal.disabled_text_target_bg = c;
+            true
+        } else {
+            false
+        };
+    let explicit_window_header = if let Some(c) = parse_color_field(&colors, "window_header_bg")? {
+        pal.window_header_bg = c;
+        true
+    } else {
+        false
+    };
     if let Some(c) = parse_color_field(&colors, "selection_bg")? {
         visuals.selection_bg = c;
     }
@@ -823,8 +1019,27 @@ pub fn parse_theme_json(
     if let Some(c) = parse_color_field(&colors, "card_selected_bg")? {
         pal.card_selected_bg = c;
     }
+    let explicit_button_pressed = if let Some(c) = parse_color_field(&colors, "button_pressed_bg")?
+    {
+        pal.button_pressed_bg = c;
+        true
+    } else {
+        false
+    };
     if let Some(c) = parse_color_field(&colors, "card_header_bg")? {
         pal.card_header_bg = c;
+    }
+    if let Some(c) = parse_color_field(&colors, "toolbar_bg")? {
+        pal.toolbar_bg = c;
+    }
+    if let Some(c) = parse_color_field(&colors, "graph_surface_bg")? {
+        pal.graph_surface_bg = c;
+    }
+    if let Some(c) = parse_color_field(&colors, "graph_row_alt_bg")? {
+        pal.graph_row_alt_bg = c;
+    }
+    if let Some(c) = parse_color_field(&colors, "file_preview_bg")? {
+        pal.file_preview_bg = c;
     }
     if let Some(c) = parse_color_field(&colors, "card_border")? {
         pal.card_border = c;
@@ -1036,6 +1251,19 @@ pub fn parse_theme_json(
         pal.syntax_operator = c;
     }
 
+    if !explicit_button_pressed {
+        pal.button_pressed_bg = pal.card_selected_bg;
+    }
+    if !explicit_disabled_target {
+        pal.disabled_text_target_bg = pal.card_header_bg;
+    }
+    if !explicit_window_header {
+        pal.window_header_bg = pal.card_selected_bg;
+    }
+
+    visuals.hover_bg = parse_color_field(&colors, "hover_bg")?
+        .unwrap_or_else(|| blend_color(pal.sub_box_bg, pal.accent_blue, 0.12));
+
     Ok(CustomThemeDef {
         id: id.to_string(),
         name,
@@ -1069,7 +1297,7 @@ pub fn export_theme_template_json(
     visuals: &VisualColors,
     pal: &ThemePalette,
 ) -> String {
-    let entries: [(&str, Color32); 82] = [
+    let entries = [
         ("panel_bg", visuals.panel_fill),
         ("window_bg", visuals.window_fill),
         ("extreme_bg", visuals.extreme_bg),
@@ -1077,19 +1305,27 @@ pub fn export_theme_template_json(
         ("accent", pal.accent_blue),
         ("border", pal.card_border),
         ("selection_bg", visuals.selection_bg),
+        ("hover_bg", visuals.hover_bg),
         ("chrome_caption", visuals.chrome_caption),
         ("chrome_text", visuals.chrome_text),
         ("chrome_border", visuals.chrome_border),
         ("card_bg", pal.card_bg),
         ("card_selected_bg", pal.card_selected_bg),
         ("card_header_bg", pal.card_header_bg),
+        ("toolbar_bg", pal.toolbar_bg),
+        ("window_header_bg", pal.window_header_bg),
         ("card_border", pal.card_border),
         ("card_selected_border", pal.card_selected_border),
         ("diff_card_bg", pal.diff_card_bg),
         ("canvas_bg", pal.canvas_bg),
+        ("graph_surface_bg", pal.graph_surface_bg),
+        ("graph_row_alt_bg", pal.graph_row_alt_bg),
+        ("file_preview_bg", pal.file_preview_bg),
         ("sub_box_bg", pal.sub_box_bg),
         ("text_muted", pal.text_muted),
+        ("disabled_text_target_bg", pal.disabled_text_target_bg),
         ("accent_blue", pal.accent_blue),
+        ("button_pressed_bg", pal.button_pressed_bg),
         ("badge_local_bg", pal.badge_local_bg),
         ("badge_local_fg", pal.badge_local_fg),
         ("staged_badge_bg", pal.staged_badge_bg),
@@ -1131,12 +1367,18 @@ pub fn export_theme_template_json(
         ("conflict_current_fg", pal.conflict_current_fg),
         ("conflict_current_border", pal.conflict_current_border),
         ("conflict_current_hover_bg", pal.conflict_current_hover_bg),
-        ("conflict_current_hover_border", pal.conflict_current_hover_border),
+        (
+            "conflict_current_hover_border",
+            pal.conflict_current_hover_border,
+        ),
         ("conflict_incoming_bg", pal.conflict_incoming_bg),
         ("conflict_incoming_fg", pal.conflict_incoming_fg),
         ("conflict_incoming_border", pal.conflict_incoming_border),
         ("conflict_incoming_hover_bg", pal.conflict_incoming_hover_bg),
-        ("conflict_incoming_hover_border", pal.conflict_incoming_hover_border),
+        (
+            "conflict_incoming_hover_border",
+            pal.conflict_incoming_hover_border,
+        ),
         ("conflict_base_bg", pal.conflict_base_bg),
         ("conflict_base_fg", pal.conflict_base_fg),
         ("conflict_dim_bg", pal.conflict_dim_bg),
@@ -1175,15 +1417,29 @@ pub fn export_theme_template_json(
     out
 }
 
-const BUILTIN_THEME_SOURCES: [(&str, &str); 6] = [
-    ("builtin:tokyo-night", include_str!("../themes/tokyo-night.json")),
+const BUILTIN_THEME_SOURCES: [(&str, &str); 8] = [
+    (
+        "builtin:modern-graphite",
+        include_str!("../themes/modern-graphite.json"),
+    ),
+    (
+        "builtin:modern-silver",
+        include_str!("../themes/modern-silver.json"),
+    ),
+    (
+        "builtin:tokyo-night",
+        include_str!("../themes/tokyo-night.json"),
+    ),
     ("builtin:dracula", include_str!("../themes/dracula.json")),
     ("builtin:nord", include_str!("../themes/nord.json")),
     (
         "builtin:catppuccin-mocha",
         include_str!("../themes/catppuccin-mocha.json"),
     ),
-    ("builtin:gruvbox-dark", include_str!("../themes/gruvbox-dark.json")),
+    (
+        "builtin:gruvbox-dark",
+        include_str!("../themes/gruvbox-dark.json"),
+    ),
     (
         "builtin:catppuccin-latte",
         include_str!("../themes/catppuccin-latte.json"),
@@ -1298,102 +1554,68 @@ fn build_custom_visuals(base: ThemeMode, vc: &VisualColors, pal: &ThemePalette) 
     v.extreme_bg_color = vc.extreme_bg;
     v.faint_bg_color = pal.sub_box_bg;
     v.override_text_color = Some(vc.text_primary);
-    v.window_stroke = Stroke::new(1.0_f32, vc.chrome_border);
+    v.window_stroke = Stroke::new(1.0_f32, pal.card_border);
+    v.window_corner_radius = CornerRadius::same(tokens::WINDOW_RADIUS);
+    v.menu_corner_radius = CornerRadius::same(tokens::CARD_RADIUS);
+    v.window_shadow = Shadow {
+        offset: [0, 4],
+        blur: 16,
+        spread: 0,
+        color: Color32::from_black_alpha(if v.dark_mode { 85 } else { 36 }),
+    };
+    v.popup_shadow = v.window_shadow;
+    v.warn_fg_color = pal.warn_box_fg;
+    v.error_fg_color = pal.error_fg;
+    v.hyperlink_color = pal.accent_blue;
 
-    v.widgets.noninteractive.bg_fill = vc.panel_fill;
-    v.widgets.noninteractive.weak_bg_fill = pal.card_header_bg;
-    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, pal.card_border);
-    v.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, vc.text_primary);
+    let widgets = &mut v.widgets;
+    for widget in [
+        &mut widgets.noninteractive,
+        &mut widgets.inactive,
+        &mut widgets.hovered,
+        &mut widgets.active,
+        &mut widgets.open,
+    ] {
+        widget.corner_radius = CornerRadius::same(tokens::CONTROL_RADIUS);
+        widget.expansion = 0.0;
+        widget.fg_stroke = Stroke::new(1.0_f32, vc.text_primary);
+    }
+    widgets.noninteractive.bg_fill = vc.panel_fill;
+    widgets.noninteractive.weak_bg_fill = pal.disabled_text_target_bg;
+    widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, pal.divider);
 
-    v.widgets.inactive.bg_fill = pal.sub_box_bg;
-    v.widgets.inactive.weak_bg_fill = pal.card_bg;
-    v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, pal.card_border);
-    v.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, vc.text_primary);
+    widgets.inactive.bg_fill = pal.sub_box_bg;
+    widgets.inactive.weak_bg_fill = pal.card_bg;
+    // Keep controls discoverable against the low-contrast silver surfaces while
+    // preserving the existing frameless treatment in dark themes.
+    widgets.inactive.bg_stroke = if v.dark_mode {
+        Stroke::NONE
+    } else {
+        Stroke::new(1.0_f32, pal.card_border)
+    };
 
-    v.widgets.hovered.bg_fill = pal.card_selected_bg;
-    v.widgets.hovered.weak_bg_fill = blend_color(pal.sub_box_bg, pal.accent_blue, 0.22);
-    v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, pal.accent_blue);
-    v.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, vc.text_primary);
+    widgets.hovered.bg_fill = vc.hover_bg;
+    widgets.hovered.weak_bg_fill = vc.hover_bg;
+    widgets.hovered.bg_stroke = Stroke::NONE;
 
-    v.widgets.active.bg_fill = blend_color(pal.card_selected_bg, pal.accent_blue, 0.30);
-    v.widgets.active.weak_bg_fill = blend_color(pal.card_selected_bg, pal.accent_blue, 0.35);
-    v.widgets.active.bg_stroke = Stroke::new(1.0_f32, pal.accent_blue);
-    v.widgets.active.fg_stroke = Stroke::new(1.0_f32, vc.text_primary);
+    widgets.active.bg_fill = pal.button_pressed_bg;
+    widgets.active.weak_bg_fill = pal.card_selected_bg;
+    widgets.active.bg_stroke = Stroke::new(1.0_f32, pal.accent_blue);
+    widgets.open = widgets.active;
+    widgets.open.weak_bg_fill = pal.window_header_bg;
 
     v.selection.bg_fill = vc.selection_bg;
-    v.selection.stroke = Stroke::new(1.0_f32, pal.accent_blue);
+    v.selection.stroke = Stroke::new(1.0_f32, vc.text_primary);
     v
 }
 
 pub fn apply_theme(ctx: &egui::Context, mode: ThemeMode) {
-    let (effective_mode, mut visuals) = if let Some(custom) = active_custom_theme_snapshot() {
-        (
-            custom.base,
-            build_custom_visuals(custom.base, &custom.visuals, &custom.palette),
-        )
-    } else {
-        let v = match mode {
-            ThemeMode::Dark => {
-                let mut v = egui::Visuals::dark();
-                v.panel_fill = Color32::from_rgb(13, 17, 23);
-                v.window_fill = Color32::from_rgb(22, 27, 34);
-                v.extreme_bg_color = Color32::from_rgb(1, 4, 9);
-                v
-            }
-            ThemeMode::Light => {
-                let mut v = egui::Visuals::light();
-                v.panel_fill = Color32::from_rgb(228, 230, 234);
-                v.window_fill = Color32::from_rgb(236, 238, 241);
-                v.extreme_bg_color = Color32::from_rgb(250, 251, 252);
-                v.faint_bg_color = Color32::from_rgb(220, 223, 229);
-                v.override_text_color = Some(Color32::from_rgb(31, 36, 43));
-
-                v.widgets.noninteractive.bg_fill = Color32::from_rgb(228, 230, 234);
-                v.widgets.noninteractive.weak_bg_fill = Color32::from_rgb(220, 223, 229);
-                v.widgets.noninteractive.bg_stroke =
-                    Stroke::new(1.0_f32, Color32::from_rgb(194, 199, 208));
-                v.widgets.noninteractive.fg_stroke =
-                    Stroke::new(1.0_f32, Color32::from_rgb(31, 36, 43));
-
-                v.widgets.inactive.bg_fill = Color32::from_rgb(222, 225, 231);
-                v.widgets.inactive.weak_bg_fill = Color32::from_rgb(232, 234, 238);
-                v.widgets.inactive.bg_stroke =
-                    Stroke::new(1.0_f32, Color32::from_rgb(184, 190, 200));
-                v.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(31, 36, 43));
-
-                v.widgets.hovered.bg_fill = Color32::from_rgb(210, 215, 224);
-                v.widgets.hovered.weak_bg_fill = Color32::from_rgb(216, 222, 232);
-                v.widgets.hovered.bg_stroke =
-                    Stroke::new(1.0_f32, Color32::from_rgb(110, 148, 206));
-                v.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(20, 24, 29));
-
-                v.widgets.active.bg_fill = Color32::from_rgb(196, 208, 226);
-                v.widgets.active.weak_bg_fill = Color32::from_rgb(202, 216, 236);
-                v.widgets.active.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(74, 137, 220));
-                v.widgets.active.fg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(15, 19, 24));
-
-                v.selection.bg_fill = Color32::from_rgb(74, 137, 220);
-                v.selection.stroke = Stroke::new(1.0_f32, Color32::from_rgb(50, 108, 190));
-                v.window_stroke = Stroke::new(1.0_f32, Color32::from_rgb(176, 182, 192));
-                v
-            }
-        };
-        (mode, v)
-    };
-
-    visuals.window_corner_radius = CornerRadius::same(8);
-    visuals.window_shadow = Shadow {
-        offset: [0, 6],
-        blur: 18,
-        spread: 0,
-        color: Color32::from_black_alpha(if effective_mode == ThemeMode::Dark {
-            140
-        } else {
-            55
-        }),
-    };
-
-    ctx.set_visuals(visuals);
+    let (effective_mode, colors, palette) = ACTIVE_CUSTOM_THEME
+        .read()
+        .ok()
+        .and_then(|g| g.as_ref().map(|c| (c.base, c.visuals, c.palette)))
+        .unwrap_or_else(|| (mode, base_visual_colors(mode), base_palette(mode)));
+    ctx.set_visuals(build_custom_visuals(effective_mode, &colors, &palette));
 
     let sys_theme = match effective_mode {
         ThemeMode::Dark => egui::SystemTheme::Dark,
@@ -1411,18 +1633,12 @@ pub fn window_chrome_colors(mode: ThemeMode) -> (Color32, Color32, Color32) {
             custom.visuals.chrome_border,
         );
     }
-    match mode {
-        ThemeMode::Dark => (
-            Color32::from_rgb(13, 17, 23),
-            Color32::from_rgb(230, 237, 243),
-            Color32::from_rgb(48, 54, 61),
-        ),
-        ThemeMode::Light => (
-            Color32::from_rgb(228, 230, 234),
-            Color32::from_rgb(31, 36, 43),
-            Color32::from_rgb(176, 182, 192),
-        ),
-    }
+    let visuals = base_visual_colors(mode);
+    (
+        visuals.chrome_caption,
+        visuals.chrome_text,
+        visuals.chrome_border,
+    )
 }
 
 #[cfg(any(windows, test))]
@@ -1556,6 +1772,168 @@ mod tests {
         assert_ne!(dark.diff_card_bg, light.diff_card_bg);
         assert!(light.diff_card_bg.r() > 200);
         assert!(dark.diff_card_bg.r() < 40);
+        assert_eq!(
+            base_palette(ThemeMode::Dark).toolbar_bg,
+            Color32::TRANSPARENT
+        );
+        assert_eq!(
+            base_palette(ThemeMode::Dark).graph_surface_bg,
+            base_palette(ThemeMode::Dark).canvas_bg
+        );
+        let dark = base_palette(ThemeMode::Dark);
+        let visuals =
+            build_custom_visuals(ThemeMode::Dark, &base_visual_colors(ThemeMode::Dark), &dark);
+        assert_eq!(dark.button_pressed_bg, dark.card_selected_bg);
+        assert_eq!(dark.window_header_bg, dark.card_selected_bg);
+        assert_eq!(dark.disabled_text_target_bg, dark.card_header_bg);
+        assert_eq!(dark.graph_row_alt_bg, Color32::TRANSPARENT);
+        assert_eq!(dark.file_preview_bg, dark.canvas_bg);
+        assert_eq!(visuals.widgets.active.bg_fill, dark.card_selected_bg);
+        assert_eq!(visuals.widgets.open.weak_bg_fill, dark.card_selected_bg);
+        assert_eq!(visuals.widgets.inactive.bg_stroke, Stroke::NONE);
+        assert_eq!(
+            visuals.widgets.noninteractive.weak_bg_fill,
+            dark.card_header_bg
+        );
+
+        let light = base_palette(ThemeMode::Light);
+        let light_visuals = build_custom_visuals(
+            ThemeMode::Light,
+            &base_visual_colors(ThemeMode::Light),
+            &light,
+        );
+        assert_eq!(
+            light_visuals.widgets.inactive.bg_stroke.color,
+            light.card_border
+        );
+    }
+
+    #[test]
+    fn builtin_light_leaves_partial_json_themes_on_their_original_palette() {
+        let (mode, builtin, _, _) = resolve_draft_theme(ThemeMode::Light, "", &[]);
+        assert_eq!(mode, ThemeMode::Light);
+        assert_eq!(builtin.panel_fill, Color32::from_rgb(233, 233, 233));
+
+        let theme = parse_theme_json(
+            "test:partial-light",
+            r#"{"name":"Partial Light","base":"light","colors":{}}"#,
+            None,
+        )
+        .expect("valid partial theme");
+        assert_eq!(theme.visuals.panel_fill, Color32::from_rgb(228, 230, 234));
+        assert_eq!(
+            theme.palette.card_header_bg,
+            Color32::from_rgb(220, 223, 229)
+        );
+        assert_eq!(theme.palette.toolbar_bg, Color32::TRANSPARENT);
+        assert_eq!(
+            theme.palette.window_header_bg,
+            theme.palette.card_selected_bg
+        );
+        assert_eq!(theme.palette.graph_surface_bg, theme.palette.canvas_bg);
+        assert_eq!(
+            theme.palette.graph_row_alt_bg,
+            theme.palette.graph_surface_bg
+        );
+        assert_eq!(theme.palette.file_preview_bg, theme.palette.canvas_bg);
+        assert_eq!(
+            theme.palette.button_pressed_bg,
+            theme.palette.card_selected_bg
+        );
+    }
+
+    #[test]
+    fn builtin_light_preserves_contrast_in_key_surfaces() {
+        let visuals = base_visual_colors(ThemeMode::Light);
+        let palette = base_palette(ThemeMode::Light);
+        let luminance = |color| {
+            let rgb = egui::Rgba::from(color);
+            0.2126 * rgb.r() + 0.7152 * rgb.g() + 0.0722 * rgb.b()
+        };
+        for (foreground, background) in [
+            (visuals.text_primary, visuals.panel_fill),
+            (visuals.text_primary, visuals.selection_bg),
+            (palette.diff_add_fg, palette.diff_add_bg),
+            (palette.diff_del_fg, palette.diff_del_bg),
+        ] {
+            let fg = luminance(foreground);
+            let bg = luminance(background);
+            let contrast = (fg.max(bg) + 0.05) / (fg.min(bg) + 0.05);
+            assert!(
+                contrast >= 4.5,
+                "{foreground:?} on {background:?}: {contrast}"
+            );
+        }
+        for (foreground, background) in [
+            (palette.text_muted, visuals.panel_fill),
+            (palette.status_added, palette.card_header_bg),
+            (palette.status_deleted, palette.card_header_bg),
+            (palette.line_num_fg, palette.diff_card_bg),
+            (palette.commit_btn_fg, palette.commit_btn_enabled),
+        ] {
+            let fg = luminance(foreground);
+            let bg = luminance(background);
+            let contrast = (fg.max(bg) + 0.05) / (fg.min(bg) + 0.05);
+            assert!(
+                contrast >= 3.0,
+                "{foreground:?} on {background:?}: {contrast}"
+            );
+        }
+    }
+
+    #[test]
+    fn builtin_light_uses_snow_silver_colors_and_widget_states() {
+        let palette = base_palette(ThemeMode::Light);
+        let colors = base_visual_colors(ThemeMode::Light);
+        let visuals = build_custom_visuals(ThemeMode::Light, &colors, &palette);
+
+        assert_eq!(palette.canvas_bg, Color32::from_rgb(237, 237, 237));
+        assert_eq!(colors.panel_fill, Color32::from_rgb(233, 233, 233));
+        assert_eq!(palette.toolbar_bg, palette.canvas_bg);
+        assert_eq!(palette.window_header_bg, Color32::from_rgb(237, 237, 237));
+        assert_eq!(palette.card_header_bg, Color32::from_rgb(240, 240, 240));
+        assert_eq!(colors.window_fill, Color32::from_rgb(237, 237, 237));
+        assert_eq!(palette.sub_box_bg, Color32::from_rgb(242, 242, 242));
+        assert_eq!(colors.hover_bg, Color32::from_rgb(234, 234, 234));
+        assert_eq!(palette.button_pressed_bg, Color32::from_rgb(225, 225, 225));
+        assert_eq!(palette.card_border, Color32::from_rgb(215, 215, 215));
+        assert_eq!(palette.divider, Color32::from_rgb(225, 225, 225));
+        assert_eq!(palette.accent_blue, Color32::from_rgb(57, 123, 196));
+        assert_eq!(colors.selection_bg, Color32::from_rgb(228, 238, 248));
+        assert_eq!(colors.text_primary, Color32::from_rgb(37, 37, 37));
+        assert_eq!(palette.text_muted, Color32::from_rgb(100, 100, 100));
+        // egui 0.31's integer gray-out tint lands one RGB step below #929292.
+        assert_eq!(visuals.weak_text_color(), Color32::from_rgb(145, 145, 145));
+        assert_eq!(colors.extreme_bg, Color32::WHITE);
+        assert_eq!(palette.diff_card_bg, Color32::WHITE);
+        assert_eq!(palette.graph_surface_bg, Color32::WHITE);
+        assert_eq!(palette.file_preview_bg, Color32::WHITE);
+        assert_eq!(palette.graph_row_alt_bg, Color32::from_rgb(250, 250, 250));
+        assert_eq!(palette.diff_add_bg, Color32::from_rgb(241, 247, 241));
+        assert_eq!(palette.diff_add_fg, Color32::from_rgb(34, 107, 53));
+        assert_eq!(palette.diff_hunk_bg, Color32::from_rgb(247, 247, 247));
+        assert_eq!(palette.diff_empty_bg, Color32::from_rgb(250, 250, 250));
+        assert_eq!(palette.diff_del_bg, Color32::from_rgb(248, 234, 234));
+        assert_eq!(palette.diff_del_fg, Color32::from_rgb(165, 38, 48));
+        assert_eq!(palette.success_fg, Color32::from_rgb(40, 125, 60));
+        assert_eq!(palette.warn_box_fg, Color32::from_rgb(150, 101, 0));
+        assert_eq!(palette.error_fg, Color32::from_rgb(191, 48, 48));
+        assert_eq!(
+            visuals.widgets.inactive.bg_fill,
+            Color32::from_rgb(242, 242, 242)
+        );
+        assert_eq!(
+            visuals.widgets.hovered.bg_fill,
+            Color32::from_rgb(234, 234, 234)
+        );
+        assert_eq!(
+            visuals.widgets.active.bg_fill,
+            Color32::from_rgb(225, 225, 225)
+        );
+        assert_eq!(
+            visuals.widgets.open.weak_bg_fill,
+            Color32::from_rgb(237, 237, 237)
+        );
     }
 
     #[test]
@@ -1567,20 +1945,61 @@ mod tests {
         let dark = window_chrome_colors(ThemeMode::Dark);
         let light = window_chrome_colors(ThemeMode::Light);
         assert_eq!(dark.0, Color32::from_rgb(13, 17, 23));
-        assert_eq!(light.0, Color32::from_rgb(228, 230, 234));
+        assert_eq!(light.0, Color32::from_rgb(243, 243, 243));
         assert_ne!(dark, light);
     }
 
     #[test]
     fn builtin_creator_themes_all_parse_validly() {
         let builtins = builtin_custom_themes();
-        assert_eq!(builtins.len(), 6);
-        assert!(builtins.iter().any(|t| t.name == "Tokyo Night" && t.base == ThemeMode::Dark));
-        assert!(builtins.iter().any(|t| t.name == "Dracula" && t.base == ThemeMode::Dark));
-        assert!(builtins.iter().any(|t| t.name == "Nord" && t.base == ThemeMode::Dark));
-        assert!(builtins.iter().any(|t| t.name == "Catppuccin Mocha" && t.base == ThemeMode::Dark));
-        assert!(builtins.iter().any(|t| t.name == "Gruvbox Dark" && t.base == ThemeMode::Dark));
-        assert!(builtins.iter().any(|t| t.name == "Catppuccin Latte" && t.base == ThemeMode::Light));
+        assert_eq!(builtins.len(), 8);
+        for (name, mode, hover) in [
+            ("Modern Graphite", ThemeMode::Dark, "#363638"),
+            ("Modern Silver", ThemeMode::Light, "#E5E5EA"),
+        ] {
+            let theme = builtins.iter().find(|theme| theme.name == name).unwrap();
+            assert_eq!(theme.base, mode);
+            assert_eq!(Some(theme.visuals.hover_bg), parse_hex_color(hover));
+            let raw = export_theme_template_json(
+                name,
+                &theme.author,
+                mode,
+                &theme.visuals,
+                &theme.palette,
+            );
+            let imported = parse_theme_json("test:roundtrip", &raw, None).unwrap();
+            assert_eq!(imported.visuals.hover_bg, theme.visuals.hover_bg);
+        }
+        assert!(
+            builtins
+                .iter()
+                .any(|t| t.name == "Tokyo Night" && t.base == ThemeMode::Dark)
+        );
+        assert!(
+            builtins
+                .iter()
+                .any(|t| t.name == "Dracula" && t.base == ThemeMode::Dark)
+        );
+        assert!(
+            builtins
+                .iter()
+                .any(|t| t.name == "Nord" && t.base == ThemeMode::Dark)
+        );
+        assert!(
+            builtins
+                .iter()
+                .any(|t| t.name == "Catppuccin Mocha" && t.base == ThemeMode::Dark)
+        );
+        assert!(
+            builtins
+                .iter()
+                .any(|t| t.name == "Gruvbox Dark" && t.base == ThemeMode::Dark)
+        );
+        assert!(
+            builtins
+                .iter()
+                .any(|t| t.name == "Catppuccin Latte" && t.base == ThemeMode::Light)
+        );
     }
 
     #[test]
@@ -1600,14 +2019,35 @@ mod tests {
         assert_eq!(parsed.name, "Midnight Minimal");
         assert_eq!(parsed.author, "Dev");
         assert_eq!(parsed.base, ThemeMode::Dark);
-        assert_eq!(parsed.visuals.panel_fill, Color32::from_rgb(0x11, 0x22, 0x33));
-        assert_eq!(parsed.visuals.chrome_caption, Color32::from_rgb(0x11, 0x22, 0x33));
-        assert_eq!(parsed.palette.accent_blue, Color32::from_rgb(0xff, 0xaa, 0x00));
-        assert_eq!(parsed.palette.canvas_bg, Color32::from_rgb(0x10, 0x15, 0x20));
-        assert_eq!(parsed.palette.syntax_keyword, Color32::from_rgb(0xee, 0x88, 0xcc));
+        assert_eq!(
+            parsed.visuals.panel_fill,
+            Color32::from_rgb(0x11, 0x22, 0x33)
+        );
+        assert_eq!(
+            parsed.visuals.chrome_caption,
+            Color32::from_rgb(0x11, 0x22, 0x33)
+        );
+        assert_eq!(
+            parsed.palette.accent_blue,
+            Color32::from_rgb(0xff, 0xaa, 0x00)
+        );
+        assert_eq!(
+            parsed.palette.canvas_bg,
+            Color32::from_rgb(0x10, 0x15, 0x20)
+        );
+        assert_eq!(
+            parsed.palette.syntax_keyword,
+            Color32::from_rgb(0xee, 0x88, 0xcc)
+        );
         // Unspecified fields inherit cleanly from base dark palette
-        assert_eq!(parsed.palette.diff_add_fg, base_palette(ThemeMode::Dark).diff_add_fg);
-        assert_eq!(parsed.palette.syntax_string, base_palette(ThemeMode::Dark).syntax_string);
+        assert_eq!(
+            parsed.palette.diff_add_fg,
+            base_palette(ThemeMode::Dark).diff_add_fg
+        );
+        assert_eq!(
+            parsed.palette.syntax_string,
+            base_palette(ThemeMode::Dark).syntax_string
+        );
 
         let bad_hex = r##"{ "name": "Broken", "colors": { "accent": "#12345" } }"##;
         assert!(parse_theme_json("bad", bad_hex, None).is_err());
@@ -1627,6 +2067,15 @@ mod tests {
         assert_eq!(reparsed.author, "Tester");
         assert_eq!(reparsed.base, ThemeMode::Light);
         assert_eq!(reparsed.palette.canvas_bg, pal.canvas_bg);
+        assert_eq!(reparsed.palette.toolbar_bg, pal.toolbar_bg);
+        assert_eq!(reparsed.palette.graph_surface_bg, pal.graph_surface_bg);
+        assert_eq!(reparsed.palette.graph_row_alt_bg, pal.graph_row_alt_bg);
+        assert_eq!(reparsed.palette.file_preview_bg, pal.file_preview_bg);
+        assert_eq!(reparsed.palette.button_pressed_bg, pal.button_pressed_bg);
+        assert_eq!(
+            reparsed.palette.disabled_text_target_bg,
+            pal.disabled_text_target_bg
+        );
         assert_eq!(reparsed.palette.accent_blue, pal.accent_blue);
         assert_eq!(reparsed.palette.syntax_keyword, pal.syntax_keyword);
         assert_eq!(reparsed.palette.syntax_string, pal.syntax_string);

@@ -34,11 +34,10 @@ impl GitDiffApp {
         let total_count = self.git_shortcuts.len();
         let shown_count = filtered.len();
 
-        egui::Window::new(format!("{} {}", icons::ZAP, t("Atajos de Git", "Git Shortcuts")))
+        ui::dialog(format!("{} {}", icons::ZAP, t("Atajos de Git", "Git Shortcuts")))
             .id(egui::Id::new("git_shortcuts_window"))
             .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 22.0))
             .open(&mut open)
-            .collapsible(false)
             .default_width(740.0_f32.min(max_w))
             .default_height(520.0_f32.min(max_h))
             .max_width(max_w)
@@ -352,7 +351,10 @@ impl GitDiffApp {
         }
         if let Some(cmd) = copy_shortcut_cmd {
             ctx.copy_text(cmd);
-            self.show_toast(t("Comando copiado al portapapeles", "Command copied to clipboard"));
+            self.show_toast(t(
+                "Comando copiado al portapapeles",
+                "Command copied to clipboard",
+            ));
         }
         if let Some(cmd) = test_shortcut_cmd {
             self.launch_shortcut_in_terminal(ctx, &cmd);
@@ -392,11 +394,10 @@ impl GitDiffApp {
         let max_w = (screen.width() - 24.0).max(260.0);
         let max_h = (screen.height() - 44.0).max(220.0);
 
-        egui::Window::new(window_title)
+        ui::dialog(window_title)
             .id(egui::Id::new("git_shortcut_form_window"))
             .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 40.0))
             .open(&mut open)
-            .collapsible(false)
             .resizable(false)
             .default_width(480.0_f32.min(max_w))
             .max_width(max_w)
@@ -444,7 +445,10 @@ impl GitDiffApp {
 
                 ui.separator();
                 ui.horizontal(|ui| {
-                    if ui.button(t("Guardar", "Save")).clicked() {
+                    if ui
+                        .add(ui::Button::primary(t("Guardar", "Save"), &pal))
+                        .clicked()
+                    {
                         save_clicked = true;
                     }
                     if ui.button(t("Cancelar", "Cancel")).clicked() {
@@ -495,11 +499,10 @@ impl GitDiffApp {
         let max_w = (screen.width() - 24.0).max(260.0);
         let max_h = (screen.height() - 44.0).max(200.0);
 
-        egui::Window::new(t("Eliminar atajo", "Delete shortcut"))
+        ui::dialog(t("Eliminar atajo", "Delete shortcut"))
             .id(egui::Id::new("git_shortcut_delete_confirm_window"))
             .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 56.0))
             .open(&mut open)
-            .collapsible(false)
             .resizable(false)
             .default_width(380.0_f32.min(max_w))
             .max_width(max_w)
@@ -520,7 +523,7 @@ impl GitDiffApp {
                 ui.separator();
                 ui.horizontal(|ui| {
                     if ui
-                        .button(RichText::new(t("Eliminar", "Delete")).color(pal.error_fg))
+                        .add(ui::Button::danger(t("Eliminar", "Delete"), &pal))
                         .clicked()
                     {
                         confirm_clicked = true;
@@ -558,11 +561,10 @@ impl GitDiffApp {
         let max_w = (screen.width() - 24.0).max(260.0);
         let max_h = (screen.height() - 44.0).max(200.0);
 
-        egui::Window::new(t("Limpiar atajos", "Clear shortcuts"))
+        ui::dialog(t("Limpiar atajos", "Clear shortcuts"))
             .id(egui::Id::new("git_shortcut_clear_confirm_window"))
             .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 56.0))
             .open(&mut open)
-            .collapsible(false)
             .resizable(false)
             .default_width(400.0_f32.min(max_w))
             .max_width(max_w)

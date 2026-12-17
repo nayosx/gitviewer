@@ -112,25 +112,25 @@ pub fn compute_graph_layout(commits: &[LogCommit]) -> GraphLayout {
             }
         }
 
-        let (commit_col, commit_color, has_top_stem) = if let Some(&first_col) = matching_cols.first()
-        {
-            let col_color = active_lanes[first_col]
-                .as_ref()
-                .map(|(_, c)| *c)
-                .unwrap_or(0);
-            (first_col, col_color, true)
-        } else {
-            let color_idx = next_color;
-            next_color = next_color.wrapping_add(1);
-            let col = if let Some(free_idx) = active_lanes.iter().position(|s| s.is_none()) {
-                active_lanes[free_idx] = Some((commit.full_hash.clone(), color_idx));
-                free_idx
+        let (commit_col, commit_color, has_top_stem) =
+            if let Some(&first_col) = matching_cols.first() {
+                let col_color = active_lanes[first_col]
+                    .as_ref()
+                    .map(|(_, c)| *c)
+                    .unwrap_or(0);
+                (first_col, col_color, true)
             } else {
-                active_lanes.push(Some((commit.full_hash.clone(), color_idx)));
-                active_lanes.len() - 1
+                let color_idx = next_color;
+                next_color = next_color.wrapping_add(1);
+                let col = if let Some(free_idx) = active_lanes.iter().position(|s| s.is_none()) {
+                    active_lanes[free_idx] = Some((commit.full_hash.clone(), color_idx));
+                    free_idx
+                } else {
+                    active_lanes.push(Some((commit.full_hash.clone(), color_idx)));
+                    active_lanes.len() - 1
+                };
+                (col, color_idx, false)
             };
-            (col, color_idx, false)
-        };
 
         let mut incoming_curves = Vec::new();
         for &col in matching_cols.iter().skip(1) {
@@ -185,12 +185,14 @@ pub fn compute_graph_layout(commits: &[LogCommit]) -> GraphLayout {
             }
 
             for parent_hash in commit.parents.iter().skip(1) {
-                let existing_pk = active_lanes.iter().enumerate().find_map(|(col, slot)| {
-                    match slot {
-                        Some((h, lane_c)) if h == parent_hash => Some((col, *lane_c)),
-                        _ => None,
-                    }
-                });
+                let existing_pk =
+                    active_lanes
+                        .iter()
+                        .enumerate()
+                        .find_map(|(col, slot)| match slot {
+                            Some((h, lane_c)) if h == parent_hash => Some((col, *lane_c)),
+                            _ => None,
+                        });
 
                 if let Some((target_col, target_color)) = existing_pk {
                     outgoing_curves.push((target_col, target_color));
@@ -199,8 +201,7 @@ pub fn compute_graph_layout(commits: &[LogCommit]) -> GraphLayout {
                     next_color = next_color.wrapping_add(1);
                     let target_col =
                         if let Some(free_idx) = active_lanes.iter().position(|s| s.is_none()) {
-                            active_lanes[free_idx] =
-                                Some((parent_hash.clone(), branch_color));
+                            active_lanes[free_idx] = Some((parent_hash.clone(), branch_color));
                             free_idx
                         } else {
                             active_lanes.push(Some((parent_hash.clone(), branch_color)));

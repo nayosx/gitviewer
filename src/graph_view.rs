@@ -6,6 +6,7 @@ use crate::graph_layout::{BranchBookmark, GraphLayout, GraphRow, ParsedRef};
 use crate::i18n::{self, t};
 use crate::icons;
 use crate::theme::ThemePalette;
+use crate::ui::{self, tokens};
 
 const ROW_HEIGHT: f32 = 28.0;
 const LANE_SPACING: f32 = 16.0;
@@ -40,31 +41,6 @@ pub enum GraphViewAction {
     RevertCommit(LogCommit),
     CherryPickCommit(LogCommit),
     CopyHash(String),
-}
-
-pub fn lane_color(color_idx: usize, dark: bool) -> Color32 {
-    const DARK_PALETTE: [Color32; 8] = [
-        Color32::from_rgb(88, 166, 255),  // Blue
-        Color32::from_rgb(63, 185, 80),   // Green
-        Color32::from_rgb(210, 153, 34),  // Amber
-        Color32::from_rgb(163, 113, 247), // Purple
-        Color32::from_rgb(248, 81, 73),   // Coral/Red
-        Color32::from_rgb(57, 197, 207),  // Cyan
-        Color32::from_rgb(219, 97, 162),  // Magenta
-        Color32::from_rgb(240, 136, 62),  // Orange
-    ];
-    const LIGHT_PALETTE: [Color32; 8] = [
-        Color32::from_rgb(24, 102, 204),  // Blue
-        Color32::from_rgb(26, 127, 55),   // Green
-        Color32::from_rgb(166, 110, 0),   // Amber
-        Color32::from_rgb(130, 80, 223),  // Purple
-        Color32::from_rgb(207, 34, 46),   // Red
-        Color32::from_rgb(18, 136, 152),  // Teal
-        Color32::from_rgb(191, 57, 137),  // Magenta
-        Color32::from_rgb(188, 76, 0),    // Orange
-    ];
-    let pal = if dark { &DARK_PALETTE } else { &LIGHT_PALETTE };
-    pal[color_idx % pal.len()]
 }
 
 fn lane_x(origin_x: f32, col: usize) -> f32 {
@@ -110,7 +86,6 @@ pub fn render_branch_graph(
     is_loading: bool,
     error: Option<&str>,
     pal: &ThemePalette,
-    is_dark: bool,
     git_action_busy: bool,
     compact_buttons: bool,
 ) -> Option<GraphViewAction> {
@@ -133,28 +108,30 @@ pub fn render_branch_graph(
 
         ui.separator();
 
-        for s in [
-            GraphBranchScope::All,
-            GraphBranchScope::LocalOnly,
-            GraphBranchScope::CurrentOnly,
-        ] {
-            if ui.selectable_label(*scope == s, s.label()).clicked() && *scope != s {
-                *scope = s;
-                action = Some(GraphViewAction::ChangeScope(s));
-            }
+        if ui::segmented(
+            ui,
+            scope,
+            [
+                GraphBranchScope::All,
+                GraphBranchScope::LocalOnly,
+                GraphBranchScope::CurrentOnly,
+            ]
+            .map(|scope| (scope, scope.label())),
+        ) {
+            action = Some(GraphViewAction::ChangeScope(*scope));
         }
-
-        ui.separator();
 
         let filter_w = if compact { 150.0 } else { 230.0 };
         ui.add(
-            egui::TextEdit::singleline(search_query)
-                .id(egui::Id::new("branch_graph_search_input"))
-                .hint_text(t(
+            ui::search_input(
+                search_query,
+                t(
                     "Filtrar rama, commit, autor o hash...",
                     "Filter branch, commit, author or hash...",
-                ))
-                .desired_width(filter_w),
+                ),
+            )
+            .id(egui::Id::new("branch_graph_search_input"))
+            .desired_width(filter_w),
         );
         if !search_query.is_empty()
             && ui
@@ -167,7 +144,11 @@ pub fn render_branch_graph(
 
         if let Some(head_c) = commits.iter().find(|c| c.is_head)
             && ui
-                .small_button(format!("{} {}", icons::GIT_BRANCH, t("Ir a HEAD", "Jump to HEAD")))
+                .small_button(format!(
+                    "{} {}",
+                    icons::GIT_BRANCH,
+                    t("Ir a HEAD", "Jump to HEAD")
+                ))
                 .on_hover_text(t(
                     "Centrar la vista en el commit actual (HEAD)",
                     "Scroll to the current commit (HEAD)",
@@ -210,7 +191,6 @@ pub fn render_branch_graph(
             selected_hash,
             pending_scroll_hash,
             pal,
-            is_dark,
         );
     }
 
@@ -232,13 +212,19 @@ pub fn render_branch_graph(
     let selected_commit_idx = selected_hash
         .as_deref()
         .and_then(|h| commits.iter().position(|c| c.full_hash == h));
-    let inspector_reserve = 24.0
-        + if selected_commit_idx.is_some() {
-            92.0
-        } else {
-            0.0
-        };
-    let scroll_max_h = (ui.available_height() - inspector_reserve).max(160.0);
+    let reserve_header = 26.0;
+    let reserve_pager = if has_more && !is_loading {
+        tokens::BUTTON_HEIGHT + tokens::SM
+    } else {
+        0.0
+    };
+    let reserve_inspector = if selected_commit_idx.is_some() {
+        if avail_w < 900.0 { 116.0 } else { 76.0 }
+    } else {
+        0.0
+    };
+    let scroll_max_h = (ui.available_height() - reserve_header - reserve_pager - reserve_inspector)
+        .max(ROW_HEIGHT * 2.0);
 
     let q_trimmed = search_query.trim().to_lowercase();
     let is_filtered = !q_trimmed.is_empty();
@@ -274,8 +260,7 @@ pub fn render_branch_graph(
                 .iter()
                 .position(|&idx| commits[idx].full_hash == target_hash)
         {
-            let target_y =
-                ((vis_pos as f32) * ROW_HEIGHT - scroll_max_h * 0.35).max(0.0);
+            let target_y = ((vis_pos as f32) * ROW_HEIGHT - scroll_max_h * 0.35).max(0.0);
             scroll_area = scroll_area.vertical_scroll_offset(target_y);
         }
 
@@ -286,58 +271,46 @@ pub fn render_branch_graph(
             (visible_lanes as f32) * LANE_SPACING + 18.0
         };
         let show_author = avail_w >= 680.0;
-        let surface_bg = pal.canvas_bg;
-        let row_hover_bg = if is_dark {
-            Color32::from_rgb(24, 30, 39)
-        } else {
-            Color32::from_rgb(243, 246, 250)
-        };
-        let frame_border = if is_dark {
-            pal.divider
-        } else {
-            pal.card_border
-        };
+        let surface_bg = pal.graph_surface_bg;
+        let row_hover_bg = ui.visuals().widgets.hovered.weak_bg_fill;
+        let frame_border = pal.divider;
 
         egui::Frame::NONE
             .fill(surface_bg)
-            .stroke(Stroke::new(1.0_f32, frame_border))
-            .corner_radius(6.0)
+            .corner_radius(tokens::CARD_RADIUS)
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 ui.spacing_mut().item_spacing.y = 0.0;
 
                 render_graph_column_header(ui, graph_col_w, show_author, pal, frame_border);
 
-                let inner_max_h = (scroll_max_h - 6.0).max(140.0);
-                scroll_area
-                    .max_height(inner_max_h)
-                    .show_rows(ui, ROW_HEIGHT, visible_indices.len(), |ui, row_range| {
-                        ui.set_min_width(ui.available_width());
-                        for vis_idx in row_range {
-                            let commit_idx = visible_indices[vis_idx];
-                            let commit = &commits[commit_idx];
-                            let row_layout = layout.rows.get(commit_idx);
-                            let is_selected =
-                                selected_hash.as_deref() == Some(commit.full_hash.as_str());
+                scroll_area.show_rows(ui, ROW_HEIGHT, visible_indices.len(), |ui, row_range| {
+                    ui.set_min_width(ui.available_width());
+                    for vis_idx in row_range {
+                        let commit_idx = visible_indices[vis_idx];
+                        let commit = &commits[commit_idx];
+                        let row_layout = layout.rows.get(commit_idx);
+                        let is_selected =
+                            selected_hash.as_deref() == Some(commit.full_hash.as_str());
 
-                            render_graph_row(
-                                ui,
-                                commit,
-                                row_layout,
-                                graph_col_w,
-                                is_filtered,
-                                is_selected,
-                                show_author,
-                                surface_bg,
-                                row_hover_bg,
-                                pal,
-                                is_dark,
-                                git_action_busy,
-                                selected_hash,
-                                &mut action,
-                            );
-                        }
-                    });
+                        render_graph_row(
+                            ui,
+                            vis_idx,
+                            commit,
+                            row_layout,
+                            graph_col_w,
+                            is_filtered,
+                            is_selected,
+                            show_author,
+                            surface_bg,
+                            row_hover_bg,
+                            pal,
+                            git_action_busy,
+                            selected_hash,
+                            &mut action,
+                        );
+                    }
+                });
             });
 
         if has_more && !is_loading {
@@ -379,7 +352,6 @@ fn render_bookmark_strip(
     selected_hash: &mut Option<String>,
     pending_scroll_hash: &mut Option<String>,
     pal: &ThemePalette,
-    is_dark: bool,
 ) {
     let local_count = bookmarks.iter().filter(|b| !b.is_remote).count();
     let remote_count = bookmarks.iter().filter(|b| b.is_remote).count();
@@ -396,11 +368,14 @@ fn render_bookmark_strip(
             .color(pal.text_muted),
         );
 
-        for bm in bookmarks.iter().filter(|b| !b.is_remote || *show_remote_bookmarks) {
-            let dot_col = lane_color(bm.color_idx, is_dark);
+        for bm in bookmarks
+            .iter()
+            .filter(|b| !b.is_remote || *show_remote_bookmarks)
+        {
+            let dot_col = pal.graph_lane(bm.color_idx);
             let is_active_target = selected_hash.as_deref() == Some(bm.commit_hash.as_str());
             let prefix = if bm.is_head {
-                format!("{} ★ ", icons::GIT_BRANCH)
+                format!("{} ", icons::GIT_BRANCH)
             } else if bm.is_remote {
                 format!("{} ", icons::LINK_EXTERNAL)
             } else {
@@ -408,14 +383,14 @@ fn render_bookmark_strip(
             };
 
             let text_col = if bm.is_head {
-                Color32::WHITE
+                pal.badge_local_fg
             } else if bm.is_remote {
                 pal.ref_fg
             } else {
                 dot_col
             };
             let bg_col = if bm.is_head {
-                Color32::from_rgb(31, 111, 235)
+                pal.badge_local_bg
             } else if is_active_target {
                 pal.card_selected_bg
             } else if bm.is_remote {
@@ -553,7 +528,7 @@ fn render_graph_column_header(
             .max_rect(cols.graph_rect)
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
-    graph_ui.set_clip_rect(cols.graph_rect);
+    graph_ui.set_clip_rect(ui.clip_rect().intersect(cols.graph_rect));
     graph_ui.add_space(6.0);
     graph_ui.label(
         RichText::new(t("Grafo", "Graph"))
@@ -567,7 +542,7 @@ fn render_graph_column_header(
             .max_rect(cols.subject_rect)
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
-    subj_ui.set_clip_rect(cols.subject_rect);
+    subj_ui.set_clip_rect(ui.clip_rect().intersect(cols.subject_rect));
     subj_ui.label(
         RichText::new("Commit")
             .small()
@@ -580,13 +555,8 @@ fn render_graph_column_header(
             .max_rect(cols.hash_rect)
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
-    hash_ui.set_clip_rect(cols.hash_rect);
-    hash_ui.label(
-        RichText::new("Hash")
-            .small()
-            .strong()
-            .color(pal.text_muted),
-    );
+    hash_ui.set_clip_rect(ui.clip_rect().intersect(cols.hash_rect));
+    hash_ui.label(RichText::new("Hash").small().strong().color(pal.text_muted));
 
     if let Some(auth_rect) = cols.author_rect {
         let mut auth_ui = ui.new_child(
@@ -594,7 +564,7 @@ fn render_graph_column_header(
                 .max_rect(auth_rect)
                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
         );
-        auth_ui.set_clip_rect(auth_rect);
+        auth_ui.set_clip_rect(ui.clip_rect().intersect(auth_rect));
         auth_ui.label(
             RichText::new(t("Autor", "Author"))
                 .small()
@@ -608,7 +578,7 @@ fn render_graph_column_header(
             .max_rect(cols.date_rect)
             .layout(egui::Layout::right_to_left(egui::Align::Center)),
     );
-    date_ui.set_clip_rect(cols.date_rect);
+    date_ui.set_clip_rect(ui.clip_rect().intersect(cols.date_rect));
     date_ui.label(
         RichText::new(t("Fecha", "Date"))
             .small()
@@ -620,6 +590,7 @@ fn render_graph_column_header(
 #[allow(clippy::too_many_arguments)]
 fn render_graph_row(
     ui: &mut egui::Ui,
+    row_index: usize,
     commit: &LogCommit,
     row_layout: Option<&GraphRow>,
     graph_col_w: f32,
@@ -629,7 +600,6 @@ fn render_graph_row(
     surface_bg: Color32,
     row_hover_bg: Color32,
     pal: &ThemePalette,
-    is_dark: bool,
     git_action_busy: bool,
     selected_hash: &mut Option<String>,
     action: &mut Option<GraphViewAction>,
@@ -654,7 +624,15 @@ fn render_graph_row(
         painter.rect_filled(row_rect, 4.0, row_hover_bg);
         row_hover_bg
     } else {
-        surface_bg
+        let row_color = if row_index % 2 == 1 && pal.graph_row_alt_bg != Color32::TRANSPARENT {
+            pal.graph_row_alt_bg
+        } else {
+            surface_bg
+        };
+        if row_color != surface_bg {
+            painter.rect_filled(row_rect, 0.0, row_color);
+        }
+        row_color
     };
 
     // Draw graph lanes & commit node clipped strictly to cols.graph_rect
@@ -665,18 +643,24 @@ fn render_graph_row(
     let y_bot = cols.graph_rect.max.y;
 
     let color_idx = row_layout.map(|r| r.commit_color).unwrap_or(0);
-    let node_col = lane_color(color_idx, is_dark);
+    let node_col = pal.graph_lane(color_idx);
 
     if is_filtered {
         let cx = graph_origin_x + LANE_LEFT_PAD;
-        draw_commit_node(&graph_painter, Pos2::new(cx, y_mid), commit, node_col, row_bg);
+        draw_commit_node(
+            &graph_painter,
+            Pos2::new(cx, y_mid),
+            commit,
+            node_col,
+            row_bg,
+        );
     } else if let Some(gr) = row_layout {
         // 1. Pass-through vertical lines
         for &(col, c_idx) in &gr.pass_through {
             let x = lane_x(graph_origin_x, col);
             graph_painter.line_segment(
                 [Pos2::new(x, y_top), Pos2::new(x, y_bot)],
-                Stroke::new(2.0_f32, lane_color(c_idx, is_dark)),
+                Stroke::new(2.0_f32, pal.graph_lane(c_idx)),
             );
         }
 
@@ -693,7 +677,7 @@ fn render_graph_row(
                 ],
                 false,
                 Color32::TRANSPARENT,
-                Stroke::new(2.0_f32, lane_color(c_idx, is_dark)),
+                Stroke::new(2.0_f32, pal.graph_lane(c_idx)),
             );
             graph_painter.add(curve);
         }
@@ -710,7 +694,7 @@ fn render_graph_row(
                 ],
                 false,
                 Color32::TRANSPARENT,
-                Stroke::new(2.0_f32, lane_color(c_idx, is_dark)),
+                Stroke::new(2.0_f32, pal.graph_lane(c_idx)),
             );
             graph_painter.add(curve);
         }
@@ -730,7 +714,13 @@ fn render_graph_row(
         }
 
         // 5. Commit node marker on top
-        draw_commit_node(&graph_painter, Pos2::new(node_x, y_mid), commit, node_col, row_bg);
+        draw_commit_node(
+            &graph_painter,
+            Pos2::new(node_x, y_mid),
+            commit,
+            node_col,
+            row_bg,
+        );
     }
 
     // Subject & ref pills clipped inside cols.subject_rect
@@ -739,7 +729,7 @@ fn render_graph_row(
             .max_rect(cols.subject_rect)
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
-    subj_ui.set_clip_rect(cols.subject_rect);
+    subj_ui.set_clip_rect(ui.clip_rect().intersect(cols.subject_rect));
     subj_ui.spacing_mut().item_spacing.x = 5.0;
     if let Some(gr) = row_layout {
         for pr in &gr.parsed_refs {
@@ -759,7 +749,7 @@ fn render_graph_row(
             .max_rect(cols.hash_rect)
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
-    hash_ui.set_clip_rect(cols.hash_rect);
+    hash_ui.set_clip_rect(ui.clip_rect().intersect(cols.hash_rect));
     hash_ui.add(
         egui::Label::new(
             RichText::new(&commit.short_hash)
@@ -777,7 +767,7 @@ fn render_graph_row(
                 .max_rect(auth_rect)
                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
         );
-        auth_ui.set_clip_rect(auth_rect);
+        auth_ui.set_clip_rect(ui.clip_rect().intersect(auth_rect));
         auth_ui.add(
             egui::Label::new(
                 RichText::new(&commit.author_name)
@@ -794,7 +784,7 @@ fn render_graph_row(
             .max_rect(cols.date_rect)
             .layout(egui::Layout::right_to_left(egui::Align::Center)),
     );
-    date_ui.set_clip_rect(cols.date_rect);
+    date_ui.set_clip_rect(ui.clip_rect().intersect(cols.date_rect));
     date_ui.add(
         egui::Label::new(
             RichText::new(&commit.date_relative)
@@ -820,7 +810,11 @@ fn render_graph_row(
 
     row_resp.context_menu(|ui| {
         if ui
-            .button(format!("{} {}", icons::DIFF, t("Ver detalle / diff", "View detail / diff")))
+            .button(format!(
+                "{} {}",
+                icons::DIFF,
+                t("Ver detalle / diff", "View detail / diff")
+            ))
             .clicked()
         {
             *action = Some(GraphViewAction::OpenCommitDetail(commit.clone()));
@@ -1007,11 +1001,7 @@ fn render_graph_row(
         }
         ui.separator();
         if ui
-            .button(format!(
-                "{} {}",
-                icons::COPY,
-                t("Copiar hash", "Copy hash")
-            ))
+            .button(format!("{} {}", icons::COPY, t("Copiar hash", "Copy hash")))
             .clicked()
         {
             *action = Some(GraphViewAction::CopyHash(commit.full_hash.clone()));
@@ -1047,51 +1037,22 @@ fn render_inline_ref_pill(
     lane_col: Color32,
     pal: &ThemePalette,
 ) {
-    match pr {
-        ParsedRef::HeadBranch(name) => {
-            ui.label(
-                RichText::new(format!(" {} {name} ", icons::GIT_BRANCH))
-                    .small()
-                    .strong()
-                    .color(Color32::WHITE)
-                    .background_color(Color32::from_rgb(31, 111, 235)),
-            );
-        }
-        ParsedRef::DetachedHead => {
-            ui.label(
-                RichText::new(" HEAD ")
-                    .small()
-                    .strong()
-                    .color(pal.warn_box_fg)
-                    .background_color(pal.warn_box_bg),
-            );
-        }
-        ParsedRef::LocalBranch(name) => {
-            ui.label(
-                RichText::new(format!(" {name} "))
-                    .small()
-                    .strong()
-                    .color(lane_col)
-                    .background_color(pal.sub_box_bg),
-            );
-        }
-        ParsedRef::RemoteBranch(name) => {
-            ui.label(
-                RichText::new(format!(" {name} "))
-                    .small()
-                    .color(pal.ref_fg)
-                    .background_color(pal.ref_remote_bg),
-            );
-        }
-        ParsedRef::Tag(name) => {
-            ui.label(
-                RichText::new(format!(" 🏷 {name} "))
-                    .small()
-                    .color(pal.warn_box_fg)
-                    .background_color(pal.sub_box_bg),
-            );
-        }
-    }
+    let (label, bg, fg) = match pr {
+        ParsedRef::HeadBranch(name) => (
+            format!("{} {name}", icons::GIT_BRANCH),
+            pal.badge_local_bg,
+            pal.badge_local_fg,
+        ),
+        ParsedRef::DetachedHead => ("HEAD".to_owned(), pal.warn_box_bg, pal.warn_box_fg),
+        ParsedRef::LocalBranch(name) => (name.clone(), pal.sub_box_bg, lane_col),
+        ParsedRef::RemoteBranch(name) => (name.clone(), pal.ref_remote_bg, pal.ref_fg),
+        ParsedRef::Tag(name) => (
+            format!("{} {name}", icons::TAG),
+            pal.warn_box_bg,
+            pal.warn_box_fg,
+        ),
+    };
+    ui::badge(ui, label, bg, fg);
 }
 
 fn render_selected_commit_inspector(
@@ -1105,8 +1066,7 @@ fn render_selected_commit_inspector(
 ) {
     egui::Frame::NONE
         .fill(pal.card_bg)
-        .stroke(Stroke::new(1.0_f32, pal.divider))
-        .corner_radius(6.0)
+        .corner_radius(tokens::CARD_RADIUS)
         .inner_margin(egui::Margin::symmetric(10, 8))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
@@ -1117,7 +1077,7 @@ fn render_selected_commit_inspector(
                         .strong()
                         .color(pal.accent_blue),
                 );
-                ui.strong(&commit.subject);
+                ui.label(ui::typography::section(&commit.subject));
                 ui.label(
                     RichText::new(format!(
                         "· {} · {}",

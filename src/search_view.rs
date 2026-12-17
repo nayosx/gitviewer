@@ -329,7 +329,7 @@ impl GitDiffApp {
         open_explorer_path: &mut Option<String>,
         open_editor_path: &mut Option<String>,
     ) {
-        let preview_bg = pal.canvas_bg;
+        let preview_bg = pal.file_preview_bg;
 
         egui::Frame::NONE
             .fill(preview_bg)
@@ -679,29 +679,10 @@ impl GitDiffApp {
 
             ui.separator();
 
-            let prev_scope = self.text_search_options.scope;
-            ui.selectable_value(
-                &mut self.text_search_options.scope,
-                SearchScope::DiffOnly,
-                t("En cambios", "In changes"),
-            )
-            .on_hover_text(t(
-                "Buscar solo dentro de las líneas del diff actual",
-                "Search only within current diff lines",
-            ));
-            ui.selectable_value(
-                &mut self.text_search_options.scope,
-                SearchScope::WholeRepo,
-                t("Todo el proyecto", "Whole project"),
-            )
-            .on_hover_text(t(
-                "Buscar en todo el repositorio con git grep (incluye archivos sin cambios y untracked)",
-                "Search across the entire repository with git grep (includes unchanged and untracked files)",
-            ));
-            if self.text_search_options.scope != prev_scope {
-                scope_changed = true;
-            }
-
+            scope_changed |= ui::segmented(ui, &mut self.text_search_options.scope, [
+                (SearchScope::DiffOnly, t("En cambios", "In changes")),
+                (SearchScope::WholeRepo, t("Todo el proyecto", "Whole project")),
+            ]);
             if self.text_search_options.scope == SearchScope::DiffOnly {
                 ui.separator();
                 let prev_line_filter = self.text_search_options.diff_line_filter;
@@ -844,20 +825,17 @@ impl GitDiffApp {
         let avail_w = ui.available_width();
         let label_col_w = 92.0_f32;
         let right_controls_w = 220.0_f32;
-        let input_w = (avail_w - label_col_w - right_controls_w - 24.0).clamp(240.0, 720.0);
-        let input_h = ui.spacing().interact_size.y + 4.0;
+        let input_w = (avail_w - label_col_w - right_controls_w).clamp(120.0, 720.0);
+        let input_h = ui::tokens::INPUT_HEIGHT;
         let total = self.text_search_results.total_matches;
         let cur_num = self.active_search_match_idx.map_or(0, |i| i + 1);
-        let has_patterns = !self
-            .text_search_options
-            .exclude_patterns
-            .trim()
-            .is_empty();
+        let has_patterns = !self.text_search_options.exclude_patterns.trim().is_empty();
         let compiled_rules =
-            search::ExcludeMatcher::compile(&self.text_search_options.exclude_patterns).rule_count();
+            search::ExcludeMatcher::compile(&self.text_search_options.exclude_patterns)
+                .rule_count();
 
         // Row A: Search
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.allocate_ui_with_layout(
                 egui::vec2(label_col_w, input_h),
                 egui::Layout::left_to_right(egui::Align::Center),
@@ -871,13 +849,15 @@ impl GitDiffApp {
 
             let search_resp = ui.add_sized(
                 egui::vec2(input_w, input_h),
-                egui::TextEdit::singleline(&mut self.text_search_query)
-                    .id(egui::Id::new("text_search_panel_input"))
-                    .hint_text(t(
+                ui::search_input(
+                    &mut self.text_search_query,
+                    t(
                         "Buscar texto exacto (ej. OldClass)...",
                         "Search exact text (e.g. OldClass)...",
-                    ))
-                    .desired_width(input_w),
+                    ),
+                )
+                .id(egui::Id::new("text_search_panel_input"))
+                .desired_width(input_w),
             );
             if self.pending_focus_text_search {
                 search_resp.request_focus();
@@ -893,9 +873,12 @@ impl GitDiffApp {
             }
 
             if ui
-                .selectable_label(
-                    self.text_search_options.case_sensitive,
-                    icons::CASE_SENSITIVE,
+                .add(
+                    ui::Button::toggle(
+                        icons::CASE_SENSITIVE,
+                        self.text_search_options.case_sensitive,
+                    )
+                    .compact(),
                 )
                 .on_hover_text(t(
                     "Distinguir mayúsculas y minúsculas (Aa)",
@@ -903,12 +886,14 @@ impl GitDiffApp {
                 ))
                 .clicked()
             {
-                self.text_search_options.case_sensitive =
-                    !self.text_search_options.case_sensitive;
+                self.text_search_options.case_sensitive = !self.text_search_options.case_sensitive;
                 options_changed = true;
             }
             if ui
-                .selectable_label(self.text_search_options.whole_word, icons::WHOLE_WORD)
+                .add(
+                    ui::Button::toggle(icons::WHOLE_WORD, self.text_search_options.whole_word)
+                        .compact(),
+                )
                 .on_hover_text(t("Coincidir palabra completa", "Match whole word"))
                 .clicked()
             {
@@ -927,10 +912,7 @@ impl GitDiffApp {
             }
             if ui
                 .add_enabled(total > 0, egui::Button::new(icons::ARROW_DOWN).small())
-                .on_hover_text(t(
-                    "Siguiente coincidencia (Enter)",
-                    "Next match (Enter)",
-                ))
+                .on_hover_text(t("Siguiente coincidencia (Enter)", "Next match (Enter)"))
                 .clicked()
             {
                 nav_delta = 1;
@@ -954,7 +936,7 @@ impl GitDiffApp {
         ui.add_space(3.0);
 
         // Row B: Exclude
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.allocate_ui_with_layout(
                 egui::vec2(label_col_w, input_h),
                 egui::Layout::left_to_right(egui::Align::Center),
@@ -1046,7 +1028,7 @@ impl GitDiffApp {
 
         // Resizable Split Body
         let avail = ui.available_rect_before_wrap();
-        let body_size = egui::vec2(avail.width().max(120.0), avail.height().max(80.0));
+        let body_size = egui::vec2(avail.width().max(0.0), avail.height().max(0.0));
         let (total_rect, _) = ui.allocate_exact_size(body_size, egui::Sense::hover());
 
         if self.search_show_preview && total_rect.width() >= 560.0 {
@@ -1055,10 +1037,8 @@ impl GitDiffApp {
             let left_w =
                 (usable_w * self.search_split_ratio).clamp(240.0, (usable_w - 260.0).max(240.0));
 
-            let left_rect = egui::Rect::from_min_size(
-                total_rect.min,
-                egui::vec2(left_w, total_rect.height()),
-            );
+            let left_rect =
+                egui::Rect::from_min_size(total_rect.min, egui::vec2(left_w, total_rect.height()));
             let splitter_rect = egui::Rect::from_min_size(
                 egui::pos2(left_rect.max.x, total_rect.min.y),
                 egui::vec2(splitter_w, total_rect.height()),

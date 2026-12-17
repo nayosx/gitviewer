@@ -384,7 +384,11 @@ fn run_git_c_locale(repo_path: &str, args: &[&str]) -> Result<String, String> {
 
 /// Runs a network git command non-interactively with `GIT_TERMINAL_PROMPT=0` and a timeout.
 /// Returns `Err((message, is_auth_or_timeout))` on failure.
-fn run_git_network(repo_path: &str, args: &[&str], timeout_secs: u64) -> Result<String, (String, bool)> {
+fn run_git_network(
+    repo_path: &str,
+    args: &[&str],
+    timeout_secs: u64,
+) -> Result<String, (String, bool)> {
     let mut cmd = Command::new("git");
     apply_macos_path(&mut cmd);
     cmd.args(args)
@@ -507,7 +511,11 @@ pub fn parse_upstream_remote(upstream: &str, remotes: &[String]) -> Option<(Stri
     if trimmed.is_empty() {
         return None;
     }
-    let mut sorted: Vec<&str> = remotes.iter().map(String::as_str).filter(|r| !r.is_empty()).collect();
+    let mut sorted: Vec<&str> = remotes
+        .iter()
+        .map(String::as_str)
+        .filter(|r| !r.is_empty())
+        .collect();
     sorted.sort_by_key(|r| std::cmp::Reverse(r.len()));
     for r in sorted {
         if let Some(rest) = trimmed.strip_prefix(r).and_then(|s| s.strip_prefix('/')) {
@@ -642,11 +650,13 @@ pub fn build_remote_rename_command(
     let old_q = shell_quote_arg(old_branch.trim());
     let new_q = shell_quote_arg(new_branch.trim());
     if from_local {
-        format!(
-            "git push -u {r} {new_q} && git push {r} --delete {old_q}"
-        )
+        format!("git push -u {r} {new_q} && git push {r} --delete {old_q}")
     } else {
-        let src_ref = shell_quote_arg(&format!("refs/remotes/{}/{}", remote.trim(), old_branch.trim()));
+        let src_ref = shell_quote_arg(&format!(
+            "refs/remotes/{}/{}",
+            remote.trim(),
+            old_branch.trim()
+        ));
         let dst_ref = shell_quote_arg(&format!("refs/heads/{}", new_branch.trim()));
         format!("git push {r} {src_ref}:{dst_ref} && git push {r} --delete {old_q}")
     }
@@ -774,7 +784,14 @@ fn detect_diff_needs(files: &[WorkingFile]) -> (bool, bool) {
 pub fn get_working_diff(repo_path: &str, ignore_whitespace: bool) -> Result<WorkingDiff, String> {
     let status_out = run_git(
         repo_path,
-        &["-c", "core.quotepath=false", "status", "--porcelain", "-uall", "-z"],
+        &[
+            "-c",
+            "core.quotepath=false",
+            "status",
+            "--porcelain",
+            "-uall",
+            "-z",
+        ],
     )?;
     let files = parse_porcelain_z(&status_out);
     let (has_unstaged_tracked, has_staged) = detect_diff_needs(&files);
@@ -837,6 +854,47 @@ fn has_head(repo_path: &str) -> bool {
 
 pub fn stage_file(repo_path: &str, file_path: &str) -> Result<(), String> {
     run_git(repo_path, &["add", "--", file_path]).map(|_| ())
+}
+
+pub fn stage_files(repo_path: &str, file_paths: &[String]) -> Result<(), String> {
+    if file_paths.is_empty() {
+        return Ok(());
+    }
+
+    let mut cmd = Command::new("git");
+    apply_macos_path(&mut cmd);
+    cmd.args(["add", "--pathspec-from-file=-", "--pathspec-file-nul"])
+        .current_dir(repo_path)
+        .stdin(Stdio::piped());
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("No se pudo ejecutar git: {e}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        for path in file_paths {
+            let literal_pathspec = format!(":(literal){path}");
+            stdin
+                .write_all(literal_pathspec.as_bytes())
+                .and_then(|_| stdin.write_all(&[0]))
+                .map_err(|e| format!("No se pudieron enviar las rutas a git: {e}"))?;
+        }
+    }
+    let output = child
+        .wait_with_output()
+        .map_err(|e| format!("No se pudo completar git add: {e}"))?;
+
+    if output.status.success() {
+        Ok(())
+    } else {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        Err(if stderr.is_empty() {
+            format!("git salió con código {:?}", output.status.code())
+        } else {
+            stderr
+        })
+    }
 }
 
 pub fn stage_all(repo_path: &str) -> Result<(), String> {
@@ -1021,11 +1079,7 @@ fn is_valid_semver_ident_list(raw: &str, allow_leading_zero_numeric: bool) -> bo
         return false;
     }
     raw.split('.').all(|seg| {
-        if seg.is_empty()
-            || !seg
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '-')
-        {
+        if seg.is_empty() || !seg.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
             return false;
         }
         if !allow_leading_zero_numeric
@@ -1243,9 +1297,7 @@ pub fn create_tag(
     require_semver: bool,
 ) -> Result<String, String> {
     let valid_name = validate_tag_name(repo_path, raw_name, require_semver)?;
-    let msg = annotation_message
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
+    let msg = annotation_message.map(str::trim).filter(|s| !s.is_empty());
     let target = target_ref
         .map(str::trim)
         .filter(|s| !s.is_empty() && !s.starts_with('-'));
@@ -1292,8 +1344,9 @@ pub fn validate_branch_name(repo_path: &str, raw_name: &str) -> Result<String, S
     if name.starts_with('-') {
         return Err("El nombre de la rama no puede empezar con '-'.".to_string());
     }
-    run_git(repo_path, &["check-ref-format", "--branch", name])
-        .map_err(|_| format!("Nombre de rama inválido: '{name}'. Evita espacios, '..', '~', '^', ':' o '\\'."))?;
+    run_git(repo_path, &["check-ref-format", "--branch", name]).map_err(|_| {
+        format!("Nombre de rama inválido: '{name}'. Evita espacios, '..', '~', '^', ':' o '\\'.")
+    })?;
     Ok(name.to_string())
 }
 
@@ -1338,11 +1391,7 @@ pub fn validate_remote_url(raw_url: &str) -> Result<String, String> {
         .to_string());
     }
     if url.starts_with('-') || url.chars().any(|c| c.is_control()) {
-        return Err(t(
-            "URL de remoto inválida.",
-            "Invalid remote URL.",
-        )
-        .to_string());
+        return Err(t("URL de remoto inválida.", "Invalid remote URL.").to_string());
     }
     Ok(url.to_string())
 }
@@ -1685,7 +1734,10 @@ pub fn delete_local_branch(repo_path: &str, branch: &str, force: bool) -> Result
     Ok(format!("Rama local '{target}' eliminada."))
 }
 
-pub fn fetch_remote_prune(repo_path: &str, remote: Option<&str>) -> Result<String, RemoteActionError> {
+pub fn fetch_remote_prune(
+    repo_path: &str,
+    remote: Option<&str>,
+) -> Result<String, RemoteActionError> {
     let clean_remote = remote.map(str::trim).filter(|s| !s.is_empty());
     let fallback_command = build_fetch_prune_command(clean_remote);
     let args: Vec<&str> = match clean_remote {
@@ -1732,15 +1784,18 @@ pub fn get_branch_sync_status(repo_path: &str) -> BranchSyncStatus {
     };
 
     let (ahead, behind) = if upstream.is_some() {
-        run_git(repo_path, &["rev-list", "--left-right", "--count", "HEAD...@{u}"])
-            .ok()
-            .and_then(|out| {
-                let mut parts = out.split_whitespace();
-                let a = parts.next()?.parse::<usize>().ok()?;
-                let b = parts.next()?.parse::<usize>().ok()?;
-                Some((a, b))
-            })
-            .unwrap_or((0, 0))
+        run_git(
+            repo_path,
+            &["rev-list", "--left-right", "--count", "HEAD...@{u}"],
+        )
+        .ok()
+        .and_then(|out| {
+            let mut parts = out.split_whitespace();
+            let a = parts.next()?.parse::<usize>().ok()?;
+            let b = parts.next()?.parse::<usize>().ok()?;
+            Some((a, b))
+        })
+        .unwrap_or((0, 0))
     } else {
         (0, 0)
     };
@@ -1803,26 +1858,33 @@ pub fn pull_current_branch(
     match run_git_network(repo_path, &args, 45) {
         Ok(stdout) => {
             let low = stdout.to_ascii_lowercase();
-            let message = if low.contains("already up to date") || low.contains("already up-to-date")
-            {
-                t(
-                    "Ya estás actualizado con el remoto.",
-                    "Already up to date with remote.",
-                )
-                .to_string()
-            } else {
-                t(
-                    "Cambios descargados del remoto (pull).",
-                    "Pulled changes from remote.",
-                )
-                .to_string()
-            };
+            let message =
+                if low.contains("already up to date") || low.contains("already up-to-date") {
+                    t(
+                        "Ya estás actualizado con el remoto.",
+                        "Already up to date with remote.",
+                    )
+                    .to_string()
+                } else {
+                    t(
+                        "Cambios descargados del remoto (pull).",
+                        "Pulled changes from remote.",
+                    )
+                    .to_string()
+                };
             Ok(PullOutcome::Pulled { message })
         }
         Err((message, is_auth_or_timeout)) => {
             let status_out = run_git(
                 repo_path,
-                &["-c", "core.quotepath=false", "status", "--porcelain", "-uall", "-z"],
+                &[
+                    "-c",
+                    "core.quotepath=false",
+                    "status",
+                    "--porcelain",
+                    "-uall",
+                    "-z",
+                ],
             )
             .unwrap_or_default();
             let files = parse_porcelain_z(&status_out);
@@ -2029,9 +2091,13 @@ pub fn delete_local_and_remote_branch(
     let rb = remote_branch.trim();
     let fallback_command = build_remote_delete_command(r, rb);
     match run_git_network(repo_path, &["push", r, "--delete", rb], 30) {
-        Ok(_) => Ok(format!("Rama '{branch}' eliminada en local y en '{r}/{rb}'.")),
+        Ok(_) => Ok(format!(
+            "Rama '{branch}' eliminada en local y en '{r}/{rb}'."
+        )),
         Err((msg, is_auth)) => Err(RemoteActionError {
-            message: format!("La rama local '{branch}' se eliminó, pero falló al eliminar en remoto '{r}/{rb}': {msg}"),
+            message: format!(
+                "La rama local '{branch}' se eliminó, pero falló al eliminar en remoto '{r}/{rb}': {msg}"
+            ),
             fallback_command,
             is_auth_or_timeout: is_auth,
         }),
@@ -2045,11 +2111,12 @@ pub fn rename_branch_with_remote(
     remote: &str,
     remote_old_branch: &str,
 ) -> Result<String, RemoteActionError> {
-    let valid_new = validate_branch_name(repo_path, new_name).map_err(|message| RemoteActionError {
-        message,
-        fallback_command: String::new(),
-        is_auth_or_timeout: false,
-    })?;
+    let valid_new =
+        validate_branch_name(repo_path, new_name).map_err(|message| RemoteActionError {
+            message,
+            fallback_command: String::new(),
+            is_auth_or_timeout: false,
+        })?;
     rename_local_branch(repo_path, old_name, &valid_new).map_err(|message| RemoteActionError {
         message,
         fallback_command: String::new(),
@@ -2061,19 +2128,25 @@ pub fn rename_branch_with_remote(
     let fallback_command = build_remote_rename_command(r, rold, &valid_new, true);
     if let Err((msg, is_auth)) = run_git_network(repo_path, &["push", "-u", r, &valid_new], 30) {
         return Err(RemoteActionError {
-            message: format!("Rama local renombrada a '{valid_new}', pero falló al subirla a '{r}': {msg}"),
+            message: format!(
+                "Rama local renombrada a '{valid_new}', pero falló al subirla a '{r}': {msg}"
+            ),
             fallback_command,
             is_auth_or_timeout: is_auth,
         });
     }
     if let Err((msg, is_auth)) = run_git_network(repo_path, &["push", r, "--delete", rold], 30) {
         return Err(RemoteActionError {
-            message: format!("Se subió '{r}/{valid_new}', pero falló al eliminar la antigua '{r}/{rold}': {msg}"),
+            message: format!(
+                "Se subió '{r}/{valid_new}', pero falló al eliminar la antigua '{r}/{rold}': {msg}"
+            ),
             fallback_command: build_remote_delete_command(r, rold),
             is_auth_or_timeout: is_auth,
         });
     }
-    Ok(format!("Rama renombrada a '{valid_new}' en local y en '{r}'."))
+    Ok(format!(
+        "Rama renombrada a '{valid_new}' en local y en '{r}'."
+    ))
 }
 
 pub fn rename_remote_branch_only(
@@ -2084,11 +2157,12 @@ pub fn rename_remote_branch_only(
 ) -> Result<String, RemoteActionError> {
     let r = remote.trim();
     let old_b = old_branch.trim();
-    let valid_new = validate_branch_name(repo_path, new_branch).map_err(|message| RemoteActionError {
-        message,
-        fallback_command: String::new(),
-        is_auth_or_timeout: false,
-    })?;
+    let valid_new =
+        validate_branch_name(repo_path, new_branch).map_err(|message| RemoteActionError {
+            message,
+            fallback_command: String::new(),
+            is_auth_or_timeout: false,
+        })?;
     if old_b == valid_new {
         return Err(RemoteActionError {
             message: "El nuevo nombre es igual al nombre actual en el remoto.".to_string(),
@@ -2108,13 +2182,17 @@ pub fn rename_remote_branch_only(
     }
     if let Err((msg, is_auth)) = run_git_network(repo_path, &["push", r, "--delete", old_b], 30) {
         return Err(RemoteActionError {
-            message: format!("Se creó '{r}/{valid_new}', pero falló al eliminar '{r}/{old_b}': {msg}"),
+            message: format!(
+                "Se creó '{r}/{valid_new}', pero falló al eliminar '{r}/{old_b}': {msg}"
+            ),
             fallback_command: build_remote_delete_command(r, old_b),
             is_auth_or_timeout: is_auth,
         });
     }
     let _ = run_git_network(repo_path, &["fetch", "--prune", r], 20);
-    Ok(format!("Rama remota renombrada: '{r}/{old_b}' → '{r}/{valid_new}'."))
+    Ok(format!(
+        "Rama remota renombrada: '{r}/{old_b}' → '{r}/{valid_new}'."
+    ))
 }
 
 pub fn discard_file_changes(
@@ -2125,9 +2203,14 @@ pub fn discard_file_changes(
 ) -> Result<String, String> {
     let rel = Path::new(file_path);
     if rel.is_absolute()
-        || rel
-            .components()
-            .any(|c| matches!(c, std::path::Component::ParentDir | std::path::Component::RootDir | std::path::Component::Prefix(_)))
+        || rel.components().any(|c| {
+            matches!(
+                c,
+                std::path::Component::ParentDir
+                    | std::path::Component::RootDir
+                    | std::path::Component::Prefix(_)
+            )
+        })
     {
         return Err(t("Ruta de archivo no permitida.", "File path not allowed.").to_string());
     }
@@ -2138,7 +2221,10 @@ pub fn discard_file_changes(
         } else {
             format!("Backup before discarding {file_path}")
         };
-        let out = run_git(repo_path, &["stash", "push", "-u", "-m", &label, "--", file_path])?;
+        let out = run_git(
+            repo_path,
+            &["stash", "push", "-u", "-m", &label, "--", file_path],
+        )?;
         if out.contains("No local changes to save") {
             return Ok(if i18n::is_es() {
                 format!("No había cambios por descartar en {file_path}.")
@@ -2192,7 +2278,14 @@ pub fn create_manual_stash(
 ) -> Result<String, String> {
     let status_out = run_git(
         repo_path,
-        &["-c", "core.quotepath=false", "status", "--porcelain", "-uall", "-z"],
+        &[
+            "-c",
+            "core.quotepath=false",
+            "status",
+            "--porcelain",
+            "-uall",
+            "-z",
+        ],
     )?;
     if parse_porcelain_z(&status_out).is_empty() {
         return Err(t(
@@ -2450,10 +2543,7 @@ pub fn get_commit_details(repo_path: &str, full_hash: &str) -> Result<CommitDeta
             cols[1].trim().to_string()
         };
 
-        let (additions, deletions) = stats_by_path
-            .get(&path)
-            .copied()
-            .unwrap_or((None, None));
+        let (additions, deletions) = stats_by_path.get(&path).copied().unwrap_or((None, None));
         files.push(CommitFileChange {
             status,
             path,
@@ -2499,7 +2589,14 @@ pub fn remote_branches_containing_commit(repo_path: &str, full_hash: &str) -> Ve
 fn stash_working_tree(repo_path: &str, label: &str) -> Result<bool, String> {
     let status_out = run_git(
         repo_path,
-        &["-c", "core.quotepath=false", "status", "--porcelain", "-uall", "-z"],
+        &[
+            "-c",
+            "core.quotepath=false",
+            "status",
+            "--porcelain",
+            "-uall",
+            "-z",
+        ],
     )?;
     if parse_porcelain_z(&status_out).is_empty() {
         return Ok(false);
@@ -2574,9 +2671,7 @@ pub fn revert_commit(
                 "Commit {short_hash} revertido. Tus cambios previos quedaron guardados en Respaldos (Stash)."
             )
         } else {
-            format!(
-                "Commit {short_hash} reverted. Your previous changes were saved to Stash."
-            )
+            format!("Commit {short_hash} reverted. Your previous changes were saved to Stash.")
         })
     } else {
         Ok(if i18n::is_es() {
@@ -2638,7 +2733,14 @@ pub fn cherry_pick_commit(
         Err(err) => {
             let status_out = run_git(
                 repo_path,
-                &["-c", "core.quotepath=false", "status", "--porcelain", "-uall", "-z"],
+                &[
+                    "-c",
+                    "core.quotepath=false",
+                    "status",
+                    "--porcelain",
+                    "-uall",
+                    "-z",
+                ],
             )
             .unwrap_or_default();
             let files = parse_porcelain_z(&status_out);
@@ -2745,9 +2847,7 @@ pub fn apply_stash(repo_path: &str, stash_ref: &str, drop_after: bool) -> Result
                 "No se pudo aplicar {stash_ref} (el respaldo sigue guardado en la lista): {err}"
             )
         } else {
-            format!(
-                "Could not apply {stash_ref} (the backup remains saved in the list): {err}"
-            )
+            format!("Could not apply {stash_ref} (the backup remains saved in the list): {err}")
         }),
     }
 }
@@ -2921,7 +3021,9 @@ fn resolve_command_path(command: &str) -> Option<String> {
                 }
             }
             let bundle_cli = match trimmed {
-                "code" => Some("/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code"),
+                "code" => {
+                    Some("/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code")
+                }
                 "cursor" => Some("/Applications/Cursor.app/Contents/Resources/app/bin/cursor"),
                 "subl" => Some("/Applications/Sublime Text.app/Contents/SharedSupport/bin/subl"),
                 "zed" => Some("/Applications/Zed.app/Contents/MacOS/cli"),
@@ -2942,11 +3044,7 @@ pub fn check_editor_available(command: &str) -> bool {
     resolve_command_path(command).is_some()
 }
 
-pub fn open_in_editor(
-    command: &str,
-    args_template: &str,
-    target_path: &str,
-) -> Result<(), String> {
+pub fn open_in_editor(command: &str, args_template: &str, target_path: &str) -> Result<(), String> {
     let resolved = resolve_command_path(command).ok_or_else(|| {
         if i18n::is_es() {
             format!("No se encontró el editor '{command}' en el sistema.")
@@ -2963,23 +3061,33 @@ pub fn open_in_editor(
             let mut cmd = Command::new("cmd.exe");
             cmd.arg("/C").arg(&resolved).args(&args);
             cmd.creation_flags(CREATE_NO_WINDOW);
-            cmd.spawn()
-                .map_err(|e| format!("{}: {e}", t("No se pudo abrir el editor", "Could not open editor")))?;
+            cmd.spawn().map_err(|e| {
+                format!(
+                    "{}: {e}",
+                    t("No se pudo abrir el editor", "Could not open editor")
+                )
+            })?;
         } else {
             let mut cmd = Command::new(&resolved);
             cmd.args(&args);
             cmd.creation_flags(CREATE_NO_WINDOW);
-            cmd.spawn()
-                .map_err(|e| format!("{}: {e}", t("No se pudo abrir el editor", "Could not open editor")))?;
+            cmd.spawn().map_err(|e| {
+                format!(
+                    "{}: {e}",
+                    t("No se pudo abrir el editor", "Could not open editor")
+                )
+            })?;
         }
     }
 
     #[cfg(not(windows))]
     {
-        Command::new(&resolved)
-            .args(&args)
-            .spawn()
-            .map_err(|e| format!("{}: {e}", t("No se pudo abrir el editor", "Could not open editor")))?;
+        Command::new(&resolved).args(&args).spawn().map_err(|e| {
+            format!(
+                "{}: {e}",
+                t("No se pudo abrir el editor", "Could not open editor")
+            )
+        })?;
     }
 
     Ok(())
@@ -2987,29 +3095,32 @@ pub fn open_in_editor(
 
 pub fn select_folder_dialog() -> Option<String> {
     rfd::FileDialog::new()
-        .set_title(t("Selecciona un repositorio Git", "Select a Git repository"))
+        .set_title(t(
+            "Selecciona un repositorio Git",
+            "Select a Git repository",
+        ))
         .pick_folder()
         .map(|p| p.to_string_lossy().into_owned())
 }
 
 pub fn select_executable_dialog() -> Option<String> {
-    let dialog = rfd::FileDialog::new()
-        .set_title(t("Selecciona el ejecutable del editor", "Select editor executable"));
+    let dialog = rfd::FileDialog::new().set_title(t(
+        "Selecciona el ejecutable del editor",
+        "Select editor executable",
+    ));
     #[cfg(windows)]
     let dialog = dialog.add_filter(t("Ejecutables", "Executables"), &["exe", "cmd", "bat"]);
-    dialog
-        .pick_file()
-        .map(|p| p.to_string_lossy().into_owned())
+    dialog.pick_file().map(|p| p.to_string_lossy().into_owned())
 }
 
 pub fn select_terminal_executable_dialog() -> Option<String> {
-    let dialog = rfd::FileDialog::new()
-        .set_title(t("Selecciona el ejecutable de la terminal", "Select terminal executable"));
+    let dialog = rfd::FileDialog::new().set_title(t(
+        "Selecciona el ejecutable de la terminal",
+        "Select terminal executable",
+    ));
     #[cfg(windows)]
     let dialog = dialog.add_filter(t("Ejecutables", "Executables"), &["exe", "cmd", "bat"]);
-    dialog
-        .pick_file()
-        .map(|p| p.to_string_lossy().into_owned())
+    dialog.pick_file().map(|p| p.to_string_lossy().into_owned())
 }
 
 pub fn select_export_shortcuts_path() -> Option<std::path::PathBuf> {
@@ -3600,8 +3711,7 @@ pub enum TerminalCommandLaunchMode {
 }
 
 fn encode_base64(input: &[u8]) -> String {
-    const TABLE: &[u8; 64] =
-        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
     for chunk in input.chunks(3) {
         let b0 = chunk[0];
@@ -4294,9 +4404,15 @@ pub fn check_git_installed() -> Result<String, String> {
             let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
             Err(if stderr.is_empty() {
                 if i18n::is_es() {
-                    format!("'git --version' salió con código {:?}.", output.status.code())
+                    format!(
+                        "'git --version' salió con código {:?}.",
+                        output.status.code()
+                    )
                 } else {
-                    format!("'git --version' exited with code {:?}.", output.status.code())
+                    format!(
+                        "'git --version' exited with code {:?}.",
+                        output.status.code()
+                    )
                 }
             } else {
                 stderr
@@ -4422,7 +4538,11 @@ pub fn get_repo_merge_state(repo_path: &str, files: &[WorkingFile]) -> RepoMerge
     }
 }
 
-pub fn merge_branch(repo_path: &str, source_ref: &str, no_ff: bool) -> Result<MergeOutcome, String> {
+pub fn merge_branch(
+    repo_path: &str,
+    source_ref: &str,
+    no_ff: bool,
+) -> Result<MergeOutcome, String> {
     let source = source_ref.trim();
     if source.is_empty() || source.starts_with('-') {
         return Err(t(
@@ -4465,7 +4585,14 @@ pub fn merge_branch(repo_path: &str, source_ref: &str, no_ff: bool) -> Result<Me
 
     let status_out = run_git(
         repo_path,
-        &["-c", "core.quotepath=false", "status", "--porcelain", "-uall", "-z"],
+        &[
+            "-c",
+            "core.quotepath=false",
+            "status",
+            "--porcelain",
+            "-uall",
+            "-z",
+        ],
     )
     .unwrap_or_default();
     let files = parse_porcelain_z(&status_out);
@@ -4474,13 +4601,9 @@ pub fn merge_branch(repo_path: &str, source_ref: &str, no_ff: bool) -> Result<Me
     if state.operation == Some(MergeOperationKind::Merge) || !state.conflicted_files.is_empty() {
         let conflict_count = state.conflicted_files.len();
         let message = if i18n::is_es() {
-            format!(
-                "Merge de '{source}' con {conflict_count} archivo(s) en conflicto."
-            )
+            format!("Merge de '{source}' con {conflict_count} archivo(s) en conflicto.")
         } else {
-            format!(
-                "Merge of '{source}' has {conflict_count} conflicted file(s)."
-            )
+            format!("Merge of '{source}' has {conflict_count} conflicted file(s).")
         };
         return Ok(MergeOutcome::Conflicts { message });
     }
@@ -4586,10 +4709,17 @@ pub fn continue_merge_operation(
             } else {
                 run_git(repo_path, &["commit", "--no-edit"])?;
             }
-            Ok(t("Merge finalizado y confirmado.", "Merge committed and finalized.").to_string())
+            Ok(t(
+                "Merge finalizado y confirmado.",
+                "Merge committed and finalized.",
+            )
+            .to_string())
         }
         MergeOperationKind::Rebase => {
-            run_git(repo_path, &["-c", "core.editor=true", "rebase", "--continue"])?;
+            run_git(
+                repo_path,
+                &["-c", "core.editor=true", "rebase", "--continue"],
+            )?;
             Ok(t("Rebase continuado.", "Rebase continued.").to_string())
         }
         MergeOperationKind::CherryPick => {
@@ -4600,7 +4730,10 @@ pub fn continue_merge_operation(
             Ok(t("Cherry-pick continuado.", "Cherry-pick continued.").to_string())
         }
         MergeOperationKind::Revert => {
-            run_git(repo_path, &["-c", "core.editor=true", "revert", "--continue"])?;
+            run_git(
+                repo_path,
+                &["-c", "core.editor=true", "revert", "--continue"],
+            )?;
             Ok(t("Revert continuado.", "Revert continued.").to_string())
         }
     }
@@ -4685,12 +4818,7 @@ mod tests {
     fn open_in_terminal_rejects_missing_directory() {
         let missing = std::env::temp_dir().join("git_diff_ui_nonexistent_terminal_dir_999999");
         let _ = fs::remove_dir_all(&missing);
-        let res = open_in_terminal(
-            TerminalPreset::Auto,
-            "",
-            "",
-            &missing.to_string_lossy(),
-        );
+        let res = open_in_terminal(TerminalPreset::Auto, "", "", &missing.to_string_lossy());
         assert!(res.is_err());
     }
 
@@ -4759,6 +4887,20 @@ mod tests {
         let wd4 = get_working_diff(&repo, false).expect("diff after restore --staged");
         assert!(!wd4.files[0].is_staged());
         assert!(wd4.files[0].is_unstaged());
+
+        let file_b = dir.join("special[1].txt");
+        fs::write(&file_b, "otro archivo\n").expect("write file_b");
+        stage_files(
+            &repo,
+            &[
+                "archivo con espacio.txt".to_string(),
+                "special[1].txt".to_string(),
+            ],
+        )
+        .expect("stage selected files");
+        let wd5 = get_working_diff(&repo, false).expect("diff after staging selection");
+        assert_eq!(wd5.files.len(), 2);
+        assert!(wd5.files.iter().all(WorkingFile::is_staged));
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -4965,7 +5107,10 @@ mod tests {
         assert_eq!(parse_upstream_remote("invalid", &remotes), None);
 
         assert_eq!(shell_quote_arg("feature/login"), "feature/login");
-        assert_eq!(shell_quote_arg("rama con espacios"), "\"rama con espacios\"");
+        assert_eq!(
+            shell_quote_arg("rama con espacios"),
+            "\"rama con espacios\""
+        );
         assert_eq!(
             build_fetch_prune_command(Some("origin")),
             "git fetch --prune origin"
@@ -4983,8 +5128,12 @@ mod tests {
             build_remote_rename_command("origin", "old", "new", false),
             "git push origin refs/remotes/origin/old:refs/heads/new && git push origin --delete old"
         );
-        assert!(is_unmerged_delete_error("error: the branch 'feat' is not fully merged."));
-        assert!(is_unmerged_delete_error("If you are sure you want to delete it, run 'git branch -D feat'."));
+        assert!(is_unmerged_delete_error(
+            "error: the branch 'feat' is not fully merged."
+        ));
+        assert!(is_unmerged_delete_error(
+            "If you are sure you want to delete it, run 'git branch -D feat'."
+        ));
         assert!(!is_unmerged_delete_error("branch 'feat' not found"));
     }
 
@@ -5006,7 +5155,11 @@ mod tests {
 
         let ps_encoded = encode_powershell_encoded_command(ps_script.as_str());
         assert!(!ps_encoded.is_empty());
-        assert!(ps_encoded.chars().all(|c| c.is_ascii_alphanumeric() || "+/=".contains(c)));
+        assert!(
+            ps_encoded
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "+/=".contains(c))
+        );
 
         let bash_script = build_bash_confirm_script(tricky_cmd);
         assert!(bash_script.contains(&expected_b64));
@@ -5074,7 +5227,14 @@ mod tests {
 
         let status_out = run_git(
             &repo,
-            &["-c", "core.quotepath=false", "status", "--porcelain", "-uall", "-z"],
+            &[
+                "-c",
+                "core.quotepath=false",
+                "status",
+                "--porcelain",
+                "-uall",
+                "-z",
+            ],
         )
         .expect("status");
         let files = parse_porcelain_z(&status_out);
@@ -5086,7 +5246,10 @@ mod tests {
         abort_merge_operation(&repo, MergeOperationKind::Merge).expect("abort merge");
         let after_abort = get_repo_merge_state(&repo, &[]);
         assert_eq!(after_abort.operation, None);
-        assert_eq!(fs::read_to_string(&conflict_file).unwrap().trim(), "from local");
+        assert_eq!(
+            fs::read_to_string(&conflict_file).unwrap().trim(),
+            "from local"
+        );
 
         // 2. Merge again -> parse markers -> resolve with BothCurrentFirst -> write & stage -> continue
         let outcome2 = merge_branch(&repo, "feat/incoming", false).expect("merge conflict 2");
@@ -5197,7 +5360,14 @@ mod tests {
 
         let status_out = run_git(
             &clone_a,
-            &["-c", "core.quotepath=false", "status", "--porcelain", "-uall", "-z"],
+            &[
+                "-c",
+                "core.quotepath=false",
+                "status",
+                "--porcelain",
+                "-uall",
+                "-z",
+            ],
         )
         .expect("status a");
         let files = parse_porcelain_z(&status_out);
@@ -5238,8 +5408,11 @@ mod tests {
         run_git(&repo, &["checkout", "main"]).expect("checkout main");
         fs::write(dir.join("app.txt"), "v2\n").expect("write v2");
         run_git(&repo, &["commit", "-am", "main v2"]).expect("commit v2");
-        run_git(&repo, &["merge", "--no-ff", "feat/ui", "-m", "Merge feat/ui"])
-            .expect("merge feat/ui");
+        run_git(
+            &repo,
+            &["merge", "--no-ff", "feat/ui", "-m", "Merge feat/ui"],
+        )
+        .expect("merge feat/ui");
 
         // Create another unmerged branch on top so HEAD is not row 0 when querying --all
         run_git(&repo, &["checkout", "-b", "feat/extra"]).expect("branch feat/extra");
@@ -5260,10 +5433,7 @@ mod tests {
         assert!(merge_c.is_merge);
         assert!(merge_c.is_head);
         assert_eq!(merge_c.parents.len(), 2);
-        assert!(merge_c
-            .refs
-            .iter()
-            .any(|r| r.contains("refs/heads/main")));
+        assert!(merge_c.refs.iter().any(|r| r.contains("refs/heads/main")));
 
         let head_count = commits.iter().filter(|c| c.is_head).count();
         assert_eq!(head_count, 1);
@@ -5322,14 +5492,8 @@ mod tests {
         run_git(&repo, &["commit", "-am", "main change"]).expect("commit main");
 
         // 1. Clean cherry-pick applies smoothly
-        let out_clean = cherry_pick_commit(
-            &repo,
-            &clean_hash,
-            &clean_hash[..7],
-            false,
-            false,
-        )
-        .expect("clean cherry-pick");
+        let out_clean = cherry_pick_commit(&repo, &clean_hash, &clean_hash[..7], false, false)
+            .expect("clean cherry-pick");
         assert!(matches!(out_clean, CherryPickOutcome::Applied { .. }));
         assert_eq!(
             fs::read_to_string(&feature_only).unwrap().trim(),
@@ -5337,19 +5501,21 @@ mod tests {
         );
 
         // 2. Conflicting cherry-pick transitions into CherryPick merge state -> abort restores main
-        let out_conflict = cherry_pick_commit(
-            &repo,
-            &conflict_hash,
-            &conflict_hash[..7],
-            false,
-            false,
-        )
-        .expect("conflict cherry-pick");
+        let out_conflict =
+            cherry_pick_commit(&repo, &conflict_hash, &conflict_hash[..7], false, false)
+                .expect("conflict cherry-pick");
         assert!(matches!(out_conflict, CherryPickOutcome::Conflicts { .. }));
 
         let status_out = run_git(
             &repo,
-            &["-c", "core.quotepath=false", "status", "--porcelain", "-uall", "-z"],
+            &[
+                "-c",
+                "core.quotepath=false",
+                "status",
+                "--porcelain",
+                "-uall",
+                "-z",
+            ],
         )
         .expect("status");
         let files = parse_porcelain_z(&status_out);

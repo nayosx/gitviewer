@@ -26,11 +26,31 @@
   <tr>
     <td align="center" width="50%">
       <img src="assets/screenshots/main_gitviewer.png" alt="Main side-by-side diff view" /><br />
-      <sub><strong>Local changes &amp; Side-by-Side diff</strong> with syntax highlighting</sub>
+      <sub><strong>Light — Local changes &amp; Side-by-Side diff</strong> with syntax highlighting</sub>
     </td>
     <td align="center" width="50%">
-      <img src="assets/screenshots/graph_gitviewer.png" alt="Vector Git graph" /><br />
-      <sub><strong>Vector Git Graph</strong> (DAG lanes, branches &amp; quick actions)</sub>
+      <img src="assets/screenshots/main_dark_gitviewer.png" alt="Main side-by-side diff view in Dark mode" /><br />
+      <sub><strong>Dark — Local changes &amp; Side-by-Side diff</strong></sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="assets/screenshots/graph_light_gitviewer.png" alt="Git graph in Light mode showing the Linux kernel history" /><br />
+      <sub><strong>Light — Vector Git Graph</strong> with Linux kernel branches, DAG lanes, refs, and commit inspector</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="assets/screenshots/graph_dark_gitviewer.png" alt="Git graph in Dark mode showing the Linux kernel history" /><br />
+      <sub><strong>Dark — Vector Git Graph</strong> with Linux kernel branches, DAG lanes, refs, and commit inspector</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="assets/screenshots/stage_selection_light.png" alt="Selecting multiple changed files to stage" /><br />
+      <sub><strong>Bulk staging</strong> — select several changed files and stage them in one operation</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="assets/screenshots/settings_dark_gitviewer.png" alt="Settings in Dark mode" /><br />
+      <sub><strong>Dark — Settings</strong> with theme preview, scale, language, diff, and toolbar options</sub>
     </td>
   </tr>
   <tr>
@@ -140,11 +160,31 @@ bash scripts/package_macos.sh
   <tr>
     <td align="center" width="50%">
       <img src="assets/screenshots/main_gitviewer.png" alt="Vista principal de diffs side-by-side" /><br />
-      <sub><strong>Cambios locales y diff Side-by-Side</strong> con sintaxis a color</sub>
+      <sub><strong>Light — Cambios locales y diff Side-by-Side</strong> con sintaxis a color</sub>
     </td>
     <td align="center" width="50%">
-      <img src="assets/screenshots/graph_gitviewer.png" alt="Grafo Git vectorial" /><br />
-      <sub><strong>Grafo Git vectorial</strong> (carriles DAG, ramas y acciones rápidas)</sub>
+      <img src="assets/screenshots/main_dark_gitviewer.png" alt="Vista principal de diffs side-by-side en modo Dark" /><br />
+      <sub><strong>Dark — Cambios locales y diff Side-by-Side</strong></sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="assets/screenshots/graph_light_gitviewer.png" alt="Grafo Git en modo Light con el historial del kernel Linux" /><br />
+      <sub><strong>Light — Grafo Git vectorial</strong> con ramas del kernel Linux, carriles DAG, referencias e inspector de commits</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="assets/screenshots/graph_dark_gitviewer.png" alt="Grafo Git en modo Dark con el historial del kernel Linux" /><br />
+      <sub><strong>Dark — Grafo Git vectorial</strong> con ramas del kernel Linux, carriles DAG, referencias e inspector de commits</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="assets/screenshots/stage_selection_light.png" alt="Selección de varios archivos modificados para stage" /><br />
+      <sub><strong>Stage de varios archivos</strong> — selecciona varios cambios y agrégalos en una sola operación</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="assets/screenshots/settings_dark_gitviewer.png" alt="Configuración en modo Dark" /><br />
+      <sub><strong>Dark — Configuración</strong> con vista previa de tema, escala, idioma, diff y opciones de toolbar</sub>
     </td>
   </tr>
   <tr>

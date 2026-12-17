@@ -191,7 +191,10 @@ impl TerminalPreset {
 
     pub fn label(&self) -> &'static str {
         match self {
-            TerminalPreset::Auto => t("Automática (terminal del sistema)", "Automatic (system terminal)"),
+            TerminalPreset::Auto => t(
+                "Automática (terminal del sistema)",
+                "Automatic (system terminal)",
+            ),
             TerminalPreset::WindowsTerminal => "Windows Terminal",
             TerminalPreset::PowerShell => "PowerShell",
             TerminalPreset::Cmd => t("Símbolo del sistema (cmd)", "Command Prompt (cmd)"),
@@ -280,7 +283,10 @@ impl DiffViewMode {
 
     pub fn label(&self) -> &'static str {
         match self {
-            DiffViewMode::Auto => t("Automático (Unificado en laptop)", "Automatic (Unified on laptop)"),
+            DiffViewMode::Auto => t(
+                "Automático (Unificado en laptop)",
+                "Automatic (Unified on laptop)",
+            ),
             DiffViewMode::SideBySide => t("Lado a lado", "Side by side"),
             DiffViewMode::Unified => t("Unificado (1 columna)", "Unified (1 column)"),
         }
@@ -410,7 +416,10 @@ impl ToastPosition {
 
     pub fn label(&self) -> &'static str {
         match self {
-            ToastPosition::BottomRight => t("Inferior derecha (Predeterminado)", "Bottom right (Default)"),
+            ToastPosition::BottomRight => t(
+                "Inferior derecha (Predeterminado)",
+                "Bottom right (Default)",
+            ),
             ToastPosition::BottomCenter => t("Inferior centro", "Bottom center"),
             ToastPosition::BottomLeft => t("Inferior izquierda", "Bottom left"),
             ToastPosition::TopRight => t("Superior derecha", "Top right"),
@@ -849,11 +858,7 @@ impl<'a> JsonCursor<'a> {
         let mut out = String::new();
         loop {
             let b = self.peek().ok_or_else(|| {
-                t(
-                    "Cadena JSON sin cierre '\"'.",
-                    "Unterminated JSON string.",
-                )
-                .to_string()
+                t("Cadena JSON sin cierre '\"'.", "Unterminated JSON string.").to_string()
             })?;
             if b == b'"' {
                 self.pos += 1;
@@ -1110,7 +1115,11 @@ impl<'a> JsonCursor<'a> {
                     self.pos += 4;
                     Ok(())
                 } else {
-                    Err(t("Literal booleano inválido en JSON.", "Invalid boolean literal in JSON.").to_string())
+                    Err(t(
+                        "Literal booleano inválido en JSON.",
+                        "Invalid boolean literal in JSON.",
+                    )
+                    .to_string())
                 }
             }
             Some(b'f') => {
@@ -1118,7 +1127,11 @@ impl<'a> JsonCursor<'a> {
                     self.pos += 5;
                     Ok(())
                 } else {
-                    Err(t("Literal booleano inválido en JSON.", "Invalid boolean literal in JSON.").to_string())
+                    Err(t(
+                        "Literal booleano inválido en JSON.",
+                        "Invalid boolean literal in JSON.",
+                    )
+                    .to_string())
                 }
             }
             Some(b'n') => {
@@ -1126,7 +1139,11 @@ impl<'a> JsonCursor<'a> {
                     self.pos += 4;
                     Ok(())
                 } else {
-                    Err(t("Literal null inválido en JSON.", "Invalid null literal in JSON.").to_string())
+                    Err(t(
+                        "Literal null inválido en JSON.",
+                        "Invalid null literal in JSON.",
+                    )
+                    .to_string())
                 }
             }
             Some(b'-' | b'0'..=b'9') => self.skip_number(),
@@ -1155,7 +1172,11 @@ impl<'a> JsonCursor<'a> {
         if self.peek() == Some(b'.') {
             self.pos += 1;
             if !matches!(self.peek(), Some(b'0'..=b'9')) {
-                return Err(t("Número decimal JSON inválido.", "Invalid JSON decimal number.").to_string());
+                return Err(t(
+                    "Número decimal JSON inválido.",
+                    "Invalid JSON decimal number.",
+                )
+                .to_string());
             }
             while matches!(self.peek(), Some(b'0'..=b'9')) {
                 self.pos += 1;
@@ -1533,10 +1554,7 @@ impl Database {
                 "search_exclude_enabled",
                 s.search_exclude_enabled.to_string(),
             ),
-            (
-                "search_file_preview",
-                s.search_file_preview.to_string(),
-            ),
+            ("search_file_preview", s.search_file_preview.to_string()),
         ];
 
         for (k, v) in pairs {
@@ -1551,7 +1569,11 @@ impl Database {
         Ok(())
     }
 
-    pub fn save_window_geometry(&self, size: Option<[f32; 2]>, maximized: bool) -> Result<(), String> {
+    pub fn save_window_geometry(
+        &self,
+        size: Option<[f32; 2]>,
+        maximized: bool,
+    ) -> Result<(), String> {
         self.set_setting("window_maximized", &maximized.to_string())?;
         if let Some([w, h]) = size {
             let cw = (w.round() as u32).clamp(800, 7680);
@@ -1761,7 +1783,12 @@ impl Database {
                  VALUES (?1, ?2, ?3, ?4, ?5)",
                 params![clean_title, clean_description, clean_command, now, now],
             )
-            .map_err(|e| format!("{}: {e}", t("No se pudo guardar el atajo", "Could not save shortcut")))?;
+            .map_err(|e| {
+                format!(
+                    "{}: {e}",
+                    t("No se pudo guardar el atajo", "Could not save shortcut")
+                )
+            })?;
 
         let id = self.conn.last_insert_rowid();
         Ok(GitShortcutRecord {
@@ -1793,7 +1820,15 @@ impl Database {
                  WHERE id = ?5",
                 params![clean_title, clean_description, clean_command, now, id],
             )
-            .map_err(|e| format!("{}: {e}", t("No se pudo actualizar el atajo", "Could not update shortcut")))?;
+            .map_err(|e| {
+                format!(
+                    "{}: {e}",
+                    t(
+                        "No se pudo actualizar el atajo",
+                        "Could not update shortcut"
+                    )
+                )
+            })?;
 
         if affected == 0 {
             return Err(t(
@@ -1808,7 +1843,12 @@ impl Database {
     pub fn delete_git_shortcut(&self, id: i64) -> Result<(), String> {
         self.conn
             .execute("DELETE FROM git_shortcuts WHERE id = ?1", params![id])
-            .map_err(|e| format!("{}: {e}", t("No se pudo eliminar el atajo", "Could not delete shortcut")))?;
+            .map_err(|e| {
+                format!(
+                    "{}: {e}",
+                    t("No se pudo eliminar el atajo", "Could not delete shortcut")
+                )
+            })?;
         Ok(())
     }
 
@@ -1816,7 +1856,15 @@ impl Database {
         let affected = self
             .conn
             .execute("DELETE FROM git_shortcuts", [])
-            .map_err(|e| format!("{}: {e}", t("No se pudieron eliminar los atajos", "Could not clear shortcuts")))?;
+            .map_err(|e| {
+                format!(
+                    "{}: {e}",
+                    t(
+                        "No se pudieron eliminar los atajos",
+                        "Could not clear shortcuts"
+                    )
+                )
+            })?;
         Ok(affected)
     }
 
@@ -1827,13 +1875,23 @@ impl Database {
         let mut seen: HashSet<(String, String)> = self
             .list_git_shortcuts()
             .into_iter()
-            .map(|s| (s.title.trim().to_lowercase(), s.command.trim().replace("\r\n", "\n")))
+            .map(|s| {
+                (
+                    s.title.trim().to_lowercase(),
+                    s.command.trim().replace("\r\n", "\n"),
+                )
+            })
             .collect();
 
-        let tx = self
-            .conn
-            .unchecked_transaction()
-            .map_err(|e| format!("{}: {e}", t("No se pudo iniciar la importación", "Could not start import")))?;
+        let tx = self.conn.unchecked_transaction().map_err(|e| {
+            format!(
+                "{}: {e}",
+                t(
+                    "No se pudo iniciar la importación",
+                    "Could not start import"
+                )
+            )
+        })?;
         let now = current_unix_secs();
         let mut summary = ShortcutImportSummary {
             imported: 0,
@@ -1860,12 +1918,27 @@ impl Database {
                  VALUES (?1, ?2, ?3, ?4, ?5)",
                 params![clean_title, clean_description, clean_command, now, now],
             )
-            .map_err(|e| format!("{}: {e}", t("No se pudo insertar atajo importado", "Could not insert imported shortcut")))?;
+            .map_err(|e| {
+                format!(
+                    "{}: {e}",
+                    t(
+                        "No se pudo insertar atajo importado",
+                        "Could not insert imported shortcut"
+                    )
+                )
+            })?;
             summary.imported += 1;
         }
 
-        tx.commit()
-            .map_err(|e| format!("{}: {e}", t("No se pudo finalizar la importación", "Could not finish import")))?;
+        tx.commit().map_err(|e| {
+            format!(
+                "{}: {e}",
+                t(
+                    "No se pudo finalizar la importación",
+                    "Could not finish import"
+                )
+            )
+        })?;
         Ok(summary)
     }
 
@@ -2150,7 +2223,10 @@ mod tests {
         for pos in ToastPosition::ALL {
             assert_eq!(ToastPosition::from_str(pos.as_str()), pos);
         }
-        assert_eq!(ToastPosition::from_str("unknown"), ToastPosition::BottomRight);
+        assert_eq!(
+            ToastPosition::from_str("unknown"),
+            ToastPosition::BottomRight
+        );
 
         let db = Database::open_in_memory().expect("open_in_memory");
         db.save_window_geometry(Some([1280.4, 720.6]), true)
@@ -2306,9 +2382,15 @@ mod tests {
         assert_eq!(list[0].id, s1.id);
         assert_eq!(list[1].id, s2.id);
 
-        assert!(db.update_git_shortcut(s1.id, "", "desc", "git status").is_err());
+        assert!(
+            db.update_git_shortcut(s1.id, "", "desc", "git status")
+                .is_err()
+        );
         assert!(db.update_git_shortcut(s1.id, "Título", "desc", "").is_err());
-        assert!(db.update_git_shortcut(99999, "Inexistente", "", "git status").is_err());
+        assert!(
+            db.update_git_shortcut(99999, "Inexistente", "", "git status")
+                .is_err()
+        );
 
         db.update_git_shortcut(
             s1.id,

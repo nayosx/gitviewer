@@ -42,9 +42,19 @@ Aplicación de escritorio en **Rust** (`edition = "2024"`) que funciona como **v
 - **Editor externo y terminal**: configurables desde `Configuración` (`Ninguno` por defecto en editor; en terminal soporta lanzar atajos globales listos para confirmar con script seguro en base64 y fallback a portapapeles).
 - **Operaciones locales y acciones de red opcionales**: todas las operaciones locales (diffs, stage, commit, stash, historial, grafo, resolvedor de conflictos, merge, revert, cherry-pick, tags locales y rollback con respaldo Stash) funcionan sin conexión. Las operaciones remotas (`Fetch`, `Pull`, `Push`, renombrar/eliminar ramas remotas y subir/eliminar tags remotos) están gobernadas por `enable_remote_branch_actions`: se ocultan en la topbar o generan comando fallback para Terminal cuando están desactivadas, y usan `GIT_TERMINAL_PROMPT=0` + timeout si están activadas.
 
-## 5. Comandos de verificación
+## 5. Convenciones visuales
 
-```powershell
+- [src/ui/](src/ui/) contiene los componentes de egui. Usa `Button` para variantes primary, secondary, ghost, danger, icon y toggle, `segmented` para grupos de opciones, `search_input` para filtros y `badge` o `file_status` para metadatos y estados. Conserva la etiqueta accesible y el foco de teclado de los controles con iconos.
+- [src/ui/tokens.rs](src/ui/tokens.rs) define espaciados, radios, alturas y la transición de 120 ms. [src/ui/typography.rs](src/ui/typography.rs) define la jerarquía tipográfica. Usa las fuentes proporcionales y monoespaciadas incluidas en egui y los Codicons registrados en [src/icons.rs](src/icons.rs).
+- Los colores semánticos pertenecen a [src/theme.rs](src/theme.rs) y a los JSON documentados en [themes/README.md](themes/README.md). Consume `ThemePalette` y `ui.visuals()` en vistas nuevas. Los temas integrados incluyen Modern Graphite y Modern Silver. El área de trabajo usa `canvas_bg`, los paneles usan `panel_fill` y los diálogos usan `window_fill`.
+- Usa `ui::dialog` para ventanas internas y el estilo global para foco, bordes y sombras. Conserva las decoraciones del sistema operativo y las confirmaciones y respaldos de las acciones destructivas.
+- Expresa las dimensiones en puntos lógicos de egui. El sidebar pasa a una lista desplegable por debajo de 520 puntos de ancho. Stage y Commit pasa a una ventana interna por debajo de 650 puntos. Permite que los grupos de controles se distribuyan en varias líneas cuando sea necesario.
+- Conserva la altura densa y la virtualización de las filas de código, grafo, resultados de búsqueda y archivos preparados. Ejecuta animaciones durante interacción o trabajo activo. Mantén las operaciones de Git, el esquema de SQLite y la resolución de `ToolbarDensity` en sus módulos actuales.
+
+## 6. Comandos de verificación
+
+```bash
+cargo fmt --all -- --check
 cargo test --offline
 cargo build --offline
 cargo build --release --offline

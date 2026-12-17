@@ -68,7 +68,12 @@ impl FileDiff {
 
 fn compute_max_col_chars(rows: &[SideBySideRow]) -> usize {
     rows.iter()
-        .map(|r| r.left_text.chars().count().max(r.right_text.chars().count()))
+        .map(|r| {
+            r.left_text
+                .chars()
+                .count()
+                .max(r.right_text.chars().count())
+        })
         .max()
         .unwrap_or(0)
 }

@@ -17,32 +17,20 @@ impl GitDiffApp {
         let max_h = (screen.height() - 44.0).max(200.0);
         let history_scroll_h = (max_h - 115.0).clamp(120.0, 410.0);
 
-        egui::Window::new(t("Historial y Respaldos", "History and Backups"))
+        ui::dialog(t("Historial y Respaldos", "History and Backups"))
             .id(egui::Id::new("history_and_stashes_window"))
             .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 22.0))
             .open(&mut open)
-            .collapsible(false)
             .default_width(740.0_f32.min(max_w))
             .default_height(520.0_f32.min(max_h))
             .max_width(max_w)
             .max_height(max_h)
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.selectable_value(
-                        &mut self.history_tab,
-                        HistoryModalTab::Log,
-                        format!("{} {} (Git Log)", icons::HISTORY, t("Historial", "History")),
-                    );
-                    ui.selectable_value(
-                        &mut self.history_tab,
-                        HistoryModalTab::Stashes,
-                        format!(
-                            "{} {} ({})",
-                            icons::ARCHIVE,
-                            t("Respaldos / Stash", "Backups / Stash"),
-                            self.stashes.len()
-                        ),
-                    );
+                    ui::segmented(ui, &mut self.history_tab, [
+                        (HistoryModalTab::Log, t("Historial", "History").to_owned()),
+                        (HistoryModalTab::Stashes, format!("Stash ({})", self.stashes.len())),
+                    ]);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui
                             .button(icons::REFRESH)
@@ -62,17 +50,15 @@ impl GitDiffApp {
                 match self.history_tab {
                     HistoryModalTab::Log => {
                         ui.add(
-                            egui::TextEdit::singleline(&mut self.history_search)
-                                .hint_text(t(
+                            ui::search_input(&mut self.history_search, t(
                                     "Filtrar commits cargados por hash, mensaje o autor...",
                                     "Filter loaded commits by hash, message, or author...",
-                                ))
-                                .desired_width(f32::INFINITY),
+                                )),
                         );
                         ui.add_space(6.0);
 
                         if let Some(err) = &self.history_error {
-                            ui.colored_label(pal.error_fg, err);
+                            ui::notice::error(ui, err, &pal);
                         }
 
                         let q = self.history_search.trim().to_lowercase();
@@ -89,15 +75,9 @@ impl GitDiffApp {
                                 }
                                 shown += 1;
 
-                                let border = if c.is_head {
-                                    pal.card_selected_border
-                                } else {
-                                    pal.divider
-                                };
                                 egui::Frame::NONE
-                                    .fill(pal.card_bg)
-                                    .stroke(Stroke::new(1.0_f32, border))
-                                    .corner_radius(5.0)
+                                    .fill(if c.is_head { pal.card_selected_bg } else { pal.card_bg })
+                                    .corner_radius(ui::tokens::CARD_RADIUS)
                                     .inner_margin(egui::Margin::symmetric(10, 7))
                                     .show(ui, |ui| {
                                         ui.set_min_width(ui.available_width());
@@ -109,25 +89,10 @@ impl GitDiffApp {
                                                     .color(pal.accent_blue),
                                             );
                                             if c.is_head {
-                                                ui.label(
-                                                    RichText::new("HEAD")
-                                                        .small()
-                                                        .strong()
-                                                        .color(Color32::WHITE)
-                                                        .background_color(Color32::from_rgb(
-                                                            31, 111, 235,
-                                                        )),
-                                                );
+                                                ui::badge(ui, "HEAD", pal.badge_local_bg, pal.badge_local_fg);
                                             }
                                             if c.is_merge {
-                                                ui.label(
-                                                    RichText::new("Merge")
-                                                        .small()
-                                                        .color(Color32::WHITE)
-                                                        .background_color(Color32::from_rgb(
-                                                            110, 64, 201,
-                                                        )),
-                                                );
+                                                ui::badge(ui, "Merge", pal.ref_remote_bg, pal.ref_fg);
                                             }
                                             for r in &c.refs {
                                                 if r == "HEAD" || r.starts_with("HEAD -> ") {
@@ -159,7 +124,7 @@ impl GitDiffApp {
                                         });
 
                                         if ui
-                                            .selectable_label(false, RichText::new(&c.subject).strong())
+                                            .add(ui::Button::new(ui::typography::section(&c.subject), ui::Variant::Ghost).compact())
                                             .clicked()
                                         {
                                             to_open_detail = Some(c.clone());
@@ -225,7 +190,7 @@ impl GitDiffApp {
                         ui.add_space(6.0);
 
                         if let Some(err) = &self.stash_error {
-                            ui.colored_label(pal.error_fg, err);
+                            ui::notice::error(ui, err, &pal);
                         }
 
                         ScrollArea::vertical().max_height(history_scroll_h).show(ui, |ui| {
@@ -246,8 +211,7 @@ impl GitDiffApp {
                                 for st in &self.stashes {
                                     egui::Frame::NONE
                                         .fill(pal.card_bg)
-                                        .stroke(Stroke::new(1.0_f32, pal.divider))
-                                        .corner_radius(5.0)
+                                        .corner_radius(ui::tokens::CARD_RADIUS)
                                         .inner_margin(egui::Margin::symmetric(10, 8))
                                         .show(ui, |ui| {
                                             ui.set_min_width(ui.available_width());
@@ -394,11 +358,10 @@ impl GitDiffApp {
         let compact_modal =
             self.settings.toolbar_density.resolve_compact_cards(max_w) || max_w < 640.0;
 
-        egui::Window::new(title)
+        ui::dialog(title)
             .id(egui::Id::new("commit_detail_window"))
             .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 22.0))
             .open(&mut open)
-            .collapsible(false)
             .default_width(820.0_f32.min(max_w))
             .default_height(560.0_f32.min(max_h))
             .max_width(max_w)
@@ -417,21 +380,10 @@ impl GitDiffApp {
                         copy_hash = Some(state.commit.full_hash.clone());
                     }
                     if state.commit.is_head {
-                        ui.label(
-                            RichText::new(t("HEAD actual", "Current HEAD"))
-                                .small()
-                                .strong()
-                                .color(Color32::WHITE)
-                                .background_color(Color32::from_rgb(31, 111, 235)),
-                        );
+                        ui::badge(ui, t("HEAD actual", "Current HEAD"), pal.badge_local_bg, pal.badge_local_fg);
                     }
                     if state.commit.is_merge {
-                        ui.label(
-                            RichText::new(t("Commit de Merge", "Merge Commit"))
-                                .small()
-                                .color(Color32::WHITE)
-                                .background_color(Color32::from_rgb(110, 64, 201)),
-                        );
+                        ui::badge(ui, t("Commit de Merge", "Merge Commit"), pal.ref_remote_bg, pal.ref_fg);
                     }
                 });
 
@@ -476,7 +428,7 @@ impl GitDiffApp {
                     });
                 } else if let Some(err) = &state.error {
                     ui.add_space(6.0);
-                    ui.colored_label(pal.error_fg, err);
+                    ui::notice::error(ui, err, &pal);
                 } else if let Some(details) = &state.details {
                     if !details.on_remote_branches.is_empty() {
                         ui.add_space(6.0);
@@ -608,8 +560,10 @@ impl GitDiffApp {
                                 unified_mode: unified,
                                 default_collapsed: false,
                                 compact_buttons: compact_cards,
+                                inline_header_actions: false,
                                 git_action_busy: true,
                                 show_stage_actions: false,
+                                selected_stage_files: &HashSet::new(),
                                 allow_discard: false,
                                 editor_label: None,
                                 search_query: "",
@@ -713,7 +667,10 @@ impl GitDiffApp {
         }
         if let Some(hash) = copy_hash {
             ctx.copy_text(hash);
-            self.show_toast(t("Hash copiado al portapapeles", "Hash copied to clipboard"));
+            self.show_toast(t(
+                "Hash copiado al portapapeles",
+                "Hash copied to clipboard",
+            ));
         }
         if let Some(act) = card_action {
             self.handle_card_action(ctx, act);
@@ -742,11 +699,10 @@ impl GitDiffApp {
         let max_w = (screen.width() - 24.0).max(260.0);
         let max_h = (screen.height() - 60.0).max(200.0);
 
-        egui::Window::new(t("Confirmar Rollback", "Confirm Rollback"))
+        ui::dialog(t("Confirmar Rollback", "Confirm Rollback"))
             .id(egui::Id::new("rollback_confirm_window"))
             .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 40.0))
             .open(&mut open)
-            .collapsible(false)
             .resizable(false)
             .default_width(480.0_f32.min(max_w))
             .max_width(max_w)
@@ -885,13 +841,12 @@ impl GitDiffApp {
 
                 ui.separator();
                 ui.horizontal(|ui| {
-                    let confirm_text =
-                        RichText::new(t("Confirmar Rollback", "Confirm Rollback")).color(Color32::WHITE);
-                    let btn = egui::Button::new(confirm_text).fill(if rb.mode == ResetMode::Hard {
-                        Color32::from_rgb(182, 35, 36)
+                    let label = t("Confirmar Rollback", "Confirm Rollback");
+                    let btn = if rb.mode == ResetMode::Hard {
+                        ui::Button::danger(label, &pal)
                     } else {
-                        Color32::from_rgb(31, 111, 235)
-                    });
+                        ui::Button::primary(label, &pal)
+                    };
                     if ui.add_enabled(!self.is_running_git_action, btn).clicked() {
                         confirm_clicked = true;
                     }
@@ -921,11 +876,10 @@ impl GitDiffApp {
         let max_w = (screen.width() - 24.0).max(260.0);
         let max_h = (screen.height() - 60.0).max(200.0);
 
-        egui::Window::new(t("Confirmar Revert", "Confirm Revert"))
+        ui::dialog(t("Confirmar Revert", "Confirm Revert"))
             .id(egui::Id::new("revert_confirm_window"))
             .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 40.0))
             .open(&mut open)
-            .collapsible(false)
             .resizable(false)
             .default_width(450.0_f32.min(max_w))
             .max_width(max_w)
@@ -949,8 +903,8 @@ impl GitDiffApp {
                         "El historial previo no se borra (seguro para ramas ya subidas).",
                         "Previous history is preserved (safe for already pushed branches).",
                     ))
-                        .small()
-                        .color(pal.text_muted),
+                    .small()
+                    .color(pal.text_muted),
                 );
 
                 if !self.working_files.is_empty() {
@@ -1080,11 +1034,10 @@ impl GitDiffApp {
         let max_w = (screen.width() - 24.0).max(260.0);
         let max_h = (screen.height() - 60.0).max(200.0);
 
-        egui::Window::new(t("Confirmar Cherry-pick", "Confirm Cherry-pick"))
+        ui::dialog(t("Confirmar Cherry-pick", "Confirm Cherry-pick"))
             .id(egui::Id::new("cherry_pick_confirm_window"))
             .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 44.0))
             .open(&mut open)
-            .collapsible(false)
             .resizable(false)
             .default_width(470.0_f32.min(max_w))
             .max_width(max_w)
@@ -1175,11 +1128,10 @@ impl GitDiffApp {
         let max_w = (screen.width() - 24.0).max(260.0);
         let max_h = (screen.height() - 60.0).max(200.0);
 
-        egui::Window::new(t("Eliminar respaldo (Stash)", "Delete backup (Stash)"))
+        ui::dialog(t("Eliminar respaldo (Stash)", "Delete backup (Stash)"))
             .id(egui::Id::new("drop_stash_confirm_window"))
             .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 40.0))
             .open(&mut open)
-            .collapsible(false)
             .resizable(false)
             .default_width(380.0_f32.min(max_w))
             .max_width(max_w)
@@ -1197,7 +1149,9 @@ impl GitDiffApp {
                     if ui
                         .add_enabled(
                             !self.is_running_git_action,
-                            egui::Button::new(RichText::new(t("Eliminar", "Delete")).color(pal.error_fg)),
+                            egui::Button::new(
+                                RichText::new(t("Eliminar", "Delete")).color(pal.error_fg),
+                            ),
                         )
                         .clicked()
                     {
@@ -1230,11 +1184,10 @@ impl GitDiffApp {
         let max_w = (screen.width() - 24.0).max(260.0);
         let max_h = (screen.height() - 60.0).max(200.0);
 
-        egui::Window::new(t("Descartar cambios", "Discard changes"))
+        ui::dialog(t("Descartar cambios", "Discard changes"))
             .id(egui::Id::new("discard_confirm_window"))
             .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 40.0))
             .open(&mut open)
-            .collapsible(false)
             .resizable(false)
             .default_width(430.0_f32.min(max_w))
             .max_width(max_w)
@@ -1242,20 +1195,17 @@ impl GitDiffApp {
             .show(ctx, |ui| {
                 let msg = if state.is_untracked {
                     if i18n::is_es() {
-                        format!("¿Eliminar el archivo sin seguimiento '{}'?", state.file_path)
+                        format!(
+                            "¿Eliminar el archivo sin seguimiento '{}'?",
+                            state.file_path
+                        )
                     } else {
                         format!("Delete untracked file '{}'?", state.file_path)
                     }
                 } else if i18n::is_es() {
-                    format!(
-                        "¿Descartar los cambios locales en '{}'?",
-                        state.file_path
-                    )
+                    format!("¿Descartar los cambios locales en '{}'?", state.file_path)
                 } else {
-                    format!(
-                        "Discard local changes in '{}'?",
-                        state.file_path
-                    )
+                    format!("Discard local changes in '{}'?", state.file_path)
                 };
                 ui.label(msg);
                 ui.add_space(4.0);
@@ -1278,9 +1228,7 @@ impl GitDiffApp {
                 }
                 ui.separator();
                 ui.horizontal(|ui| {
-                    let btn_label =
-                        RichText::new(t("Confirmar descarte", "Confirm discard")).color(Color32::WHITE);
-                    let btn = egui::Button::new(btn_label).fill(Color32::from_rgb(182, 35, 36));
+                    let btn = ui::Button::danger(t("Confirmar descarte", "Confirm discard"), &pal);
                     if ui.add_enabled(!self.is_running_git_action, btn).clicked() {
                         confirm_clicked = true;
                     }
@@ -1309,11 +1257,10 @@ impl GitDiffApp {
         let max_w = (screen.width() - 24.0).max(260.0);
         let max_h = (screen.height() - 60.0).max(200.0);
 
-        egui::Window::new(t("Guardar respaldo (Stash)", "Save backup (Stash)"))
+        ui::dialog(t("Guardar respaldo (Stash)", "Save backup (Stash)"))
             .id(egui::Id::new("stash_create_window"))
             .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 40.0))
             .open(&mut open)
-            .collapsible(false)
             .resizable(false)
             .default_width(420.0_f32.min(max_w))
             .max_width(max_w)

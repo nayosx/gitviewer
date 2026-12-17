@@ -8,6 +8,7 @@ use crate::diff_parser::{DiffSegment, FileDiff, RowType, UnifiedRow};
 use crate::i18n::{self, t};
 use crate::icons;
 use crate::theme::ThemePalette;
+use crate::ui::{self, Button, Variant, tokens, typography};
 
 const ROW_HEIGHT: f32 = 18.0;
 const MAX_WRAPPED_FILE_ROWS: usize = 250;
@@ -16,6 +17,7 @@ pub enum DiffCardAction {
     OpenExplorer(String),
     OpenInEditor(String),
     CopyPath(String),
+    ToggleStageSelection(String),
     StageFile(String),
     UnstageFile(String),
     DiscardFile { path: String, is_untracked: bool },
@@ -38,8 +40,10 @@ pub struct DiffRenderOptions<'a> {
     pub unified_mode: bool,
     pub default_collapsed: bool,
     pub compact_buttons: bool,
+    pub inline_header_actions: bool,
     pub git_action_busy: bool,
     pub show_stage_actions: bool,
+    pub selected_stage_files: &'a HashSet<String>,
     pub allow_discard: bool,
     pub editor_label: Option<&'a str>,
     pub search_query: &'a str,
@@ -91,7 +95,21 @@ fn row_colors(row_type: RowType, pal: &ThemePalette) -> (Color32, Color32, Color
 /// Finds non-overlapping byte ranges `[start, end)` in `text` matching `needle_lower`
 /// case-insensitively on Unicode character boundaries.
 #[cfg_attr(not(test), allow(dead_code))]
-pub fn find_case_insensitive_ranges(text: &str, needle_lower: &str) -> Vec<(usize, usize)> {
+fn paint_change_marker(painter: &egui::Painter, rect: Rect, kind: RowType, pal: &ThemePalette) {
+    let color = match kind {
+        RowType::Add => pal.status_added,
+        RowType::Del => pal.status_deleted,
+        _ => return,
+    };
+    painter.rect_filled(
+        Rect::from_min_size(rect.min, egui::vec2(2.0, rect.height())),
+        0.0,
+        color,
+    );
+}
+
+#[cfg(test)]
+fn find_case_insensitive_ranges(text: &str, needle_lower: &str) -> Vec<(usize, usize)> {
     crate::search::find_match_ranges(text, needle_lower, false, false)
 }
 
@@ -168,7 +186,7 @@ fn build_cell_job(
     pal: &ThemePalette,
 ) -> LayoutJob {
     let mut job = LayoutJob::default();
-    let font_id = FontId::monospace(12.0);
+    let font_id = FontId::monospace(typography::CODE);
     if let Some(segs) = parts {
         for seg in segs {
             let bg = if seg.changed {
@@ -179,14 +197,7 @@ fn build_cell_job(
             append_with_search_highlights(&mut job, &seg.text, &font_id, fg, bg, search, pal);
         }
     } else if row_type == RowType::Ctx && lang != crate::syntax::SyntaxLang::Plain {
-        crate::syntax::append_syntax_highlighted_line(
-            &mut job,
-            text,
-            lang,
-            &font_id,
-            search,
-            pal,
-        );
+        crate::syntax::append_syntax_highlighted_line(&mut job, text, lang, &font_id, search, pal);
     } else {
         append_with_search_highlights(
             &mut job,
@@ -199,6 +210,347 @@ fn build_cell_job(
         );
     }
     job
+}
+
+#[derive(Clone, Copy)]
+enum HeaderAction {
+    Copy,
+    Explorer,
+    Editor,
+    Discard,
+    Resolve,
+    Stage,
+    Unstage,
+}
+
+enum HeaderItem {
+    Additions,
+    Deletions,
+    Status,
+    Staged,
+    Matches,
+    Action(HeaderAction),
+}
+
+struct FileHeader<'a, 'options> {
+    file: &'a FileDiff,
+    opts: &'a DiffRenderOptions<'options>,
+    pal: &'a ThemePalette,
+    is_conflicted: bool,
+    search_matches: usize,
+}
+
+impl FileHeader<'_, '_> {
+    fn show(
+        &self,
+        ui: &mut egui::Ui,
+        is_collapsed: bool,
+        collapsed: &mut HashMap<(bool, String), bool>,
+        card_key: &(bool, String),
+    ) -> Option<DiffCardAction> {
+        let right_to_left = egui::Layout::right_to_left(egui::Align::Center);
+        let compact = self.opts.compact_buttons;
+        let width = ui.available_width();
+        // Keep enough room for the path when full labels, badges, or an editor are present.
+        let minimum_width = if compact { 340.0 } else { 480.0 }
+            + if self.opts.editor_label.is_some() {
+                if compact { 36.0 } else { 96.0 }
+            } else {
+                0.0
+            }
+            + if self.search_matches > 0 { 76.0 } else { 0.0 }
+            + if self.opts.show_stage_actions && self.file.is_staged {
+                58.0
+            } else {
+                0.0
+            };
+        let inline = self.opts.inline_header_actions && width >= minimum_width;
+        let mut action = None;
+        let mut selection_action = None;
+        let mut toggled = false;
+
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = tokens::XS;
+            let arrow = if is_collapsed {
+                icons::CHEVRON_RIGHT
+            } else {
+                icons::CHEVRON_DOWN
+            };
+            toggled |= ui
+                .add(
+                    Button::icon(
+                        arrow,
+                        t("Expandir o colapsar diff", "Expand or collapse diff"),
+                    )
+                    .compact(),
+                )
+                .clicked();
+            if self.opts.show_stage_actions && !self.file.is_staged {
+                let mut selected = self
+                    .opts
+                    .selected_stage_files
+                    .contains(&self.file.file_path);
+                let response = ui.add_enabled(
+                    !self.opts.git_action_busy,
+                    egui::Checkbox::without_text(&mut selected),
+                );
+                if response.changed() {
+                    selection_action = Some(DiffCardAction::ToggleStageSelection(
+                        self.file.file_path.clone(),
+                    ));
+                }
+                response.on_hover_text(t(
+                    "Seleccionar para preparar en el próximo commit",
+                    "Select to stage for the next commit",
+                ));
+            }
+            ui.with_layout(right_to_left, |ui| {
+                if inline {
+                    action = self.controls(ui, true, compact);
+                } else if !self.opts.inline_header_actions {
+                    self.render_count(ui, false);
+                    self.render_count(ui, true);
+                }
+
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    toggled |= ui
+                        .add(
+                            egui::Label::new(RichText::new(&self.file.file_path).strong())
+                                .truncate()
+                                .sense(egui::Sense::click()),
+                        )
+                        .on_hover_text(&self.file.file_path)
+                        .clicked();
+                });
+            });
+        });
+        if !inline {
+            if self.opts.inline_header_actions {
+                ui.with_layout(right_to_left.with_main_wrap(true), |ui| {
+                    ui.spacing_mut().item_spacing.x = tokens::XS;
+                    action = self.controls(ui, true, compact || width < 360.0);
+                });
+            } else {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = tokens::XS;
+                    action = self.controls(ui, false, compact);
+                });
+            }
+        }
+        if toggled {
+            collapsed.insert(card_key.clone(), !is_collapsed);
+        }
+        selection_action.or(action)
+    }
+
+    fn controls(
+        &self,
+        ui: &mut egui::Ui,
+        right_aligned: bool,
+        compact: bool,
+    ) -> Option<DiffCardAction> {
+        use HeaderItem::*;
+
+        let stage_action = if self.is_conflicted {
+            Some(HeaderAction::Resolve)
+        } else if self.opts.show_stage_actions {
+            Some(if self.file.is_staged {
+                HeaderAction::Unstage
+            } else {
+                HeaderAction::Stage
+            })
+        } else {
+            None
+        };
+        let mut items = [
+            right_aligned.then_some(Additions),
+            right_aligned.then_some(Deletions),
+            Some(Status),
+            (self.opts.show_stage_actions && self.file.is_staged && !self.is_conflicted)
+                .then_some(Staged),
+            (self.search_matches > 0).then_some(Matches),
+            Some(Action(HeaderAction::Copy)),
+            Some(Action(HeaderAction::Explorer)),
+            self.opts.editor_label.map(|_| Action(HeaderAction::Editor)),
+            (self.opts.allow_discard && !self.file.is_staged)
+                .then_some(Action(HeaderAction::Discard)),
+            stage_action.map(Action),
+        ];
+        if right_aligned {
+            items.reverse();
+        }
+
+        let mut clicked = None;
+        for item in items.into_iter().flatten() {
+            match item {
+                Additions => self.render_count(ui, true),
+                Deletions => self.render_count(ui, false),
+                Status => {
+                    ui::file_status(ui, &self.file.status, self.pal);
+                }
+                Staged => {
+                    ui::badge(
+                        ui,
+                        t("Preparado", "Staged"),
+                        self.pal.staged_badge_bg,
+                        self.pal.staged_badge_fg,
+                    );
+                }
+                Matches => {
+                    ui::badge(
+                        ui,
+                        format!("{} {}", self.search_matches, t("coinc.", "matches")),
+                        self.pal.search_match_bg,
+                        self.pal.search_match_fg,
+                    );
+                }
+                Action(action) => {
+                    if let Some(action) = self.render_action(ui, action, compact) {
+                        clicked = Some(action);
+                    }
+                }
+            }
+        }
+        clicked
+    }
+
+    fn render_count(&self, ui: &mut egui::Ui, added: bool) {
+        let (count, prefix, color) = if added {
+            (self.file.additions, '+', self.pal.status_added)
+        } else {
+            (self.file.deletions, '-', self.pal.status_deleted)
+        };
+        if count > 0 {
+            ui.label(
+                RichText::new(format!("{prefix}{count}"))
+                    .small()
+                    .monospace()
+                    .color(color),
+            );
+        }
+    }
+
+    fn render_action(
+        &self,
+        ui: &mut egui::Ui,
+        action: HeaderAction,
+        compact: bool,
+    ) -> Option<DiffCardAction> {
+        use HeaderAction::*;
+
+        let (icon, label, tooltip) = match action {
+            Copy if self.opts.copied_path == self.file.file_path => (
+                icons::CHECK,
+                t("Copiado", "Copied"),
+                t("Ruta copiada", "Path copied"),
+            ),
+            Copy => (
+                icons::COPY,
+                t("Copiar", "Copy"),
+                t("Copiar ruta del archivo", "Copy file path"),
+            ),
+            Explorer => (
+                icons::FOLDER,
+                t("Carpeta", "Folder"),
+                if cfg!(target_os = "macos") {
+                    t("Mostrar archivo en Finder", "Show file in Finder")
+                } else if cfg!(target_os = "windows") {
+                    t("Mostrar archivo en el Explorador", "Show file in Explorer")
+                } else {
+                    t("Mostrar archivo en carpeta", "Show file in folder")
+                },
+            ),
+            Editor => (
+                icons::LINK_EXTERNAL,
+                self.opts.editor_label?,
+                t("Abrir archivo en el editor", "Open file in editor"),
+            ),
+            Discard => (
+                icons::DISCARD,
+                t("Descartar", "Discard"),
+                t(
+                    "Descartar cambios locales de este archivo",
+                    "Discard local changes for this file",
+                ),
+            ),
+            Resolve => (
+                icons::WARNING,
+                t("Resolver conflicto", "Resolve conflict"),
+                t(
+                    "Abrir este archivo en el resolvedor de conflictos",
+                    "Open this file in the conflict resolver",
+                ),
+            ),
+            Stage => (
+                icons::ADD,
+                t("Agregar", "Stage"),
+                t("Agregar al stage (git add)", "Add to stage (git add)"),
+            ),
+            Unstage => (
+                icons::REMOVE,
+                t("Quitar", "Unstage"),
+                t(
+                    "Quitar de preparados (unstage)",
+                    "Remove from staged (unstage)",
+                ),
+            ),
+        };
+        let text = if compact {
+            RichText::new(icon)
+        } else if matches!(action, Editor) {
+            // Editor names are user-configurable. Keep unusually long names from crowding out the path.
+            let end = label
+                .char_indices()
+                .nth(15)
+                .map_or(label.len(), |(pos, _)| pos);
+            let suffix = if end == label.len() { "" } else { "…" };
+            RichText::new(format!("{icon} {}{suffix}", &label[..end]))
+        } else {
+            RichText::new(format!("{icon} {label}"))
+        };
+        let clicked = match action {
+            Resolve => ui
+                .add(
+                    egui::Button::new(text.strong().color(self.pal.warn_box_fg))
+                        .fill(self.pal.warn_box_bg)
+                        .small(),
+                )
+                .on_hover_text(tooltip)
+                .clicked(),
+            _ => {
+                let enabled =
+                    !matches!(action, Stage | Unstage | Discard) || !self.opts.git_action_busy;
+                let variant = if matches!(action, Stage | Unstage) {
+                    Variant::Secondary
+                } else {
+                    Variant::Ghost
+                };
+                let text = if matches!(action, Discard) {
+                    text.color(self.pal.error_fg)
+                } else {
+                    text
+                };
+                ui.add_enabled(enabled, Button::new(text, variant).compact())
+                    .on_hover_text(tooltip)
+                    .clicked()
+            }
+        };
+        clicked.then(|| {
+            let path = self.file.file_path.clone();
+            match action {
+                Copy => DiffCardAction::CopyPath(path),
+                Explorer => DiffCardAction::OpenExplorer(path),
+                Editor => DiffCardAction::OpenInEditor(path),
+                Discard => DiffCardAction::DiscardFile {
+                    path,
+                    is_untracked: self.file.status == "??",
+                },
+                Resolve => DiffCardAction::ResolveConflict(path),
+                Stage => DiffCardAction::StageFile(path),
+                Unstage => DiffCardAction::UnstageFile(path),
+            }
+        })
+    }
 }
 
 pub fn render_file_cards(
@@ -247,275 +599,25 @@ pub fn render_file_cards(
 
         egui::Frame::NONE
             .fill(pal.diff_card_bg)
-            .stroke(Stroke::new(1.0_f32, pal.divider))
-            .corner_radius(6.0)
+            .corner_radius(tokens::CARD_RADIUS)
             .show(ui, |ui| {
-                // Header: right-aligned buttons and stats first so long paths truncate cleanly
                 let header_resp = egui::Frame::NONE
                     .fill(pal.card_header_bg)
-                    .inner_margin(egui::Margin::symmetric(10, 6))
+                    .corner_radius(tokens::CONTROL_RADIUS)
+                    .inner_margin(egui::Margin::symmetric(8, 4))
                     .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    let is_copied = opts.copied_path == file.file_path;
-                                    let copy_label = if opts.compact_buttons {
-                                        if is_copied {
-                                            icons::CHECK.to_string()
-                                        } else {
-                                            icons::COPY.to_string()
-                                        }
-                                    } else if is_copied {
-                                        format!("{} {}", icons::CHECK, t("Copiado", "Copied"))
-                                    } else {
-                                        format!("{} {}", icons::COPY, t("Copiar", "Copy"))
-                                    };
-                                    if ui
-                                        .small_button(copy_label)
-                                        .on_hover_text(if is_copied {
-                                            t("Ruta copiada", "Path copied")
-                                        } else {
-                                            t("Copiar ruta del archivo", "Copy file path")
-                                        })
-                                        .clicked()
-                                    {
-                                        action =
-                                            Some(DiffCardAction::CopyPath(file.file_path.clone()));
-                                    }
-                                    let folder_label = if opts.compact_buttons {
-                                        icons::FOLDER.to_string()
-                                    } else {
-                                        format!("{} {}", icons::FOLDER, t("Carpeta", "Folder"))
-                                    };
-                                    #[cfg(target_os = "macos")]
-                                    let folder_hover = t("Mostrar archivo en Finder", "Show file in Finder");
-                                    #[cfg(target_os = "windows")]
-                                    let folder_hover = t("Mostrar archivo en el Explorador", "Show file in Explorer");
-                                    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-                                    let folder_hover = t("Mostrar archivo en carpeta", "Show file in folder");
-                                    if ui
-                                        .small_button(folder_label)
-                                        .on_hover_text(folder_hover)
-                                        .clicked()
-                                    {
-                                        action = Some(DiffCardAction::OpenExplorer(
-                                            file.file_path.clone(),
-                                        ));
-                                    }
-                                    if let Some(ed_name) = opts.editor_label {
-                                        let ed_btn_label = if opts.compact_buttons {
-                                            icons::LINK_EXTERNAL.to_string()
-                                        } else {
-                                            format!("{} {ed_name}", icons::LINK_EXTERNAL)
-                                        };
-                                        let ed_hover = if i18n::is_es() {
-                                            format!("Abrir {} en {ed_name}", file.file_path)
-                                        } else {
-                                            format!("Open {} in {ed_name}", file.file_path)
-                                        };
-                                        if ui
-                                            .small_button(ed_btn_label)
-                                            .on_hover_text(ed_hover)
-                                            .clicked()
-                                        {
-                                            action = Some(DiffCardAction::OpenInEditor(
-                                                file.file_path.clone(),
-                                            ));
-                                        }
-                                    }
-                                    if opts.allow_discard && !file.is_staged {
-                                        let discard_label = if opts.compact_buttons {
-                                            icons::DISCARD.to_string()
-                                        } else {
-                                            format!("{} {}", icons::DISCARD, t("Descartar", "Discard"))
-                                        };
-                                        if ui
-                                            .add_enabled(
-                                                !opts.git_action_busy,
-                                                egui::Button::new(discard_label).small(),
-                                            )
-                                            .on_hover_text(t(
-                                                "Descartar cambios locales de este archivo",
-                                                "Discard local changes for this file",
-                                            ))
-                                            .clicked()
-                                        {
-                                            action = Some(DiffCardAction::DiscardFile {
-                                                path: file.file_path.clone(),
-                                                is_untracked: file.status == "??",
-                                            });
-                                        }
-                                    }
-                                    if is_conflicted {
-                                        let resolve_label = if opts.compact_buttons {
-                                            format!("{} {}", icons::WARNING, t("Resolver", "Resolve"))
-                                        } else {
-                                            format!(
-                                                "{} {}",
-                                                icons::WARNING,
-                                                t("Resolver conflicto", "Resolve conflict")
-                                            )
-                                        };
-                                        if ui
-                                            .add(
-                                                egui::Button::new(
-                                                    RichText::new(resolve_label)
-                                                        .strong()
-                                                        .color(pal.warn_box_fg),
-                                                )
-                                                .fill(pal.warn_box_bg)
-                                                .small(),
-                                            )
-                                            .on_hover_text(t(
-                                                "Abrir este archivo en el resolvedor de conflictos",
-                                                "Open this file in the conflict resolver",
-                                            ))
-                                            .clicked()
-                                        {
-                                            action = Some(DiffCardAction::ResolveConflict(
-                                                file.file_path.clone(),
-                                            ));
-                                        }
-                                    } else if opts.show_stage_actions {
-                                        if file.is_staged {
-                                            let unstage_label = if opts.compact_buttons {
-                                                icons::REMOVE.to_string()
-                                            } else {
-                                                format!("{} {}", icons::REMOVE, t("Quitar", "Unstage"))
-                                            };
-                                            if ui
-                                                .add_enabled(
-                                                    !opts.git_action_busy,
-                                                    egui::Button::new(unstage_label).small(),
-                                                )
-                                                .on_hover_text(t(
-                                                    "Quitar de preparados (unstage)",
-                                                    "Remove from staged (unstage)",
-                                                ))
-                                                .clicked()
-                                            {
-                                                action = Some(DiffCardAction::UnstageFile(
-                                                    file.file_path.clone(),
-                                                ));
-                                            }
-                                        } else {
-                                            let stage_label = if opts.compact_buttons {
-                                                icons::ADD.to_string()
-                                            } else {
-                                                format!("{} {}", icons::ADD, t("Agregar", "Stage"))
-                                            };
-                                            if ui
-                                                .add_enabled(
-                                                    !opts.git_action_busy,
-                                                    egui::Button::new(stage_label).small(),
-                                                )
-                                                .on_hover_text(t(
-                                                    "Agregar al stage (git add)",
-                                                    "Add to stage (git add)",
-                                                ))
-                                                .clicked()
-                                            {
-                                                action = Some(DiffCardAction::StageFile(
-                                                    file.file_path.clone(),
-                                                ));
-                                            }
-                                        }
-                                    }
-
-                                    ui.add_space(4.0);
-                                    if search_matches > 0 {
-                                        let match_text = if opts.compact_buttons {
-                                            format!("{search_matches}")
-                                        } else if i18n::is_es() {
-                                            format!("{search_matches} coinc.")
-                                        } else {
-                                            format!("{search_matches} match(es)")
-                                        };
-                                        ui.label(
-                                            RichText::new(match_text)
-                                                .small()
-                                                .strong()
-                                                .color(pal.search_match_fg)
-                                                .background_color(pal.search_match_bg),
-                                        );
-                                    }
-                                    if file.deletions > 0 {
-                                        ui.label(
-                                            RichText::new(format!("-{}", file.deletions))
-                                                .small()
-                                                .monospace()
-                                                .color(pal.status_deleted),
-                                        );
-                                    }
-                                    if file.additions > 0 {
-                                        ui.label(
-                                            RichText::new(format!("+{}", file.additions))
-                                                .small()
-                                                .monospace()
-                                                .color(pal.status_added),
-                                        );
-                                    }
-
-                                    ui.with_layout(
-                                        egui::Layout::left_to_right(egui::Align::Center),
-                                        |ui| {
-                                            let arrow = if is_collapsed {
-                                                icons::CHEVRON_RIGHT
-                                            } else {
-                                                icons::CHEVRON_DOWN
-                                            };
-                                            if ui.small_button(arrow).clicked() {
-                                                collapsed.insert(card_key.clone(), !is_collapsed);
-                                            }
-
-                                            let status_color = match file.status.as_str() {
-                                                "A" | "??" => pal.status_added,
-                                                "D" => pal.status_deleted,
-                                                "R" => pal.status_renamed,
-                                                _ => pal.status_modified,
-                                            };
-                                            ui.label(
-                                                RichText::new(&file.status)
-                                                    .monospace()
-                                                    .strong()
-                                                    .color(status_color),
-                                            );
-                                            if is_conflicted {
-                                                ui.label(
-                                                    RichText::new(t("Conflicto", "Conflict"))
-                                                        .small()
-                                                        .strong()
-                                                        .color(pal.warn_box_fg)
-                                                        .background_color(pal.warn_box_bg),
-                                                );
-                                            } else if opts.show_stage_actions && file.is_staged {
-                                                ui.label(
-                                                    RichText::new("Staged")
-                                                        .small()
-                                                        .strong()
-                                                        .color(pal.staged_badge_fg)
-                                                        .background_color(pal.staged_badge_bg),
-                                                );
-                                            }
-                                            if ui
-                                                .add(
-                                                    egui::Label::new(
-                                                        RichText::new(&file.file_path).strong(),
-                                                    )
-                                                    .truncate()
-                                                    .sense(egui::Sense::click()),
-                                                )
-                                                .on_hover_text(&file.file_path)
-                                                .clicked()
-                                            {
-                                                collapsed.insert(card_key.clone(), !is_collapsed);
-                                            }
-                                        },
-                                    );
-                                },
-                            );
-                        });
+                        let header = FileHeader {
+                            file,
+                            opts,
+                            pal,
+                            is_conflicted,
+                            search_matches,
+                        };
+                        if let Some(header_action) =
+                            header.show(ui, is_collapsed, collapsed, &card_key)
+                        {
+                            action = Some(header_action);
+                        }
                     });
 
                 if opts.scroll_to_card == Some(&card_key) {
@@ -526,7 +628,10 @@ pub fn render_file_cards(
                     let (eff_left, eff_right) = if file.is_staged {
                         ("HEAD", t("Preparado (Staged)", "Staged"))
                     } else if file.status == "??" {
-                        (t("Archivo nuevo (no existía)", "New file (untracked)"), opts.right_title)
+                        (
+                            t("Archivo nuevo (no existía)", "New file (untracked)"),
+                            opts.right_title,
+                        )
                     } else {
                         (opts.left_title, opts.right_title)
                     };
@@ -548,20 +653,30 @@ pub fn render_file_cards(
                         ui.separator();
 
                         if opts.word_wrap {
-                            render_wrapped_unified_rows(
-                                ui,
-                                file,
-                                total_w.max(240.0),
-                                expanded_large_files,
-                                pal,
-                                search,
-                            );
+                            ui.scope(|ui| {
+                                ui.spacing_mut().item_spacing.y = 0.0;
+                                ui.spacing_mut().interact_size.y = 0.0;
+                                render_wrapped_unified_rows(
+                                    ui,
+                                    file,
+                                    total_w,
+                                    expanded_large_files,
+                                    pal,
+                                    search,
+                                );
+                            });
                         } else {
                             egui::ScrollArea::horizontal()
-                                .id_salt((opts.scroll_salt_prefix, "uni", file.is_staged, &file.file_path))
+                                .id_salt((
+                                    opts.scroll_salt_prefix,
+                                    "uni",
+                                    file.is_staged,
+                                    &file.file_path,
+                                ))
                                 .auto_shrink([false, true])
                                 .show(ui, |ui| {
                                     ui.spacing_mut().item_spacing.y = 0.0;
+                                    ui.spacing_mut().interact_size.y = 0.0;
                                     render_virtualized_unified_rows(
                                         ui,
                                         file,
@@ -574,53 +689,28 @@ pub fn render_file_cards(
                     } else {
                         let col_w = ((total_w - 8.0) * 0.5).max(160.0);
 
-                        // Column headers
-                        ui.horizontal(|ui| {
-                            ui.allocate_ui_with_layout(
-                                egui::vec2(col_w, 20.0),
-                                egui::Layout::left_to_right(egui::Align::Center),
-                                |ui| {
-                                    ui.add_space(8.0);
-                                    ui.label(
-                                        RichText::new(eff_left)
-                                            .small()
-                                            .strong()
-                                            .color(pal.text_muted),
-                                    );
-                                },
+                        let (heading_rect, _) =
+                            ui.allocate_exact_size(egui::vec2(total_w, 18.0), egui::Sense::hover());
+                        for (offset, title) in [(8.0, eff_left), (col_w + 12.0, eff_right)] {
+                            let painter = ui.painter().with_clip_rect(heading_rect);
+                            painter.text(
+                                egui::pos2(heading_rect.left() + offset, heading_rect.center().y),
+                                egui::Align2::LEFT_CENTER,
+                                title,
+                                FontId::proportional(typography::META),
+                                pal.text_muted,
                             );
-                            ui.separator();
-                            ui.allocate_ui_with_layout(
-                                egui::vec2(col_w, 20.0),
-                                egui::Layout::left_to_right(egui::Align::Center),
-                                |ui| {
-                                    ui.add_space(8.0);
-                                    ui.label(
-                                        RichText::new(eff_right)
-                                            .small()
-                                            .strong()
-                                            .color(pal.text_muted),
-                                    );
-                                },
-                            );
-                        });
-
-                        ui.separator();
+                        }
 
                         egui::ScrollArea::horizontal()
                             .id_salt((opts.scroll_salt_prefix, file.is_staged, &file.file_path))
                             .auto_shrink([false, true])
                             .show(ui, |ui| {
                                 ui.spacing_mut().item_spacing.y = 0.0;
+                                ui.spacing_mut().interact_size.y = 0.0;
 
                                 if !opts.word_wrap {
-                                    render_virtualized_rows(
-                                        ui,
-                                        file,
-                                        col_w,
-                                        pal,
-                                        search,
-                                    );
+                                    render_virtualized_rows(ui, file, col_w, pal, search);
                                 } else {
                                     render_wrapped_rows(
                                         ui,
@@ -654,7 +744,7 @@ fn render_virtualized_rows(
         return;
     }
 
-    let char_w = ui.fonts(|f| f.glyph_width(&FontId::monospace(12.0), '0'));
+    let char_w = ui.fonts(|f| f.glyph_width(&FontId::monospace(typography::CODE), '0'));
     let gutter_w = char_w * 5.0 + 18.0;
     let eff_col_w = base_col_w.max(file.max_col_chars as f32 * char_w + gutter_w);
     let divider_w = 5.0;
@@ -700,9 +790,11 @@ fn render_virtualized_rows(
         let painter = ui.painter();
         if left_bg != Color32::TRANSPARENT {
             painter.rect_filled(left_rect, 0.0, left_bg);
+            paint_change_marker(painter, left_rect, row.left_type, pal);
         }
         if right_bg != Color32::TRANSPARENT {
             painter.rect_filled(right_rect, 0.0, right_bg);
+            paint_change_marker(painter, right_rect, row.right_type, pal);
         }
         painter.vline(div_x, row_rect.y_range(), div_stroke);
 
@@ -790,7 +882,7 @@ fn render_virtualized_unified_rows(
         return;
     }
 
-    let char_w = ui.fonts(|f| f.glyph_width(&FontId::monospace(12.0), '0'));
+    let char_w = ui.fonts(|f| f.glyph_width(&FontId::monospace(typography::CODE), '0'));
     let gutter_w = char_w * 11.0 + 30.0;
     let total_row_w = base_w.max(file.max_unified_chars as f32 * char_w + gutter_w);
 
@@ -823,6 +915,7 @@ fn render_virtualized_unified_rows(
         let (bg, fg, inline_bg) = row_colors(row.row_type, pal);
         if bg != Color32::TRANSPARENT {
             ui.painter().rect_filled(row_rect, 0.0, bg);
+            paint_change_marker(ui.painter(), row_rect, row.row_type, pal);
         }
 
         let mut cell_ui = ui.new_child(
@@ -845,12 +938,7 @@ fn render_virtualized_unified_rows(
             '-' => "-",
             _ => " ",
         };
-        cell_ui.label(
-            RichText::new(prefix_str)
-                .monospace()
-                .strong()
-                .color(fg),
-        );
+        cell_ui.label(RichText::new(prefix_str).monospace().strong().color(fg));
 
         let job = build_cell_job(
             &row.text,
@@ -979,7 +1067,9 @@ fn render_wrapped_unified_row(
     if let Some(idx) = bg_idx {
         let mut rect = resp.response.rect;
         rect.set_width(rect.width().max(row_w));
-        ui.painter().set(idx, egui::Shape::rect_filled(rect, 0.0, bg));
+        ui.painter()
+            .set(idx, egui::Shape::rect_filled(rect, 0.0, bg));
+        paint_change_marker(ui.painter(), rect, row.row_type, pal);
     }
 }
 
@@ -1004,34 +1094,43 @@ fn render_wrapped_rows(
     let lang = crate::syntax::detect_language(&file.file_path);
 
     for row in &file.rows[..limit] {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            render_wrapped_cell(
-                ui,
-                col_w,
-                &mut num_buf,
-                row.left_num,
-                &row.left_text,
-                row.left_type,
-                lang,
-                row.left_parts.as_deref(),
-                search,
-                pal,
-            );
-            ui.separator();
-            render_wrapped_cell(
-                ui,
-                col_w,
-                &mut num_buf,
-                row.right_num,
-                &row.right_text,
-                row.right_type,
-                lang,
-                row.right_parts.as_deref(),
-                search,
-                pal,
-            );
-        });
+        let result = ui.allocate_ui_with_layout(
+            egui::vec2(col_w * 2.0 + 4.0, 0.0),
+            egui::Layout::left_to_right(egui::Align::Min),
+            |ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                render_wrapped_cell(
+                    ui,
+                    col_w,
+                    &mut num_buf,
+                    row.left_num,
+                    &row.left_text,
+                    row.left_type,
+                    lang,
+                    row.left_parts.as_deref(),
+                    search,
+                    pal,
+                );
+                render_wrapped_cell(
+                    ui,
+                    col_w,
+                    &mut num_buf,
+                    row.right_num,
+                    &row.right_text,
+                    row.right_type,
+                    lang,
+                    row.right_parts.as_deref(),
+                    search,
+                    pal,
+                );
+            },
+        );
+        let rect = result.response.rect;
+        ui.painter().vline(
+            rect.left() + col_w + 2.0,
+            rect.y_range(),
+            Stroke::new(1.0_f32, pal.divider),
+        );
     }
 
     if limit < total_rows {
@@ -1092,7 +1191,9 @@ fn render_wrapped_cell(
     if let Some(idx) = bg_idx {
         let mut rect = resp.response.rect;
         rect.set_width(rect.width().max(col_w));
-        ui.painter().set(idx, egui::Shape::rect_filled(rect, 0.0, bg));
+        ui.painter()
+            .set(idx, egui::Shape::rect_filled(rect, 0.0, bg));
+        paint_change_marker(ui.painter(), rect, row_type, pal);
     }
 }
 

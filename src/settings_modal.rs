@@ -2,6 +2,8 @@ use super::*;
 
 impl GitDiffApp {
     pub(super) fn open_settings_modal(&mut self) {
+        self.settings_theme_before_preview =
+            Some((self.settings.theme, self.settings.custom_theme_id.clone()));
         self.available_custom_themes = theme::load_all_themes(&db::themes_dir());
         self.draft_page_size = self.settings.diff_page_size;
         self.draft_log_page_size = self.settings.log_page_size;
@@ -13,7 +15,8 @@ impl GitDiffApp {
         self.draft_theme = self.settings.theme;
         self.draft_custom_theme_id = self.settings.custom_theme_id.clone();
         self.theme_loader_feedback = None;
-        self.draft_ui_scale_percent = db::normalize_ui_scale_percent(self.settings.ui_scale_percent);
+        self.draft_ui_scale_percent =
+            db::normalize_ui_scale_percent(self.settings.ui_scale_percent);
         self.draft_diff_view_mode = self.settings.diff_view_mode;
         self.draft_toolbar_density = self.settings.toolbar_density;
         self.draft_search_file_preview = self.settings.search_file_preview;
@@ -56,40 +59,27 @@ impl GitDiffApp {
         let max_h = (screen.height() - 44.0).max(200.0);
         let form_scroll_h = (screen.height() - 175.0).max(160.0);
 
-        egui::Window::new(t("Configuración", "Settings"))
+        ui::dialog(t("Configuración", "Settings"))
             .id(egui::Id::new("settings_window"))
             .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 22.0))
             .open(&mut open)
-            .collapsible(false)
             .resizable(false)
             .default_width(500.0_f32.min(max_w))
             .max_width(max_w)
             .max_height(max_h)
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.selectable_value(
-                        &mut self.settings_tab,
-                        SettingsModalTab::Ui,
-                        format!("{} {}", icons::COLOR_MODE, t("Interfaz (UI)", "Interface (UI)")),
-                    );
-                    ui.selectable_value(
-                        &mut self.settings_tab,
-                        SettingsModalTab::General,
-                        format!("{} General", icons::GEAR),
-                    );
-                    ui.selectable_value(
-                        &mut self.settings_tab,
-                        SettingsModalTab::Tools,
-                        format!("{} {}", icons::TERMINAL, t("Herramientas", "Tools")),
-                    );
-                });
-                ui.separator();
+                ui::segmented(ui, &mut self.settings_tab, [
+                    (SettingsModalTab::Ui, t("Interfaz", "Interface")),
+                    (SettingsModalTab::General, "General"),
+                    (SettingsModalTab::Tools, t("Herramientas", "Tools")),
+                ]);
+                ui.add_space(ui::tokens::MD);
 
                 ScrollArea::vertical()
                     .max_height(form_scroll_h)
                     .show(ui, |ui| match self.settings_tab {
                         SettingsModalTab::Ui => {
-                            ui.strong(t("Apariencia", "Appearance"));
+                            ui.label(ui::typography::section(t("Apariencia", "Appearance")));
                             ui.add_space(4.0);
 
                             let selected_theme_label = {
@@ -118,7 +108,7 @@ impl GitDiffApp {
                                 }
                             };
 
-                            ui.horizontal(|ui| {
+                            ui.horizontal_wrapped(|ui| {
                                 ui.label(t("Tema:", "Theme:"));
                                 egui::ComboBox::from_id_salt("settings_theme_mode")
                                     .width(260.0)
@@ -154,8 +144,8 @@ impl GitDiffApp {
                                             ui.separator();
                                             ui.label(
                                                 RichText::new(t(
-                                                    "Ejemplos incluidos",
-                                                    "Included examples",
+                                                    "Temas integrados",
+                                                    "Built-in themes",
                                                 ))
                                                 .small()
                                                 .color(pal.text_muted),
@@ -218,7 +208,7 @@ impl GitDiffApp {
                                 (b, vis, p, meta)
                             };
 
-                            ui.horizontal(|ui| {
+                            ui.horizontal_wrapped(|ui| {
                                 let swatches: [(&str, Color32); 8] = [
                                     (t("Panel lateral", "Sidebar panel"), draft_vis.panel_fill),
                                     (t("Tarjetas", "Cards"), draft_pal.card_bg),
@@ -439,7 +429,7 @@ impl GitDiffApp {
                             }
 
                             ui.add_space(2.0);
-                            ui.horizontal(|ui| {
+                            ui.horizontal_wrapped(|ui| {
                                 ui.label(t("Idioma:", "Language:"));
                                 egui::ComboBox::from_id_salt("settings_app_language")
                                     .width(220.0)
@@ -463,7 +453,7 @@ impl GitDiffApp {
                                 };
                                 ui.label(RichText::new(hint).small().color(pal.text_muted));
                             }
-                            ui.horizontal(|ui| {
+                            ui.horizontal_wrapped(|ui| {
                                 ui.label(t("Escala de interfaz:", "UI scale:"));
                                 let current_label = if self.draft_ui_scale_percent == 100 {
                                     t("100% (Predeterminado)", "100% (Default)").to_string()
@@ -494,7 +484,7 @@ impl GitDiffApp {
                                         .color(pal.text_muted),
                                 );
                             });
-                            ui.horizontal(|ui| {
+                            ui.horizontal_wrapped(|ui| {
                                 ui.label(t("Vista de diferencias:", "Diff view:"));
                                 egui::ComboBox::from_id_salt("settings_diff_view_mode")
                                     .width(230.0)
@@ -519,7 +509,7 @@ impl GitDiffApp {
                                         .color(pal.text_muted),
                                 );
                             }
-                            ui.horizontal(|ui| {
+                            ui.horizontal_wrapped(|ui| {
                                 ui.label(t("Botones de barra:", "Toolbar buttons:"));
                                 egui::ComboBox::from_id_salt("settings_toolbar_density")
                                     .width(230.0)
@@ -559,9 +549,9 @@ impl GitDiffApp {
 
                             ui.add_space(8.0);
                             ui.separator();
-                            ui.strong(t("Notificaciones", "Notifications"));
+                            ui.label(ui::typography::section(t("Notificaciones", "Notifications")));
                             ui.add_space(4.0);
-                            ui.horizontal(|ui| {
+                            ui.horizontal_wrapped(|ui| {
                                 ui.label(t("Posición:", "Position:"));
                                 egui::ComboBox::from_id_salt("settings_toast_position")
                                     .width(230.0)
@@ -585,7 +575,7 @@ impl GitDiffApp {
                             .toast_bg;
                             let cur_toast_color =
                                 parse_hex_color(&self.draft_toast_color).unwrap_or(default_toast_bg);
-                            ui.horizontal(|ui| {
+                            ui.horizontal_wrapped(|ui| {
                                 ui.label(t("Color de fondo:", "Background color:"));
                                 let mut rgb = [
                                     cur_toast_color.r(),
@@ -620,7 +610,7 @@ impl GitDiffApp {
                             });
                         }
                         SettingsModalTab::General => {
-                            ui.strong(t("Comportamiento", "Behavior"));
+                            ui.label(ui::typography::section(t("Comportamiento", "Behavior")));
                             ui.add_space(4.0);
                             ui.checkbox(
                                 &mut self.draft_remember_session,
@@ -653,16 +643,16 @@ impl GitDiffApp {
 
                             ui.add_space(8.0);
                             ui.separator();
-                            ui.strong(t("Paginación", "Pagination"));
+                            ui.label(ui::typography::section(t("Paginación", "Pagination")));
                             ui.add_space(4.0);
-                            ui.horizontal(|ui| {
+                            ui.horizontal_wrapped(|ui| {
                                 ui.label(t(
                                     "Cambios mostrados por página:",
                                     "Changes shown per page:",
                                 ));
                                 ui.add(egui::DragValue::new(&mut self.draft_page_size).range(1..=200));
                             });
-                            ui.horizontal(|ui| {
+                            ui.horizontal_wrapped(|ui| {
                                 ui.label(t(
                                     "Commits mostrados por página (Git Log):",
                                     "Commits shown per page (Git Log):",
@@ -673,10 +663,10 @@ impl GitDiffApp {
                             });
                         }
                         SettingsModalTab::Tools => {
-                            ui.strong(t("Editor externo", "External editor"));
+                            ui.label(ui::typography::section(t("Editor externo", "External editor")));
                             ui.add_space(4.0);
 
-                            ui.horizontal(|ui| {
+                            ui.horizontal_wrapped(|ui| {
                                 ui.label(t("Editor:", "Editor:"));
                                 egui::ComboBox::from_id_salt("settings_editor_preset")
                                     .width(240.0)
@@ -698,7 +688,7 @@ impl GitDiffApp {
 
                             if self.draft_editor_preset == EditorPreset::Custom {
                                 ui.add_space(4.0);
-                                ui.horizontal(|ui| {
+                                ui.horizontal_wrapped(|ui| {
                                     ui.label(t("Nombre:", "Name:"));
                                     ui.add(
                                         egui::TextEdit::singleline(&mut self.draft_editor_custom_name)
@@ -706,7 +696,7 @@ impl GitDiffApp {
                                             .desired_width(f32::INFINITY),
                                     );
                                 });
-                                ui.horizontal(|ui| {
+                                ui.horizontal_wrapped(|ui| {
                                     ui.label(t("Comando o ruta:", "Command or path:"));
                                     ui.add(
                                         egui::TextEdit::singleline(
@@ -722,7 +712,7 @@ impl GitDiffApp {
                                         browse_exe_clicked = true;
                                     }
                                 });
-                                ui.horizontal(|ui| {
+                                ui.horizontal_wrapped(|ui| {
                                     ui.label(t("Argumentos:", "Arguments:"));
                                     ui.add(
                                         egui::TextEdit::singleline(&mut self.draft_editor_custom_args)
@@ -734,7 +724,7 @@ impl GitDiffApp {
 
                             if self.draft_editor_preset != EditorPreset::None {
                                 ui.add_space(4.0);
-                                ui.horizontal(|ui| {
+                                ui.horizontal_wrapped(|ui| {
                                     if ui.button(t("Validar", "Validate")).clicked() {
                                         validate_clicked = true;
                                     }
@@ -747,10 +737,10 @@ impl GitDiffApp {
 
                             ui.add_space(8.0);
                             ui.separator();
-                            ui.strong(t("Terminal externa", "External terminal"));
+                            ui.label(ui::typography::section(t("Terminal externa", "External terminal")));
                             ui.add_space(4.0);
 
-                            ui.horizontal(|ui| {
+                            ui.horizontal_wrapped(|ui| {
                                 ui.label("Terminal:");
                                 egui::ComboBox::from_id_salt("settings_terminal_preset")
                                     .width(240.0)
@@ -772,7 +762,7 @@ impl GitDiffApp {
 
                             if self.draft_terminal_preset == TerminalPreset::Custom {
                                 ui.add_space(4.0);
-                                ui.horizontal(|ui| {
+                                ui.horizontal_wrapped(|ui| {
                                     ui.label(t("Comando o ruta:", "Command or path:"));
                                     ui.add(
                                         egui::TextEdit::singleline(
@@ -788,7 +778,7 @@ impl GitDiffApp {
                                         browse_terminal_exe_clicked = true;
                                     }
                                 });
-                                ui.horizontal(|ui| {
+                                ui.horizontal_wrapped(|ui| {
                                     ui.label(t("Argumentos:", "Arguments:"));
                                     ui.add(
                                         egui::TextEdit::singleline(
@@ -805,7 +795,7 @@ impl GitDiffApp {
 
                             if self.draft_terminal_preset != TerminalPreset::None {
                                 ui.add_space(4.0);
-                                ui.horizontal(|ui| {
+                                ui.horizontal_wrapped(|ui| {
                                     if ui.button(t("Validar", "Validate")).clicked() {
                                         validate_terminal_clicked = true;
                                     }
@@ -819,8 +809,8 @@ impl GitDiffApp {
                     });
 
                 ui.separator();
-                ui.horizontal(|ui| {
-                    if ui.button(t("Guardar", "Save")).clicked() {
+                ui.horizontal_wrapped(|ui| {
+                    if ui.add(ui::Button::primary(t("Guardar", "Save"), &pal)).clicked() {
                         save_clicked = true;
                     }
                     if ui.button(t("Cancelar", "Cancel")).clicked() {
@@ -859,8 +849,11 @@ impl GitDiffApp {
             if cmd.is_empty() {
                 self.editor_check_status = Some((
                     false,
-                    t("Ingresa un comando o ejecutable.", "Enter a command or executable.")
-                        .to_string(),
+                    t(
+                        "Ingresa un comando o ejecutable.",
+                        "Enter a command or executable.",
+                    )
+                    .to_string(),
                 ));
             } else if git::check_editor_available(cmd) {
                 self.editor_check_status = Some((
@@ -909,6 +902,7 @@ impl GitDiffApp {
 
         if cancel_clicked || !open {
             self.show_settings_dialog = false;
+            self.restore_settings_theme_preview();
             self.apply_active_theme(ctx);
         } else if save_clicked {
             self.settings.diff_page_size = self.draft_page_size.clamp(1, 200);
@@ -931,6 +925,7 @@ impl GitDiffApp {
             i18n::set_current_lang(self.settings.language.resolve());
             self.settings.theme = self.draft_theme;
             self.settings.custom_theme_id = self.draft_custom_theme_id.clone();
+            self.settings_theme_before_preview = None;
             self.settings.ui_scale_percent =
                 db::normalize_ui_scale_percent(self.draft_ui_scale_percent);
             self.draft_ui_scale_percent = self.settings.ui_scale_percent;
@@ -952,8 +947,7 @@ impl GitDiffApp {
             self.settings.terminal_preset = self.draft_terminal_preset;
             self.settings.terminal_custom_command =
                 self.draft_terminal_custom_command.trim().to_string();
-            self.settings.terminal_custom_args =
-                self.draft_terminal_custom_args.trim().to_string();
+            self.settings.terminal_custom_args = self.draft_terminal_custom_args.trim().to_string();
             self.apply_ui_scale(ctx);
             self.apply_active_theme(ctx);
             if let Err(e) = self.db.save_settings(&self.settings) {
@@ -965,6 +959,12 @@ impl GitDiffApp {
         } else {
             if draft_theme_preview_changed {
                 let preview_id = self.draft_custom_theme_id.clone();
+                self.settings.theme = theme::resolve_draft_theme(
+                    self.draft_theme,
+                    &preview_id,
+                    &self.available_custom_themes,
+                )
+                .0;
                 self.apply_theme_selection(ctx, self.draft_theme, &preview_id);
             }
             self.show_settings_dialog = open;

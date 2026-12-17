@@ -14,11 +14,10 @@ impl GitDiffApp {
         let max_w = (screen.width() - 24.0).max(260.0);
         let max_h = (screen.height() - 60.0).max(200.0);
 
-        egui::Window::new(i18n::t("Cambiar de rama local", "Switch local branch"))
+        ui::dialog(i18n::t("Cambiar de rama local", "Switch local branch"))
             .id(egui::Id::new("switch_branch_confirm_window"))
             .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 40.0))
             .open(&mut open)
-            .collapsible(false)
             .resizable(false)
             .default_width(440.0_f32.min(max_w))
             .max_width(max_w)
@@ -115,103 +114,27 @@ impl GitDiffApp {
         let compact_modal =
             self.settings.toolbar_density.resolve_compact_cards(max_w) || max_w < 640.0;
 
-        egui::Window::new(i18n::t(
+        ui::dialog(i18n::t(
             "Gestión de Ramas, Tags y Remotos",
             "Branches, Tags & Remotes",
         ))
             .id(egui::Id::new("branches_modal_window"))
             .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 22.0))
             .open(&mut open)
-            .collapsible(false)
             .default_width(740.0_f32.min(max_w))
             .default_height(520.0_f32.min(max_h))
             .max_width(max_w)
             .max_height(max_h)
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    let local_tab_label = if compact_modal {
-                        format!("{} ({})", icons::GIT_BRANCH, self.branch_catalog.local.len())
-                    } else {
-                        format!(
-                            "{} {} ({})",
-                            icons::GIT_BRANCH,
-                            i18n::t("Locales", "Local"),
-                            self.branch_catalog.local.len()
-                        )
-                    };
-                    ui.selectable_value(
-                        &mut self.branch_modal_tab,
-                        BranchModalTab::Local,
-                        local_tab_label,
-                    )
-                    .on_hover_text(i18n::t("Ramas locales", "Local branches"));
-
-                    let remote_tab_label = if compact_modal {
-                        format!(
-                            "{} ({})",
-                            icons::LINK_EXTERNAL,
-                            self.branch_catalog.remote.len()
-                        )
-                    } else {
-                        format!(
-                            "{} {} ({})",
-                            icons::LINK_EXTERNAL,
-                            i18n::t("Remotas", "Remote"),
-                            self.branch_catalog.remote.len()
-                        )
-                    };
-                    ui.selectable_value(
-                        &mut self.branch_modal_tab,
-                        BranchModalTab::Remote,
-                        remote_tab_label,
-                    )
-                    .on_hover_text(i18n::t("Ramas remotas", "Remote branches"));
-
-                    let tags_tab_label = if compact_modal {
-                        format!("{} ({})", icons::TAG, self.branch_catalog.tags.len())
-                    } else {
-                        format!(
-                            "{} {} ({})",
-                            icons::TAG,
-                            i18n::t("Tags", "Tags"),
-                            self.branch_catalog.tags.len()
-                        )
-                    };
-                    ui.selectable_value(
-                        &mut self.branch_modal_tab,
-                        BranchModalTab::Tags,
-                        tags_tab_label,
-                    )
-                    .on_hover_text(i18n::t(
-                        "Tags y versiones del repositorio",
-                        "Repository tags and versions",
-                    ));
-
-                    let origins_tab_label = if compact_modal {
-                        format!(
-                            "{} ({})",
-                            icons::GLOBE,
-                            self.branch_catalog.remote_entries.len()
-                        )
-                    } else {
-                        format!(
-                            "{} {} ({})",
-                            icons::GLOBE,
-                            i18n::t("Origins", "Origins"),
-                            self.branch_catalog.remote_entries.len()
-                        )
-                    };
-                    ui.selectable_value(
-                        &mut self.branch_modal_tab,
-                        BranchModalTab::Origins,
-                        origins_tab_label,
-                    )
-                    .on_hover_text(i18n::t(
-                        "Remotos y URLs (origin, upstream, etc.)",
-                        "Remotes and URLs (origin, upstream, etc.)",
-                    ));
-
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui::segmented(ui, &mut self.branch_modal_tab, [
+                        (BranchModalTab::Local, format!("{} {}", t("Locales", "Local"), self.branch_catalog.local.len())),
+                        (BranchModalTab::Remote, format!("{} {}", t("Remotas", "Remote"), self.branch_catalog.remote.len())),
+                        (BranchModalTab::Tags, format!("Tags {}", self.branch_catalog.tags.len())),
+                        (BranchModalTab::Origins, format!("{} {}", t("Remotos", "Origins"), self.branch_catalog.remote_entries.len())),
+                    ]);
+                });
+                ui.horizontal_wrapped(|ui| {
                         if ui
                             .add_enabled(
                                 !self.is_loading_branches,
@@ -330,7 +253,6 @@ impl GitDiffApp {
                                 open_create_clicked = true;
                             }
                         }
-                    });
                 });
 
                 ui.separator();
@@ -351,9 +273,7 @@ impl GitDiffApp {
                 };
                 ui.horizontal(|ui| {
                     ui.add(
-                        egui::TextEdit::singleline(&mut self.branch_search)
-                            .hint_text(filter_hint)
-                            .desired_width(f32::INFINITY),
+                        ui::search_input(&mut self.branch_search, filter_hint),
                     );
                 });
                 ui.add_space(4.0);
@@ -467,11 +387,6 @@ impl GitDiffApp {
                                 }
                                 shown += 1;
 
-                                let border = if b.is_current {
-                                    pal.card_selected_border
-                                } else {
-                                    pal.divider
-                                };
                                 let fill = if b.is_current {
                                     pal.card_selected_bg
                                 } else {
@@ -486,8 +401,7 @@ impl GitDiffApp {
 
                                 egui::Frame::NONE
                                     .fill(fill)
-                                    .stroke(Stroke::new(1.0_f32, border))
-                                    .corner_radius(5.0)
+                                    .corner_radius(ui::tokens::CARD_RADIUS)
                                     .inner_margin(egui::Margin::symmetric(10, 7))
                                     .show(ui, |ui| {
                                         ui.set_min_width(ui.available_width());
@@ -502,13 +416,7 @@ impl GitDiffApp {
                                                     }),
                                             );
                                             if b.is_current {
-                                                ui.label(
-                                                    RichText::new(i18n::t("Actual", "Current"))
-                                                        .small()
-                                                        .strong()
-                                                        .color(Color32::WHITE)
-                                                        .background_color(Color32::from_rgb(31, 111, 235)),
-                                                );
+                                                ui::badge(ui, t("Actual", "Current"), pal.badge_local_bg, pal.badge_local_fg);
                                             }
                                             if let Some(up) = &b.upstream {
                                                 ui.label(
@@ -682,8 +590,7 @@ impl GitDiffApp {
 
                                 egui::Frame::NONE
                                     .fill(pal.card_bg)
-                                    .stroke(Stroke::new(1.0_f32, pal.divider))
-                                    .corner_radius(5.0)
+                                    .corner_radius(ui::tokens::CARD_RADIUS)
                                     .inner_margin(egui::Margin::symmetric(10, 7))
                                     .show(ui, |ui| {
                                         ui.set_min_width(ui.available_width());
@@ -842,8 +749,7 @@ impl GitDiffApp {
 
                                 egui::Frame::NONE
                                     .fill(pal.card_bg)
-                                    .stroke(Stroke::new(1.0_f32, pal.divider))
-                                    .corner_radius(5.0)
+                                    .corner_radius(ui::tokens::CARD_RADIUS)
                                     .inner_margin(egui::Margin::symmetric(10, 7))
                                     .show(ui, |ui| {
                                         ui.set_min_width(ui.available_width());
@@ -1033,18 +939,7 @@ impl GitDiffApp {
                                             }
                                             ui.label(name_rt);
                                             if is_default {
-                                                ui.label(
-                                                    RichText::new(i18n::t(
-                                                        "Por defecto",
-                                                        "Default",
-                                                    ))
-                                                    .small()
-                                                    .strong()
-                                                    .color(Color32::WHITE)
-                                                    .background_color(Color32::from_rgb(
-                                                        31, 111, 235,
-                                                    )),
-                                                );
+                                                ui::badge(ui, t("Por defecto", "Default"), pal.badge_local_bg, pal.badge_local_fg);
                                             }
                                             if !entry.fetch_url.is_empty() {
                                                 ui.label(
@@ -1360,11 +1255,10 @@ impl GitDiffApp {
             format!("{remote}/{branch} → {branch}")
         };
 
-        egui::Window::new(t("Confirmar Pull", "Confirm Pull"))
+        ui::dialog(t("Confirmar Pull", "Confirm Pull"))
             .id(egui::Id::new("pull_confirm_window"))
             .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 44.0))
             .open(&mut open)
-            .collapsible(false)
             .resizable(false)
             .default_width(450.0_f32.min(max_w))
             .max_width(max_w)
@@ -1489,7 +1383,9 @@ impl GitDiffApp {
                 .or(self.branch_sync.default_remote.as_deref())
                 .unwrap_or("origin");
             if i18n::is_es() {
-                format!("Se publicará la rama '{branch}' en '{remote}' y se configurará el seguimiento (-u).")
+                format!(
+                    "Se publicará la rama '{branch}' en '{remote}' y se configurará el seguimiento (-u)."
+                )
             } else {
                 format!("Publish branch '{branch}' to '{remote}' and set upstream tracking (-u).")
             }
@@ -1509,11 +1405,10 @@ impl GitDiffApp {
             .remote_url_for_name(&target_remote)
             .or_else(|| self.branch_sync.default_remote_url.clone());
 
-        egui::Window::new(t("Confirmar Push", "Confirm Push"))
+        ui::dialog(t("Confirmar Push", "Confirm Push"))
             .id(egui::Id::new("push_confirm_window"))
             .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 44.0))
             .open(&mut open)
-            .collapsible(false)
             .resizable(false)
             .default_width(450.0_f32.min(max_w))
             .max_width(max_w)
@@ -1609,11 +1504,10 @@ impl GitDiffApp {
         let max_w = (screen.width() - 24.0).max(260.0);
         let max_h = (screen.height() - 60.0).max(200.0);
 
-        egui::Window::new(i18n::t("Confirmar Merge", "Confirm Merge"))
+        ui::dialog(i18n::t("Confirmar Merge", "Confirm Merge"))
             .id(egui::Id::new("merge_branch_confirm_window"))
             .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 44.0))
             .open(&mut open)
-            .collapsible(false)
             .resizable(false)
             .default_width(450.0_f32.min(max_w))
             .max_width(max_w)
@@ -1684,11 +1578,10 @@ impl GitDiffApp {
         let max_w = (screen.width() - 24.0).max(260.0);
         let max_h = (screen.height() - 60.0).max(200.0);
 
-        egui::Window::new(i18n::t("Finalizar Merge", "Finalize Merge"))
+        ui::dialog(i18n::t("Finalizar Merge", "Finalize Merge"))
             .id(egui::Id::new("finish_merge_confirm_window"))
             .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 44.0))
             .open(&mut open)
-            .collapsible(false)
             .resizable(false)
             .default_width(480.0_f32.min(max_w))
             .max_width(max_w)
@@ -1759,11 +1652,10 @@ impl GitDiffApp {
         let max_w = (screen.width() - 24.0).max(260.0);
         let max_h = (screen.height() - 60.0).max(200.0);
 
-        egui::Window::new(i18n::t("Abortar operación", "Abort operation"))
+        ui::dialog(i18n::t("Abortar operación", "Abort operation"))
             .id(egui::Id::new("abort_merge_confirm_window"))
             .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 44.0))
             .open(&mut open)
-            .collapsible(false)
             .resizable(false)
             .default_width(440.0_f32.min(max_w))
             .max_width(max_w)
@@ -1794,9 +1686,7 @@ impl GitDiffApp {
                     if ui
                         .add_enabled(
                             !self.is_running_git_action,
-                            egui::Button::new(
-                                RichText::new(i18n::t("Abortar", "Abort")).color(pal.error_fg),
-                            ),
+                            ui::Button::danger(t("Abortar", "Abort"), &pal),
                         )
                         .clicked()
                     {
@@ -1829,20 +1719,16 @@ impl GitDiffApp {
         let max_w = (screen.width() - 24.0).max(260.0);
         let max_h = (screen.height() - 60.0).max(200.0);
 
-        egui::Window::new(i18n::t("Nueva rama", "New branch"))
+        ui::dialog(i18n::t("Nueva rama", "New branch"))
             .id(egui::Id::new("create_branch_window"))
             .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 44.0))
             .open(&mut open)
-            .collapsible(false)
             .resizable(false)
             .default_width(440.0_f32.min(max_w))
             .max_width(max_w)
             .max_height(max_h)
             .show(ctx, |ui| {
-                ui.label(i18n::t(
-                    "Nombre de la nueva rama:",
-                    "New branch name:",
-                ));
+                ui.label(i18n::t("Nombre de la nueva rama:", "New branch name:"));
                 ui.add(
                     egui::TextEdit::singleline(&mut state.name)
                         .hint_text(i18n::t("Ej. feat/nueva-funcion", "e.g. feat/new-feature"))
@@ -1850,10 +1736,8 @@ impl GitDiffApp {
                 );
                 ui.add_space(6.0);
 
-                let current_head_label = i18n::t(
-                    "HEAD actual (rama activa)",
-                    "Current HEAD (active branch)",
-                );
+                let current_head_label =
+                    i18n::t("HEAD actual (rama activa)", "Current HEAD (active branch)");
                 let base_label = state
                     .base_ref
                     .as_deref()
@@ -1866,11 +1750,7 @@ impl GitDiffApp {
                         .selected_text(base_label)
                         .show_ui(ui, |ui| {
                             if ui
-                                .selectable_value(
-                                    &mut state.base_ref,
-                                    None,
-                                    current_head_label,
-                                )
+                                .selectable_value(&mut state.base_ref, None, current_head_label)
                                 .clicked()
                             {
                                 state.track_remote = false;
@@ -2008,11 +1888,10 @@ impl GitDiffApp {
             }
         };
 
-        egui::Window::new(title)
+        ui::dialog(title)
             .id(egui::Id::new("rename_branch_window"))
             .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 44.0))
             .open(&mut open)
-            .collapsible(false)
             .resizable(false)
             .default_width(450.0_f32.min(max_w))
             .max_width(max_w)
@@ -2182,11 +2061,10 @@ impl GitDiffApp {
             }
         };
 
-        egui::Window::new(title)
+        ui::dialog(title)
             .id(egui::Id::new("delete_branch_window"))
             .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 44.0))
             .open(&mut open)
-            .collapsible(false)
             .resizable(false)
             .default_width(450.0_f32.min(max_w))
             .max_width(max_w)
@@ -2269,7 +2147,7 @@ impl GitDiffApp {
                     if ui
                         .add_enabled(
                             !self.is_running_git_action,
-                            egui::Button::new(i18n::t("Eliminar", "Delete")),
+                            ui::Button::danger(i18n::t("Eliminar", "Delete"), &pal),
                         )
                         .clicked()
                     {
@@ -2335,7 +2213,7 @@ impl GitDiffApp {
         let (next_patch, next_minor, next_major) =
             git::suggest_next_semver_tags(&self.branch_catalog.tags);
 
-        egui::Window::new(format!(
+        ui::dialog(format!(
             "{} {}",
             icons::TAG,
             i18n::t("Nuevo tag / versión", "New tag / version")
@@ -2343,7 +2221,6 @@ impl GitDiffApp {
         .id(egui::Id::new("create_tag_window"))
         .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 44.0))
         .open(&mut open)
-        .collapsible(false)
         .resizable(false)
         .default_width(470.0_f32.min(max_w))
         .max_width(max_w)
@@ -2559,11 +2436,10 @@ impl GitDiffApp {
         let compact_modal =
             self.settings.toolbar_density.resolve_compact_cards(max_w) || max_w < 640.0;
 
-        egui::Window::new(i18n::t("Eliminar tag", "Delete tag"))
+        ui::dialog(i18n::t("Eliminar tag", "Delete tag"))
             .id(egui::Id::new("delete_tag_window"))
             .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 44.0))
             .open(&mut open)
-            .collapsible(false)
             .resizable(false)
             .default_width(440.0_f32.min(max_w))
             .max_width(max_w)
@@ -2652,17 +2528,18 @@ impl GitDiffApp {
             self.settings.toolbar_density.resolve_compact_cards(max_w) || max_w < 640.0;
 
         let title = match &state {
-            PushTagConfirmState::Single { .. } => i18n::t("Confirmar Push de Tag", "Confirm Tag Push"),
+            PushTagConfirmState::Single { .. } => {
+                i18n::t("Confirmar Push de Tag", "Confirm Tag Push")
+            }
             PushTagConfirmState::All { .. } => {
                 i18n::t("Confirmar Push de Tags", "Confirm Push All Tags")
             }
         };
 
-        egui::Window::new(title)
+        ui::dialog(title)
             .id(egui::Id::new("push_tag_confirm_window"))
             .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 44.0))
             .open(&mut open)
-            .collapsible(false)
             .resizable(false)
             .default_width(450.0_f32.min(max_w))
             .max_width(max_w)
@@ -2808,16 +2685,23 @@ impl GitDiffApp {
             self.settings.toolbar_density.resolve_compact_cards(max_w) || max_w < 640.0;
 
         let title = if state.editing_name.is_some() {
-            format!("{} {}", icons::GLOBE, i18n::t("Editar remoto", "Edit remote"))
+            format!(
+                "{} {}",
+                icons::GLOBE,
+                i18n::t("Editar remoto", "Edit remote")
+            )
         } else {
-            format!("{} {}", icons::GLOBE, i18n::t("Agregar remoto", "Add remote"))
+            format!(
+                "{} {}",
+                icons::GLOBE,
+                i18n::t("Agregar remoto", "Add remote")
+            )
         };
 
-        egui::Window::new(title)
+        ui::dialog(title)
             .id(egui::Id::new("remote_form_window"))
             .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 44.0))
             .open(&mut open)
-            .collapsible(false)
             .resizable(false)
             .default_width(480.0_f32.min(max_w))
             .max_width(max_w)
@@ -2986,11 +2870,10 @@ impl GitDiffApp {
         let compact_modal =
             self.settings.toolbar_density.resolve_compact_cards(max_w) || max_w < 640.0;
 
-        egui::Window::new(i18n::t("Eliminar remoto", "Remove remote"))
+        ui::dialog(i18n::t("Eliminar remoto", "Remove remote"))
             .id(egui::Id::new("delete_remote_confirm_window"))
             .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 44.0))
             .open(&mut open)
-            .collapsible(false)
             .resizable(false)
             .default_width(450.0_f32.min(max_w))
             .max_width(max_w)

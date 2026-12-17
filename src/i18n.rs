@@ -57,10 +57,7 @@ pub fn t(es: &'static str, en: &'static str) -> &'static str {
 }
 
 pub fn parse_locale_tag(raw: &str) -> Option<Lang> {
-    let cleaned = raw
-        .trim()
-        .trim_matches(|c| c == '"' || c == '\'')
-        .trim();
+    let cleaned = raw.trim().trim_matches(|c| c == '"' || c == '\'').trim();
     if cleaned.is_empty() {
         return None;
     }
