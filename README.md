@@ -75,6 +75,19 @@
 | `Ctrl/Cmd + Enter` | Confirmar commit (cuando el foco está en el mensaje) |
 | `Esc` | Cerrar el modal o panel superior activo |
 
+### Remotos y autenticación (GitHub CLI, GitLab, SSH y más)
+
+**GitViewerRust** es un cliente Git agnóstico (no está atado a GitHub ni a ningún proveedor específico): funciona con **GitHub, GitLab, Gitea, Forgejo, Bitbucket** o cualquier servidor propio, y **nunca almacena contraseñas ni tokens** en su base de datos. En su lugar, delega la autenticación a las herramientas estándar que ya tengas configuradas en `git`:
+
+- **GitHub CLI (`gh`) — recomendado si usas GitHub:** evita contraseñas o tokens manuales en cada push:
+  ```bash
+  gh auth login
+  gh auth setup-git
+  ```
+- **GitLab (`glab`), Bitbucket, Gitea o servidores propios:** usa GitLab CLI (`glab auth login`), **Git Credential Manager** o tus **llaves SSH** (`ssh-add`) ya registradas en tu sistema.
+- **Integración con Atajos de Git:** también puedes guardar comandos propios de `gh` o `glab` (por ejemplo `gh pr create` o `glab mr create`) dentro de **Atajos de Git** para lanzarlos directo en tu terminal favorita listos para confirmar.
+- **Modo 100% offline / manual:** si desactivas las acciones de red en **Configuración**, la app nunca toca la red y te genera el comando exacto listo para copiar o ejecutar en Terminal.
+
 ### Descarga / Releases
 
 Cada tag de versión `v*` (validado en CI con SemVer por el job `validate-tag`) compila y publica automáticamente los binarios nativos en [**Releases**](https://github.com/nayosx/gitviewer/releases):
@@ -174,6 +187,19 @@ bash scripts/package_macos.sh
 | `Ctrl/Cmd + +` / `-` / `0` | Zoom UI in, out, or reset scale |
 | `Ctrl/Cmd + Enter` | Commit staged changes (while editing commit message) |
 | `Esc` | Close active modal or overlay |
+
+### Remotes & Authentication (GitHub CLI, GitLab, SSH & More)
+
+**GitViewerRust** is a host-agnostic Git client (not tied to GitHub or any single platform): it works seamlessly with **GitHub, GitLab, Gitea, Forgejo, Bitbucket**, or self-hosted servers, and **never stores passwords or tokens** in its local database. Instead, it reuses whatever standard authentication your system `git` already uses:
+
+- **GitHub CLI (`gh`) — recommended for GitHub users:** skip manual tokens and interactive password prompts:
+  ```bash
+  gh auth login
+  gh auth setup-git
+  ```
+- **GitLab (`glab`), Bitbucket, Gitea, or self-hosted remotes:** works out of the box with GitLab CLI (`glab auth login`), **Git Credential Manager**, or your **SSH keys** (`ssh-add`).
+- **Pairs well with Git Shortcuts:** you can save `gh` or `glab` commands (such as `gh pr create` or `glab mr create`) in **Git Shortcuts** and launch them straight into your favorite terminal ready to confirm.
+- **100% offline / manual mode:** if you disable remote network actions in **Settings**, the app stays strictly local and gives you the exact command ready to copy or open in Terminal.
 
 ### Downloads / Releases
 
