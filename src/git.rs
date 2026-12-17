@@ -107,6 +107,7 @@ pub struct BranchSyncStatus {
     pub branch: String,
     pub upstream: Option<String>,
     pub default_remote: Option<String>,
+    pub default_remote_url: Option<String>,
     pub ahead: usize,
     pub behind: usize,
 }
@@ -261,11 +262,44 @@ pub struct TagInfo {
     pub annotation: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemoteEntry {
+    pub name: String,
+    pub fetch_url: String,
+    pub push_url: String,
+}
+
+impl RemoteEntry {
+    pub fn protocol_badge(&self) -> &'static str {
+        let u = self.fetch_url.trim();
+        let low = u.to_ascii_lowercase();
+        if low.starts_with("https://") {
+            "HTTPS"
+        } else if low.starts_with("http://") {
+            "HTTP"
+        } else if low.starts_with("ssh://")
+            || (u.contains(':') && !u.contains("://") && u.contains('@'))
+        {
+            "SSH"
+        } else if low.starts_with("git://") {
+            "GIT"
+        } else {
+            "LOCAL"
+        }
+    }
+
+    pub fn has_custom_push_url(&self) -> bool {
+        let p = self.push_url.trim();
+        !p.is_empty() && p != self.fetch_url.trim()
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct BranchCatalog {
     pub local: Vec<LocalBranchInfo>,
     pub remote: Vec<RemoteBranchInfo>,
     pub remotes: Vec<String>,
+    pub remote_entries: Vec<RemoteEntry>,
     pub tags: Vec<TagInfo>,
 }
 
@@ -1263,17 +1297,220 @@ pub fn validate_branch_name(repo_path: &str, raw_name: &str) -> Result<String, S
     Ok(name.to_string())
 }
 
-pub fn list_branch_catalog(repo_path: &str) -> Result<BranchCatalog, String> {
-    let remotes: Vec<String> = run_git(repo_path, &["remote"])
-        .ok()
-        .map(|out| {
-            out.lines()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-                .collect()
+pub fn validate_remote_name(raw_name: &str) -> Result<String, String> {
+    let name = raw_name.trim();
+    if name.is_empty() {
+        return Err(t(
+            "El nombre del remoto no puede estar vacío.",
+            "Remote name cannot be empty.",
+        )
+        .to_string());
+    }
+    if name.starts_with('-') {
+        return Err(t(
+            "El nombre del remoto no puede empezar con '-'.",
+            "Remote name cannot start with '-'.",
+        )
+        .to_string());
+    }
+    if name.chars().any(char::is_whitespace)
+        || name.contains("..")
+        || ['/', '\\', ':', '?', '*', '[', '~', '^']
+            .iter()
+            .any(|ch| name.contains(*ch))
+    {
+        return Err(t(
+            "Nombre de remoto inválido. Usa solo letras, números, '-', '_' o '.'.",
+            "Invalid remote name. Use only letters, numbers, '-', '_', or '.'.",
+        )
+        .to_string());
+    }
+    Ok(name.to_string())
+}
+
+pub fn validate_remote_url(raw_url: &str) -> Result<String, String> {
+    let url = raw_url.trim();
+    if url.is_empty() {
+        return Err(t(
+            "La URL del remoto no puede estar vacía.",
+            "Remote URL cannot be empty.",
+        )
+        .to_string());
+    }
+    if url.starts_with('-') || url.chars().any(|c| c.is_control()) {
+        return Err(t(
+            "URL de remoto inválida.",
+            "Invalid remote URL.",
+        )
+        .to_string());
+    }
+    Ok(url.to_string())
+}
+
+pub fn parse_remote_v_output(raw: &str) -> Vec<RemoteEntry> {
+    let mut order: Vec<String> = Vec::new();
+    let mut map: HashMap<String, (String, String)> = HashMap::new();
+
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Some((name_part, rest)) = trimmed.split_once('\t') else {
+            continue;
+        };
+        let name = name_part.trim();
+        if name.is_empty() {
+            continue;
+        }
+        let rest_trimmed = rest.trim();
+        let (url, is_push) = if let Some(u) = rest_trimmed.strip_suffix("(push)") {
+            (u.trim(), true)
+        } else if let Some(u) = rest_trimmed.strip_suffix("(fetch)") {
+            (u.trim(), false)
+        } else {
+            (rest_trimmed, false)
+        };
+        if !map.contains_key(name) {
+            order.push(name.to_string());
+            map.insert(name.to_string(), (String::new(), String::new()));
+        }
+        if let Some(entry) = map.get_mut(name) {
+            if is_push {
+                if entry.1.is_empty() {
+                    entry.1 = url.to_string();
+                }
+            } else if entry.0.is_empty() {
+                entry.0 = url.to_string();
+            }
+        }
+    }
+
+    let mut entries: Vec<RemoteEntry> = order
+        .into_iter()
+        .filter_map(|name| {
+            let (fetch_url, push_url) = map.remove(&name)?;
+            let effective_fetch = if fetch_url.is_empty() {
+                push_url.clone()
+            } else {
+                fetch_url
+            };
+            let effective_push = if push_url.is_empty() {
+                effective_fetch.clone()
+            } else {
+                push_url
+            };
+            Some(RemoteEntry {
+                name,
+                fetch_url: effective_fetch,
+                push_url: effective_push,
+            })
         })
+        .collect();
+
+    entries.sort_by(|a, b| {
+        let a_orig = a.name != "origin";
+        let b_orig = b.name != "origin";
+        a_orig.cmp(&b_orig).then_with(|| a.name.cmp(&b.name))
+    });
+    entries
+}
+
+pub fn list_remotes(repo_path: &str) -> Vec<RemoteEntry> {
+    let mut entries = run_git(repo_path, &["remote", "-v"])
+        .ok()
+        .map(|out| parse_remote_v_output(&out))
         .unwrap_or_default();
+
+    if let Ok(raw_names) = run_git(repo_path, &["remote"]) {
+        for line in raw_names.lines() {
+            let name = line.trim();
+            if !name.is_empty() && !entries.iter().any(|e| e.name == name) {
+                entries.push(RemoteEntry {
+                    name: name.to_string(),
+                    fetch_url: String::new(),
+                    push_url: String::new(),
+                });
+            }
+        }
+    }
+
+    entries.sort_by(|a, b| {
+        let a_orig = a.name != "origin";
+        let b_orig = b.name != "origin";
+        a_orig.cmp(&b_orig).then_with(|| a.name.cmp(&b.name))
+    });
+    entries
+}
+
+pub fn add_remote(
+    repo_path: &str,
+    raw_name: &str,
+    raw_fetch_url: &str,
+    raw_push_url: Option<&str>,
+) -> Result<String, String> {
+    let name = validate_remote_name(raw_name)?;
+    let fetch_url = validate_remote_url(raw_fetch_url)?;
+    let push_url = match raw_push_url.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(p) if p != fetch_url => Some(validate_remote_url(p)?),
+        _ => None,
+    };
+    run_git(repo_path, &["remote", "add", &name, &fetch_url])?;
+    if let Some(p) = push_url {
+        run_git(repo_path, &["remote", "set-url", "--push", &name, &p])?;
+    }
+    Ok(if i18n::is_es() {
+        format!("Remoto '{name}' agregado.")
+    } else {
+        format!("Remote '{name}' added.")
+    })
+}
+
+pub fn update_remote(
+    repo_path: &str,
+    old_name: &str,
+    raw_new_name: &str,
+    raw_fetch_url: &str,
+    raw_push_url: Option<&str>,
+) -> Result<String, String> {
+    let old_valid = validate_remote_name(old_name)?;
+    let new_valid = validate_remote_name(raw_new_name)?;
+    let fetch_url = validate_remote_url(raw_fetch_url)?;
+    let push_url = match raw_push_url.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(p) if p != fetch_url => Some(validate_remote_url(p)?),
+        _ => None,
+    };
+
+    if new_valid != old_valid {
+        run_git(repo_path, &["remote", "rename", &old_valid, &new_valid])?;
+    }
+    run_git(repo_path, &["remote", "set-url", &new_valid, &fetch_url])?;
+    if let Some(p) = push_url {
+        run_git(repo_path, &["remote", "set-url", "--push", &new_valid, &p])?;
+    } else {
+        let key = format!("remote.{new_valid}.pushurl");
+        let _ = run_git(repo_path, &["config", "--unset-all", &key]);
+    }
+    Ok(if i18n::is_es() {
+        format!("Remoto '{new_valid}' actualizado.")
+    } else {
+        format!("Remote '{new_valid}' updated.")
+    })
+}
+
+pub fn remove_remote(repo_path: &str, raw_name: &str) -> Result<String, String> {
+    let name = validate_remote_name(raw_name)?;
+    run_git(repo_path, &["remote", "remove", &name])?;
+    Ok(if i18n::is_es() {
+        format!("Remoto '{name}' eliminado.")
+    } else {
+        format!("Remote '{name}' removed.")
+    })
+}
+
+pub fn list_branch_catalog(repo_path: &str) -> Result<BranchCatalog, String> {
+    let remote_entries = list_remotes(repo_path);
+    let remotes: Vec<String> = remote_entries.iter().map(|r| r.name.clone()).collect();
 
     let local_raw = run_git_c_locale(
         repo_path,
@@ -1362,6 +1599,7 @@ pub fn list_branch_catalog(repo_path: &str) -> Result<BranchCatalog, String> {
         local,
         remote,
         remotes,
+        remote_entries,
         tags,
     })
 }
@@ -1507,27 +1745,33 @@ pub fn get_branch_sync_status(repo_path: &str) -> BranchSyncStatus {
         (0, 0)
     };
 
-    let remotes: Vec<String> = run_git(repo_path, &["remote"])
-        .ok()
-        .map(|out| {
-            out.lines()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default();
+    let remote_entries = list_remotes(repo_path);
+    let remotes: Vec<String> = remote_entries.iter().map(|r| r.name.clone()).collect();
 
     let default_remote = if remotes.iter().any(|r| r == "origin") {
         Some("origin".to_string())
     } else {
-        remotes.into_iter().next()
+        remotes.first().cloned()
     };
+
+    let active_remote_name = upstream
+        .as_deref()
+        .and_then(|up| parse_upstream_remote(up, &remotes).map(|(r, _)| r))
+        .or_else(|| default_remote.clone());
+
+    let default_remote_url = active_remote_name.as_deref().and_then(|rname| {
+        remote_entries
+            .iter()
+            .find(|e| e.name == rname)
+            .map(|e| e.fetch_url.clone())
+            .filter(|u| !u.is_empty())
+    });
 
     BranchSyncStatus {
         branch,
         upstream,
         default_remote,
+        default_remote_url,
         ahead,
         behind,
     }
@@ -5208,5 +5452,83 @@ mod tests {
         assert_eq!(list_tags(&local_str).unwrap().len(), 1);
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn remote_origin_crud_and_protocol_detection() {
+        let parsed = parse_remote_v_output(
+            "upstream\tgit@github.com:org/repo.git (fetch)\n\
+             upstream\tgit@github.com:org/repo.git (push)\n\
+             origin\thttps://github.com/user/repo.git (fetch)\n\
+             origin\tssh://git@github.com/user/repo.git (push)\n",
+        );
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].name, "origin");
+        assert_eq!(parsed[0].protocol_badge(), "HTTPS");
+        assert!(parsed[0].has_custom_push_url());
+        assert_eq!(parsed[1].name, "upstream");
+        assert_eq!(parsed[1].protocol_badge(), "SSH");
+        assert!(!parsed[1].has_custom_push_url());
+
+        assert!(validate_remote_name("origin").is_ok());
+        assert!(validate_remote_name("bad name").is_err());
+        assert!(validate_remote_name("-origin").is_err());
+        assert!(validate_remote_url("https://gitlab.com/a/b.git").is_ok());
+        assert!(validate_remote_url("").is_err());
+
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(77);
+        let dir = std::env::temp_dir().join(format!("git_diff_ui_remotes_{nonce}"));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create temp dir");
+        let repo = dir.to_string_lossy().into_owned();
+
+        run_git(&repo, &["init", "-b", "main"]).expect("git init");
+        assert!(list_remotes(&repo).is_empty());
+
+        add_remote(
+            &repo,
+            "origin",
+            "https://github.com/example/app.git",
+            Some("git@github.com:example/app.git"),
+        )
+        .expect("add origin");
+
+        let list1 = list_remotes(&repo);
+        assert_eq!(list1.len(), 1);
+        assert_eq!(list1[0].name, "origin");
+        assert_eq!(list1[0].fetch_url, "https://github.com/example/app.git");
+        assert_eq!(list1[0].push_url, "git@github.com:example/app.git");
+        assert!(list1[0].has_custom_push_url());
+
+        let sync = get_branch_sync_status(&repo);
+        assert_eq!(sync.default_remote.as_deref(), Some("origin"));
+        assert_eq!(
+            sync.default_remote_url.as_deref(),
+            Some("https://github.com/example/app.git")
+        );
+
+        // Update URL, clear custom push URL, and rename remote
+        update_remote(
+            &repo,
+            "origin",
+            "upstream",
+            "git@gitlab.com:example/app.git",
+            None,
+        )
+        .expect("update remote");
+
+        let list2 = list_remotes(&repo);
+        assert_eq!(list2.len(), 1);
+        assert_eq!(list2[0].name, "upstream");
+        assert_eq!(list2[0].fetch_url, "git@gitlab.com:example/app.git");
+        assert!(!list2[0].has_custom_push_url());
+
+        remove_remote(&repo, "upstream").expect("remove remote");
+        assert!(list_remotes(&repo).is_empty());
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

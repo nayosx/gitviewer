@@ -41,6 +41,7 @@ pub const IMPORT: &str = "\u{ea78}";
 pub const CLOUD_DOWNLOAD: &str = "\u{eaac}";
 pub const CLOUD_UPLOAD: &str = "\u{eac3}";
 pub const TAG: &str = "\u{ea66}";
+pub const GLOBE: &str = "\u{eb01}";
 
 /// Registers `codicon.ttf` as a fallback font for proportional and monospace text.
 pub fn install_fonts(ctx: &egui::Context) {

@@ -93,6 +93,10 @@ impl GitDiffApp {
         let mut push_all_tags_clicked = false;
         let mut push_single_tag: Option<String> = None;
         let mut delete_single_tag: Option<String> = None;
+        let mut open_add_remote_clicked = false;
+        let mut edit_remote_entry: Option<git::RemoteEntry> = None;
+        let mut delete_remote_entry: Option<(String, String)> = None;
+        let mut copy_remote_url: Option<String> = None;
         let mut switch_to_branch: Option<String> = None;
         let mut merge_branch_req: Option<String> = None;
         let mut rename_local: Option<(String, Option<(String, String)>)> = None;
@@ -111,7 +115,10 @@ impl GitDiffApp {
         let compact_modal =
             self.settings.toolbar_density.resolve_compact_cards(max_w) || max_w < 640.0;
 
-        egui::Window::new(i18n::t("Gestión de Ramas y Tags", "Branch & Tag Manager"))
+        egui::Window::new(i18n::t(
+            "Gestión de Ramas, Tags y Remotos",
+            "Branches, Tags & Remotes",
+        ))
             .id(egui::Id::new("branches_modal_window"))
             .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 22.0))
             .open(&mut open)
@@ -178,6 +185,30 @@ impl GitDiffApp {
                     .on_hover_text(i18n::t(
                         "Tags y versiones del repositorio",
                         "Repository tags and versions",
+                    ));
+
+                    let origins_tab_label = if compact_modal {
+                        format!(
+                            "{} ({})",
+                            icons::GLOBE,
+                            self.branch_catalog.remote_entries.len()
+                        )
+                    } else {
+                        format!(
+                            "{} {} ({})",
+                            icons::GLOBE,
+                            i18n::t("Origins", "Origins"),
+                            self.branch_catalog.remote_entries.len()
+                        )
+                    };
+                    ui.selectable_value(
+                        &mut self.branch_modal_tab,
+                        BranchModalTab::Origins,
+                        origins_tab_label,
+                    )
+                    .on_hover_text(i18n::t(
+                        "Remotos y URLs (origin, upstream, etc.)",
+                        "Remotes and URLs (origin, upstream, etc.)",
                     ));
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -256,6 +287,29 @@ impl GitDiffApp {
                             {
                                 open_create_tag_clicked = true;
                             }
+                        } else if self.branch_modal_tab == BranchModalTab::Origins {
+                            let new_remote_label = if compact_modal {
+                                icons::ADD.to_string()
+                            } else {
+                                format!(
+                                    "{} {}",
+                                    icons::ADD,
+                                    i18n::t("Nuevo remoto", "New remote")
+                                )
+                            };
+                            if ui
+                                .add_enabled(
+                                    !self.is_running_git_action,
+                                    egui::Button::new(new_remote_label),
+                                )
+                                .on_hover_text(i18n::t(
+                                    "Agregar nuevo remoto (ej. origin)",
+                                    "Add new remote (e.g. origin)",
+                                ))
+                                .clicked()
+                            {
+                                open_add_remote_clicked = true;
+                            }
                         } else {
                             let new_branch_label = if compact_modal {
                                 icons::ADD.to_string()
@@ -281,16 +335,19 @@ impl GitDiffApp {
 
                 ui.separator();
 
-                let filter_hint = if self.branch_modal_tab == BranchModalTab::Tags {
-                    i18n::t(
+                let filter_hint = match self.branch_modal_tab {
+                    BranchModalTab::Tags => i18n::t(
                         "Filtrar tags por nombre, hash o mensaje...",
                         "Filter tags by name, hash, or message...",
-                    )
-                } else {
-                    i18n::t(
+                    ),
+                    BranchModalTab::Origins => i18n::t(
+                        "Filtrar remotos por nombre o URL...",
+                        "Filter remotes by name or URL...",
+                    ),
+                    BranchModalTab::Local | BranchModalTab::Remote => i18n::t(
                         "Filtrar ramas por nombre o último commit...",
                         "Filter branches by name or last commit...",
-                    )
+                    ),
                 };
                 ui.horizontal(|ui| {
                     ui.add(
@@ -924,6 +981,203 @@ impl GitDiffApp {
                             }
                         });
                     }
+                    BranchModalTab::Origins => {
+                        let default_remote_name = self.default_remote_name();
+                        ui.label(
+                            RichText::new(i18n::t(
+                                "Configura a qué repositorio remoto apunta tu copia local (GitHub, GitLab, Gitea, SSH o HTTPS). Estos ajustes son 100% locales (git remote).",
+                                "Configure which remote repository your local clone points to (GitHub, GitLab, Gitea, SSH, or HTTPS). These changes are 100% local (git remote).",
+                            ))
+                            .small()
+                            .color(pal.text_muted),
+                        );
+                        ui.add_space(4.0);
+
+                        ScrollArea::vertical().max_height(list_scroll_h - 28.0).show(ui, |ui| {
+                            let mut shown = 0usize;
+                            for entry in &self.branch_catalog.remote_entries {
+                                if !q.is_empty()
+                                    && !entry.name.to_lowercase().contains(&q)
+                                    && !entry.fetch_url.to_lowercase().contains(&q)
+                                    && !entry.push_url.to_lowercase().contains(&q)
+                                {
+                                    continue;
+                                }
+                                shown += 1;
+                                let is_default =
+                                    default_remote_name.as_deref() == Some(entry.name.as_str());
+
+                                egui::Frame::NONE
+                                    .fill(pal.card_bg)
+                                    .stroke(Stroke::new(
+                                        1.0_f32,
+                                        if is_default {
+                                            pal.card_selected_border
+                                        } else {
+                                            pal.divider
+                                        },
+                                    ))
+                                    .corner_radius(5.0)
+                                    .inner_margin(egui::Margin::symmetric(10, 7))
+                                    .show(ui, |ui| {
+                                        ui.set_min_width(ui.available_width());
+                                        ui.horizontal_wrapped(|ui| {
+                                            let mut name_rt = RichText::new(format!(
+                                                "{} {}",
+                                                icons::GLOBE,
+                                                entry.name
+                                            ))
+                                            .strong();
+                                            if is_default {
+                                                name_rt = name_rt.color(pal.accent_blue);
+                                            }
+                                            ui.label(name_rt);
+                                            if is_default {
+                                                ui.label(
+                                                    RichText::new(i18n::t(
+                                                        "Por defecto",
+                                                        "Default",
+                                                    ))
+                                                    .small()
+                                                    .strong()
+                                                    .color(Color32::WHITE)
+                                                    .background_color(Color32::from_rgb(
+                                                        31, 111, 235,
+                                                    )),
+                                                );
+                                            }
+                                            if !entry.fetch_url.is_empty() {
+                                                ui.label(
+                                                    RichText::new(entry.protocol_badge())
+                                                        .small()
+                                                        .color(pal.ref_fg)
+                                                        .background_color(pal.ref_remote_bg),
+                                                );
+                                            }
+
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    let del_label = if compact_modal {
+                                                        icons::TRASH.to_string()
+                                                    } else {
+                                                        format!(
+                                                            "{} {}",
+                                                            icons::TRASH,
+                                                            i18n::t("Eliminar", "Delete")
+                                                        )
+                                                    };
+                                                    if ui
+                                                        .add_enabled(
+                                                            !self.is_running_git_action,
+                                                            egui::Button::new(del_label).small(),
+                                                        )
+                                                        .on_hover_text(i18n::t(
+                                                            "Quitar este remoto de la configuración local",
+                                                            "Remove this remote from local configuration",
+                                                        ))
+                                                        .clicked()
+                                                    {
+                                                        delete_remote_entry = Some((
+                                                            entry.name.clone(),
+                                                            entry.fetch_url.clone(),
+                                                        ));
+                                                    }
+
+                                                    let edit_label = if compact_modal {
+                                                        icons::EDIT.to_string()
+                                                    } else {
+                                                        format!(
+                                                            "{} {}",
+                                                            icons::EDIT,
+                                                            i18n::t("Editar", "Edit")
+                                                        )
+                                                    };
+                                                    if ui
+                                                        .add_enabled(
+                                                            !self.is_running_git_action,
+                                                            egui::Button::new(edit_label).small(),
+                                                        )
+                                                        .on_hover_text(i18n::t(
+                                                            "Editar nombre o URL(s) del remoto",
+                                                            "Edit remote name or URL(s)",
+                                                        ))
+                                                        .clicked()
+                                                    {
+                                                        edit_remote_entry = Some(entry.clone());
+                                                    }
+
+                                                    if !entry.fetch_url.is_empty() {
+                                                        let copy_label = if compact_modal {
+                                                            icons::COPY.to_string()
+                                                        } else {
+                                                            format!(
+                                                                "{} {}",
+                                                                icons::COPY,
+                                                                i18n::t("Copiar URL", "Copy URL")
+                                                            )
+                                                        };
+                                                        if ui
+                                                            .button(copy_label)
+                                                            .on_hover_text(i18n::t(
+                                                                "Copiar URL al portapapeles",
+                                                                "Copy URL to clipboard",
+                                                            ))
+                                                            .clicked()
+                                                        {
+                                                            copy_remote_url =
+                                                                Some(entry.fetch_url.clone());
+                                                        }
+                                                    }
+                                                },
+                                            );
+                                        });
+
+                                        if entry.fetch_url.is_empty() {
+                                            ui.label(
+                                                RichText::new(i18n::t(
+                                                    "(Sin URL configurada)",
+                                                    "(No URL configured)",
+                                                ))
+                                                .small()
+                                                .color(pal.text_muted),
+                                            );
+                                        } else if entry.has_custom_push_url() {
+                                            ui.label(
+                                                RichText::new(format!("fetch: {}", entry.fetch_url))
+                                                    .small()
+                                                    .monospace()
+                                                    .color(pal.text_muted),
+                                            );
+                                            ui.label(
+                                                RichText::new(format!("push:  {}", entry.push_url))
+                                                    .small()
+                                                    .monospace()
+                                                    .color(pal.text_muted),
+                                            );
+                                        } else {
+                                            ui.label(
+                                                RichText::new(&entry.fetch_url)
+                                                    .small()
+                                                    .monospace()
+                                                    .color(pal.text_muted),
+                                            );
+                                        }
+                                    });
+                                ui.add_space(5.0);
+                            }
+
+                            if shown == 0 && !self.is_loading_branches {
+                                ui.label(
+                                    RichText::new(i18n::t(
+                                        "No hay remotos configurados (usa 'Nuevo remoto' para enlazar origin).",
+                                        "No remotes configured (use 'New remote' to link origin).",
+                                    ))
+                                    .color(pal.text_muted),
+                                );
+                            }
+                        });
+                    }
                 }
             });
 
@@ -942,6 +1196,13 @@ impl GitDiffApp {
         }
         if let Some(cmd) = terminal_fallback_cmd {
             self.copy_and_open_terminal_with_command(ctx, &cmd);
+        }
+        if let Some(url) = copy_remote_url {
+            ctx.copy_text(url);
+            self.show_toast(i18n::t(
+                "URL del remoto copiada al portapapeles",
+                "Remote URL copied to clipboard",
+            ));
         }
         if refresh_local_clicked {
             self.spawn_branch_list(ctx);
@@ -981,6 +1242,42 @@ impl GitDiffApp {
                 tag_name,
                 remote_name: self.default_remote_name(),
                 also_delete_remote: false,
+            });
+        } else if open_add_remote_clicked {
+            let suggested_name = if self
+                .branch_catalog
+                .remote_entries
+                .iter()
+                .any(|r| r.name == "origin")
+            {
+                String::new()
+            } else {
+                "origin".to_string()
+            };
+            self.remote_form_modal = Some(RemoteFormModalState {
+                editing_name: None,
+                name: suggested_name,
+                fetch_url: String::new(),
+                custom_push_url: false,
+                push_url: String::new(),
+            });
+        } else if let Some(entry) = edit_remote_entry {
+            let custom_push_url = entry.has_custom_push_url();
+            self.remote_form_modal = Some(RemoteFormModalState {
+                editing_name: Some(entry.name.clone()),
+                name: entry.name,
+                fetch_url: entry.fetch_url,
+                custom_push_url,
+                push_url: if custom_push_url {
+                    entry.push_url
+                } else {
+                    String::new()
+                },
+            });
+        } else if let Some((remote_name, fetch_url)) = delete_remote_entry {
+            self.confirm_delete_remote = Some(DeleteRemoteConfirmState {
+                remote_name,
+                fetch_url,
             });
         } else if open_create_clicked {
             self.create_branch_modal = Some(CreateBranchModalState {
@@ -1078,6 +1375,15 @@ impl GitDiffApp {
                 } else {
                     format!("Pull and integrate changes from the remote ({target_text}).")
                 });
+                if let Some(url) = &self.branch_sync.default_remote_url {
+                    ui.add_space(2.0);
+                    ui.label(
+                        RichText::new(format!("{} {url}", icons::GLOBE))
+                            .small()
+                            .monospace()
+                            .color(pal.text_muted),
+                    );
+                }
                 if self.branch_sync.behind > 0 {
                     ui.add_space(4.0);
                     ui.label(
@@ -1189,6 +1495,20 @@ impl GitDiffApp {
             }
         };
 
+        let target_remote = state
+            .set_upstream_remote
+            .clone()
+            .or_else(|| {
+                self.branch_sync.upstream.as_deref().and_then(|up| {
+                    git::parse_upstream_remote(up, &self.branch_catalog.remotes).map(|(r, _)| r)
+                })
+            })
+            .or_else(|| self.branch_sync.default_remote.clone())
+            .unwrap_or_else(|| "origin".to_string());
+        let target_remote_url = self
+            .remote_url_for_name(&target_remote)
+            .or_else(|| self.branch_sync.default_remote_url.clone());
+
         egui::Window::new(t("Confirmar Push", "Confirm Push"))
             .id(egui::Id::new("push_confirm_window"))
             .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 44.0))
@@ -1200,6 +1520,15 @@ impl GitDiffApp {
             .max_height(max_h)
             .show(ctx, |ui| {
                 ui.label(main_msg);
+                if let Some(url) = &target_remote_url {
+                    ui.add_space(2.0);
+                    ui.label(
+                        RichText::new(format!("{} {url}", icons::GLOBE))
+                            .small()
+                            .monospace()
+                            .color(pal.text_muted),
+                    );
+                }
                 if self.branch_sync.ahead > 0 {
                     ui.add_space(4.0);
                     ui.label(
@@ -2387,6 +2716,21 @@ impl GitDiffApp {
                         }
                     }
                 }
+                let selected_remote_url = match &state {
+                    PushTagConfirmState::Single { remote_name, .. }
+                    | PushTagConfirmState::All { remote_name, .. } => {
+                        self.remote_url_for_name(remote_name)
+                    }
+                };
+                if let Some(url) = selected_remote_url {
+                    ui.add_space(2.0);
+                    ui.label(
+                        RichText::new(format!("{} {url}", icons::GLOBE))
+                            .small()
+                            .monospace()
+                            .color(pal.text_muted),
+                    );
+                }
                 ui.add_space(4.0);
                 let note = if self.settings.enable_remote_branch_actions {
                     i18n::t(
@@ -2445,6 +2789,269 @@ impl GitDiffApp {
             }
         } else if !cancel_clicked && open {
             self.confirm_push_tag = Some(state);
+        }
+    }
+
+    pub(super) fn render_remote_form_modal(&mut self, ctx: &egui::Context) {
+        let Some(mut state) = self.remote_form_modal.take() else {
+            return;
+        };
+        let pal = theme::palette(self.settings.theme);
+
+        let mut open = true;
+        let mut confirm_clicked = false;
+        let mut cancel_clicked = false;
+        let screen = ctx.screen_rect();
+        let max_w = (screen.width() - 24.0).max(260.0);
+        let max_h = (screen.height() - 60.0).max(200.0);
+        let compact_modal =
+            self.settings.toolbar_density.resolve_compact_cards(max_w) || max_w < 640.0;
+
+        let title = if state.editing_name.is_some() {
+            format!("{} {}", icons::GLOBE, i18n::t("Editar remoto", "Edit remote"))
+        } else {
+            format!("{} {}", icons::GLOBE, i18n::t("Agregar remoto", "Add remote"))
+        };
+
+        egui::Window::new(title)
+            .id(egui::Id::new("remote_form_window"))
+            .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 44.0))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(480.0_f32.min(max_w))
+            .max_width(max_w)
+            .max_height(max_h)
+            .show(ctx, |ui| {
+                ui.label(i18n::t("Nombre del remoto:", "Remote name:"));
+                ui.add(
+                    egui::TextEdit::singleline(&mut state.name)
+                        .hint_text("origin")
+                        .desired_width(f32::INFINITY),
+                );
+                ui.add_space(6.0);
+
+                ui.label(i18n::t("URL del repositorio (fetch):", "Repository URL (fetch):"));
+                ui.add(
+                    egui::TextEdit::singleline(&mut state.fetch_url)
+                        .hint_text(i18n::t(
+                            "https://github.com/usuario/repo.git  o  git@github.com:usuario/repo.git",
+                            "https://github.com/user/repo.git  or  git@github.com:user/repo.git",
+                        ))
+                        .desired_width(f32::INFINITY),
+                );
+                ui.add_space(6.0);
+
+                ui.checkbox(
+                    &mut state.custom_push_url,
+                    i18n::t(
+                        "Usar URL diferente para Push (--push)",
+                        "Use a different URL for Push (--push)",
+                    ),
+                );
+                if state.custom_push_url {
+                    ui.add_space(4.0);
+                    ui.label(i18n::t("URL de Push:", "Push URL:"));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut state.push_url)
+                            .hint_text(i18n::t(
+                                "Ej. git@github.com:usuario/repo.git",
+                                "e.g. git@github.com:user/repo.git",
+                            ))
+                            .desired_width(f32::INFINITY),
+                    );
+                }
+
+                let trimmed_name = state.name.trim();
+                let trimmed_fetch = state.fetch_url.trim();
+                let duplicate_name = !trimmed_name.is_empty()
+                    && state.editing_name.as_deref() != Some(trimmed_name)
+                    && self
+                        .branch_catalog
+                        .remote_entries
+                        .iter()
+                        .any(|r| r.name == trimmed_name);
+
+                let validation = if trimmed_name.is_empty() && trimmed_fetch.is_empty() {
+                    None
+                } else if duplicate_name {
+                    Some(Err(if i18n::is_es() {
+                        format!("Ya existe un remoto llamado '{trimmed_name}'.")
+                    } else {
+                        format!("A remote named '{trimmed_name}' already exists.")
+                    }))
+                } else if let Err(err) = git::validate_remote_name(&state.name) {
+                    Some(Err(err))
+                } else if let Err(err) = git::validate_remote_url(&state.fetch_url) {
+                    Some(Err(err))
+                } else if state.custom_push_url {
+                    Some(git::validate_remote_url(&state.push_url).map(|_| ()))
+                } else {
+                    Some(Ok(()))
+                };
+
+                ui.add_space(4.0);
+                match &validation {
+                    Some(Ok(())) => {
+                        let preview = git::RemoteEntry {
+                            name: trimmed_name.to_string(),
+                            fetch_url: trimmed_fetch.to_string(),
+                            push_url: String::new(),
+                        };
+                        ui.label(
+                            RichText::new(format!(
+                                "{} {} ({})",
+                                icons::CHECK,
+                                i18n::t("Configuración de remoto válida", "Valid remote configuration"),
+                                preview.protocol_badge()
+                            ))
+                            .small()
+                            .color(pal.accent_blue),
+                        );
+                    }
+                    Some(Err(msg)) => {
+                        ui.label(RichText::new(msg).small().color(pal.error_fg));
+                    }
+                    None => {}
+                }
+
+                ui.separator();
+                ui.horizontal(|ui| {
+                    let can_save =
+                        matches!(validation, Some(Ok(()))) && !self.is_running_git_action;
+                    let save_label = if compact_modal {
+                        icons::CHECK.to_string()
+                    } else {
+                        format!(
+                            "{} {}",
+                            icons::CHECK,
+                            if state.editing_name.is_some() {
+                                i18n::t("Guardar cambios", "Save changes")
+                            } else {
+                                i18n::t("Agregar remoto", "Add remote")
+                            }
+                        )
+                    };
+                    if ui
+                        .add_enabled(can_save, egui::Button::new(save_label))
+                        .on_hover_text(i18n::t("Guardar remoto", "Save remote"))
+                        .clicked()
+                    {
+                        confirm_clicked = true;
+                    }
+                    let cancel_label = if compact_modal {
+                        icons::CLOSE.to_string()
+                    } else {
+                        i18n::t("Cancelar", "Cancel").to_string()
+                    };
+                    if ui
+                        .button(cancel_label)
+                        .on_hover_text(i18n::t("Cancelar", "Cancel"))
+                        .clicked()
+                    {
+                        cancel_clicked = true;
+                    }
+                });
+            });
+
+        if confirm_clicked {
+            let push_opt = state
+                .custom_push_url
+                .then(|| state.push_url.trim().to_string())
+                .filter(|s| !s.is_empty());
+            self.spawn_save_remote(
+                ctx,
+                state.editing_name,
+                state.name,
+                state.fetch_url,
+                push_opt,
+            );
+        } else if !cancel_clicked && open {
+            self.remote_form_modal = Some(state);
+        }
+    }
+
+    pub(super) fn render_delete_remote_confirm_modal(&mut self, ctx: &egui::Context) {
+        let Some(state) = self.confirm_delete_remote.take() else {
+            return;
+        };
+        let pal = theme::palette(self.settings.theme);
+
+        let mut open = true;
+        let mut confirm_clicked = false;
+        let mut cancel_clicked = false;
+        let screen = ctx.screen_rect();
+        let max_w = (screen.width() - 24.0).max(260.0);
+        let max_h = (screen.height() - 60.0).max(200.0);
+        let compact_modal =
+            self.settings.toolbar_density.resolve_compact_cards(max_w) || max_w < 640.0;
+
+        egui::Window::new(i18n::t("Eliminar remoto", "Remove remote"))
+            .id(egui::Id::new("delete_remote_confirm_window"))
+            .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 44.0))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(450.0_f32.min(max_w))
+            .max_width(max_w)
+            .max_height(max_h)
+            .show(ctx, |ui| {
+                ui.label(if i18n::is_es() {
+                    format!("¿Quitar el remoto '{}' de este repositorio local?", state.remote_name)
+                } else {
+                    format!("Remove remote '{}' from this local repository?", state.remote_name)
+                });
+                if !state.fetch_url.is_empty() {
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(format!("{} {}", icons::GLOBE, state.fetch_url))
+                            .small()
+                            .monospace()
+                            .color(pal.text_muted),
+                    );
+                }
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(i18n::t(
+                        "Solo elimina el enlace local (git remote remove); no borra nada en el servidor remoto.",
+                        "Only removes the local remote link (git remote remove); nothing is deleted on the remote server.",
+                    ))
+                    .small()
+                    .color(pal.text_muted),
+                );
+                ui.separator();
+                ui.horizontal(|ui| {
+                    let del_label = if compact_modal {
+                        icons::TRASH.to_string()
+                    } else {
+                        format!("{} {}", icons::TRASH, i18n::t("Eliminar", "Remove"))
+                    };
+                    if ui
+                        .add_enabled(!self.is_running_git_action, egui::Button::new(del_label))
+                        .on_hover_text(i18n::t("Eliminar remoto", "Remove remote"))
+                        .clicked()
+                    {
+                        confirm_clicked = true;
+                    }
+                    let cancel_label = if compact_modal {
+                        icons::CLOSE.to_string()
+                    } else {
+                        i18n::t("Cancelar", "Cancel").to_string()
+                    };
+                    if ui
+                        .button(cancel_label)
+                        .on_hover_text(i18n::t("Cancelar", "Cancel"))
+                        .clicked()
+                    {
+                        cancel_clicked = true;
+                    }
+                });
+            });
+
+        if confirm_clicked {
+            self.spawn_remove_remote(ctx, state.remote_name);
+        } else if !cancel_clicked && open {
+            self.confirm_delete_remote = Some(state);
         }
     }
 }

@@ -47,7 +47,7 @@ use merge_view::MergeViewAction;
 use search::{DiffLineFilter, MatchOrigin, SearchOptions, SearchScope, TextSearchResults};
 
 const APP_NAME: &str = "GitViewerRust";
-const APP_VERSION: &str = "1.16.14.2026";
+const APP_VERSION: &str = "1.16.15.2026";
 #[cfg(target_os = "macos")]
 const CMD_KEY: &str = "Cmd";
 #[cfg(not(target_os = "macos"))]
@@ -143,6 +143,7 @@ enum BranchModalTab {
     Local,
     Remote,
     Tags,
+    Origins,
 }
 
 struct MergeBranchConfirmState {
@@ -188,6 +189,19 @@ enum PushTagConfirmState {
         remote_name: String,
         tag_count: usize,
     },
+}
+
+struct RemoteFormModalState {
+    editing_name: Option<String>,
+    name: String,
+    fetch_url: String,
+    custom_push_url: bool,
+    push_url: String,
+}
+
+struct DeleteRemoteConfirmState {
+    remote_name: String,
+    fetch_url: String,
 }
 
 struct CreateBranchModalState {
@@ -495,6 +509,8 @@ struct GitDiffApp {
     create_tag_modal: Option<CreateTagModalState>,
     delete_tag_modal: Option<DeleteTagModalState>,
     confirm_push_tag: Option<PushTagConfirmState>,
+    remote_form_modal: Option<RemoteFormModalState>,
+    confirm_delete_remote: Option<DeleteRemoteConfirmState>,
 
     // Global Git shortcuts modal
     git_shortcuts: Vec<GitShortcutRecord>,
@@ -791,6 +807,8 @@ impl GitDiffApp {
             create_tag_modal: None,
             delete_tag_modal: None,
             confirm_push_tag: None,
+            remote_form_modal: None,
+            confirm_delete_remote: None,
             git_shortcuts,
             show_shortcuts_modal: false,
             shortcut_search: String::new(),
@@ -982,6 +1000,12 @@ impl GitDiffApp {
         if self.delete_branch_modal.take().is_some() {
             return true;
         }
+        if self.confirm_delete_remote.take().is_some() {
+            return true;
+        }
+        if self.remote_form_modal.take().is_some() {
+            return true;
+        }
         if self.confirm_push_tag.take().is_some() {
             return true;
         }
@@ -1152,6 +1176,8 @@ impl GitDiffApp {
         self.create_tag_modal = None;
         self.delete_tag_modal = None;
         self.confirm_push_tag = None;
+        self.remote_form_modal = None;
+        self.confirm_delete_remote = None;
         self.active_branch_list_req_id = None;
     }
 
@@ -3804,6 +3830,147 @@ impl GitDiffApp {
         });
     }
 
+    fn remote_url_for_name(&self, remote_name: &str) -> Option<String> {
+        let trimmed = remote_name.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        if let Some(entry) = self
+            .branch_catalog
+            .remote_entries
+            .iter()
+            .find(|e| e.name == trimmed)
+        {
+            if !entry.push_url.trim().is_empty() {
+                return Some(entry.push_url.clone());
+            }
+            if !entry.fetch_url.trim().is_empty() {
+                return Some(entry.fetch_url.clone());
+            }
+        }
+        if self.branch_sync.default_remote.as_deref() == Some(trimmed) {
+            return self.branch_sync.default_remote_url.clone();
+        }
+        None
+    }
+
+    fn spawn_save_remote(
+        &mut self,
+        ctx: &egui::Context,
+        editing_name: Option<String>,
+        name: String,
+        fetch_url: String,
+        push_url: Option<String>,
+    ) {
+        if self.is_running_git_action {
+            return;
+        }
+        let Some((project_id, repo_path)) = self
+            .selected_project()
+            .map(|p| (p.record.id, p.record.path.clone()))
+        else {
+            return;
+        };
+
+        self.is_running_git_action = true;
+        self.running_git_action_label = Some(
+            t("Guardando remoto...", "Saving remote...").to_string(),
+        );
+        self.branch_error = None;
+        self.branch_fallback_cmd = None;
+        let tx = self.branch_action_tx.clone();
+        let ctx_clone = ctx.clone();
+
+        std::thread::spawn(move || {
+            let outcome = match editing_name {
+                Some(old_name) => git::update_remote(
+                    &repo_path,
+                    &old_name,
+                    &name,
+                    &fetch_url,
+                    push_url.as_deref(),
+                ),
+                None => git::add_remote(&repo_path, &name, &fetch_url, push_url.as_deref()),
+            };
+            let res = match outcome {
+                Ok(msg) => BranchActionResult {
+                    project_id,
+                    success_toast: Some(msg),
+                    error: None,
+                    fallback_command: None,
+                    offer_force_delete: None,
+                    refresh_repo: true,
+                    refresh_branches: true,
+                    open_conflict_resolver: false,
+                    target_workspace_notice: false,
+                },
+                Err(e) => BranchActionResult {
+                    project_id,
+                    success_toast: None,
+                    error: Some(e),
+                    fallback_command: None,
+                    offer_force_delete: None,
+                    refresh_repo: false,
+                    refresh_branches: false,
+                    open_conflict_resolver: false,
+                    target_workspace_notice: false,
+                },
+            };
+            let _ = tx.send(res);
+            ctx_clone.request_repaint();
+        });
+    }
+
+    fn spawn_remove_remote(&mut self, ctx: &egui::Context, remote_name: String) {
+        if self.is_running_git_action {
+            return;
+        }
+        let Some((project_id, repo_path)) = self
+            .selected_project()
+            .map(|p| (p.record.id, p.record.path.clone()))
+        else {
+            return;
+        };
+
+        self.is_running_git_action = true;
+        self.running_git_action_label = Some(
+            t("Eliminando remoto...", "Removing remote...").to_string(),
+        );
+        self.branch_error = None;
+        self.branch_fallback_cmd = None;
+        let tx = self.branch_action_tx.clone();
+        let ctx_clone = ctx.clone();
+
+        std::thread::spawn(move || {
+            let res = match git::remove_remote(&repo_path, &remote_name) {
+                Ok(msg) => BranchActionResult {
+                    project_id,
+                    success_toast: Some(msg),
+                    error: None,
+                    fallback_command: None,
+                    offer_force_delete: None,
+                    refresh_repo: true,
+                    refresh_branches: true,
+                    open_conflict_resolver: false,
+                    target_workspace_notice: false,
+                },
+                Err(e) => BranchActionResult {
+                    project_id,
+                    success_toast: None,
+                    error: Some(e),
+                    fallback_command: None,
+                    offer_force_delete: None,
+                    refresh_repo: false,
+                    refresh_branches: false,
+                    open_conflict_resolver: false,
+                    target_workspace_notice: false,
+                },
+            };
+            let _ = tx.send(res);
+            ctx_clone.request_repaint();
+        });
+    }
+
     fn spawn_fetch_remote_prune(&mut self, ctx: &egui::Context, target_workspace_notice: bool) {
         if self.is_running_git_action {
             return;
@@ -6309,6 +6476,17 @@ impl GitDiffApp {
                 );
             }
             if let Some(branch) = &item.branch {
+                let mut branches_hover = t(
+                    "Gestionar ramas, tags y remotos (crear, renombrar, eliminar)",
+                    "Manage branches, tags, and remotes (create, rename, delete)",
+                )
+                .to_string();
+                if let (Some(rem), Some(url)) = (
+                    self.branch_sync.default_remote.as_deref(),
+                    self.branch_sync.default_remote_url.as_deref(),
+                ) {
+                    branches_hover.push_str(&format!("\n{rem}: {url}"));
+                }
                 if self.local_branches.len() > 1 {
                     let mut picked_branch = branch.clone();
                     let mut open_branch_mgr = false;
@@ -6353,10 +6531,7 @@ impl GitDiffApp {
                     };
                     if ui
                         .selectable_label(self.show_branches_modal, ram_label)
-                        .on_hover_text(t(
-                            "Gestionar ramas locales y remotas (crear, renombrar, eliminar)",
-                            "Manage local and remote branches (create, rename, delete)",
-                        ))
+                        .on_hover_text(&branches_hover)
                         .clicked()
                     {
                         if self.show_branches_modal {
@@ -6372,10 +6547,7 @@ impl GitDiffApp {
                             RichText::new(format!("{} {branch}", icons::GIT_BRANCH))
                                 .color(pal.accent_blue),
                         )
-                        .on_hover_text(t(
-                            "Gestionar ramas locales y remotas (crear, renombrar, eliminar)",
-                            "Manage local and remote branches (create, rename, delete)",
-                        ))
+                        .on_hover_text(&branches_hover)
                         .clicked()
                     {
                         if self.show_branches_modal {
@@ -6387,10 +6559,7 @@ impl GitDiffApp {
                     if !compact
                         && ui
                             .selectable_label(self.show_branches_modal, t("Ramas", "Branches"))
-                            .on_hover_text(t(
-                                "Gestionar ramas locales y remotas (crear, renombrar, eliminar)",
-                                "Manage local and remote branches (create, rename, delete)",
-                            ))
+                            .on_hover_text(&branches_hover)
                             .clicked()
                     {
                         if self.show_branches_modal {
@@ -7273,6 +7442,8 @@ impl GitDiffApp {
         self.render_create_tag_modal(ctx);
         self.render_delete_tag_modal(ctx);
         self.render_push_tag_confirm_modal(ctx);
+        self.render_remote_form_modal(ctx);
+        self.render_delete_remote_confirm_modal(ctx);
         self.render_shortcuts_modal(ctx);
         self.render_shortcut_form_modal(ctx);
         self.render_delete_shortcut_confirm_modal(ctx);

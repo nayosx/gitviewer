@@ -8,7 +8,7 @@ TARGET="${1:-}"
 APP_NAME="GitViewerRust"
 BUNDLE_ID="com.gitdiffui.gitviewerrust"
 VERSION="$(sed -nE 's/^version[[:space:]]*=[[:space:]]*"([^"+]+).*"/\1/p' "$ROOT_DIR/Cargo.toml" | head -n 1)"
-VERSION="${VERSION:-1.16.14}"
+VERSION="${VERSION:-1.16.15}"
 
 if [[ -n "$TARGET" ]]; then
     cargo build --release --target "$TARGET"

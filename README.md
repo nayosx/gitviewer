@@ -2,126 +2,13 @@
   <img src="assets/icon.png" alt="GitViewerRust icon" width="96" height="96" />
   <h1>GitViewerRust</h1>
   <p>
-    <strong>Visor y gestor de repositorios Git multiplataforma en Rust (<code>eframe</code> / <code>egui</code>)</strong><br />
-    <em>Cross-platform Git repository viewer and manager written in Rust (<code>eframe</code> / <code>egui</code>)</em>
+    <strong>Cross-platform Git repository viewer and manager written in Rust (<code>eframe</code> / <code>egui</code>)</strong><br />
+    <em>Visor y gestor de repositorios Git multiplataforma en Rust (<code>eframe</code> / <code>egui</code>)</em>
   </p>
   <p>
-    <a href="#español">🇪🇸 Español</a> · <a href="#english">🇺🇸 English</a>
+    <a href="#english">🇺🇸 English</a> · <a href="#español">🇪🇸 Español</a>
   </p>
 </div>
-
----
-
-<a id="español"></a>
-
-## 🇪🇸 Español
-
-**GitViewerRust** (`git_diff_ui`) es una aplicación de escritorio rápida, ligera y sin dependencias pesadas en tiempo de ejecución para inspeccionar cambios, revisar diffs, resolver conflictos, visualizar el grafo de commits y gestionar ramas, tags y commits en **Windows**, **macOS (Apple Silicon / Intel)** y **Linux**.
-
-> **De un dev para devs — pensado para cuidar tu memoria RAM:** en tiempos donde la RAM es escasa y cualquier cliente moderno basado en Electron o Chromium devora gigas por abrir un repositorio, **GitViewerRust** corre 100% nativo en Rust (`eframe` / `egui`). **Sin telemetría, sin procesos ocultos ni porquerías extras**: solo una herramienta directa y liviana para trabajar cómodo sin sacrificar tus recursos.
-
-### Capturas de pantalla
-
-<table>
-  <tr>
-    <td align="center" width="50%">
-      <img src="assets/screenshots/main_gitviewer.png" alt="Vista principal de diffs side-by-side" /><br />
-      <sub><strong>Cambios locales y diff Side-by-Side</strong> con sintaxis a color</sub>
-    </td>
-    <td align="center" width="50%">
-      <img src="assets/screenshots/graph_gitviewer.png" alt="Grafo Git vectorial" /><br />
-      <sub><strong>Grafo Git vectorial</strong> (carriles DAG, ramas y acciones rápidas)</sub>
-    </td>
-  </tr>
-  <tr>
-    <td align="center" width="50%">
-      <img src="assets/screenshots/tag_gitviewer.png" alt="Gestión de Ramas y Tags" /><br />
-      <sub><strong>Gestión de Ramas y Tags</strong> (validación SemVer y Push de tags)</sub>
-    </td>
-    <td align="center" width="50%">
-      <img src="assets/screenshots/search_gitviewer.png" alt="Búsqueda híbrida dividida" /><br />
-      <sub><strong>Búsqueda híbrida dividida</strong> en proyecto completo con vista previa</sub>
-    </td>
-  </tr>
-</table>
-
-### Características principales
-
-- **Gestión de proyectos en SQLite**: registra repositorios uno a uno con alias, etiqueta, color y favoritos; recuerda tu último proyecto abierto y geometría de ventana.
-- **Visor de diffs virtualizado**: vista *Side-by-Side* o unificada con resaltado de sintaxis multilenguaje integrado (sin crates externos de parsing).
-- **Flujo de trabajo diario**: `Stage` / `Unstage` por archivo o global, `Commit`, `Amend`, descarte seguro con respaldo opcional en `Stash`, e historial paginado (`Git Log`) con detalle de commit, `Revert`, `Cherry-pick` y `Rollback`.
-- **Grafo Git vectorial**: diagrama DAG interactivo con carriles, curvas Bézier, filtros de alcance (`Todas`, `Solo locales`, `Rama actual`) y acciones directas sobre cada commit.
-- **Ramas, Tags y sincronización híbrida**:
-  - Gestión de ramas locales y remotas (crear, cambiar, fusionar, renombrar, eliminar).
-  - Pestaña **Tags** con validación de referencias Git y formato **SemVer** (`vMAJOR.MINOR.PATCH`, p. ej. `v1.16.13` o `v1.16.13-release`), sugerencias automáticas (*Patch / Minor / Major*), tags ligeros o anotados, y **Push** individual, `--tags` o `--follow-tags`.
-  - Modo de red opcional (`enable_remote_branch_actions`): ejecuta `Fetch (--prune)`, `Pull` (merge o `--rebase`) y `Push` con las credenciales de tu sistema o genera el comando listo para copiar/abrir en Terminal.
-- **Resolvedor interactivo de conflictos**: soporta marcadores 2-way y `diff3` preservando `CRLF`/`LF`, previsualización al pasar el cursor, edición manual y conflictos *delete/modify* o binarios.
-- **Búsqueda híbrida dividida**: busca en diffs cargados o en todo el repositorio (`git grep`) con exclusiones configurables y visor de archivos con sintaxis a color (hasta 2 MB).
-- **Atajos, editor y terminal**: atajos globales personalizables (exportables/importables en JSON) listos para confirmar en terminal, además de apertura directa en tu editor externo.
-- **Temas, idioma y densidad de UI**:
-  - Temas integrados **Dark**, **Light** y 6 *Creator Themes* (`Tokyo Night`, `Dracula`, `Nord`, `Catppuccin Mocha`, `Gruvbox Dark`, `Catppuccin Latte`), más carga/exportación de temas `.json` ([ver guía](themes/README.md)).
-  - Localización automática o manual (`es` / `en`).
-  - Densidad de barra adaptable: `Automático`, `Completo` (iconos y texto) o `Compacto` (solo iconos).
-
-### Atajos de teclado
-
-| Atajo | Acción |
-|---|---|
-| `Ctrl/Cmd + F` | Filtrar archivos en cambios locales |
-| `Ctrl/Cmd + Shift + F` | Abrir búsqueda global en diffs y repositorio |
-| `Ctrl/Cmd + B` | Mostrar u ocultar la barra lateral de proyectos |
-| `Ctrl/Cmd + R` / `F5` | Recargar proyecto actual |
-| `Ctrl/Cmd + +` / `-` / `0` | Aumentar, reducir o restablecer escala de interfaz |
-| `Ctrl/Cmd + Enter` | Confirmar commit (cuando el foco está en el mensaje) |
-| `Esc` | Cerrar el modal o panel superior activo |
-
-### Remotos y autenticación (GitHub CLI, GitLab, SSH y más)
-
-**GitViewerRust** es un cliente Git agnóstico (no está atado a GitHub ni a ningún proveedor específico): funciona con **GitHub, GitLab, Gitea, Forgejo, Bitbucket** o cualquier servidor propio, y **nunca almacena contraseñas ni tokens** en su base de datos. En su lugar, delega la autenticación a las herramientas estándar que ya tengas configuradas en `git`:
-
-- **GitHub CLI (`gh`) — recomendado si usas GitHub:** evita contraseñas o tokens manuales en cada push:
-  ```bash
-  gh auth login
-  gh auth setup-git
-  ```
-- **GitLab (`glab`), Bitbucket, Gitea o servidores propios:** usa GitLab CLI (`glab auth login`), **Git Credential Manager** o tus **llaves SSH** (`ssh-add`) ya registradas en tu sistema.
-- **Integración con Atajos de Git:** también puedes guardar comandos propios de `gh` o `glab` (por ejemplo `gh pr create` o `glab mr create`) dentro de **Atajos de Git** para lanzarlos directo en tu terminal favorita listos para confirmar.
-- **Modo 100% offline / manual:** si desactivas las acciones de red en **Configuración**, la app nunca toca la red y te genera el comando exacto listo para copiar o ejecutar en Terminal.
-
-### Descarga / Releases
-
-Cada tag de versión `v*` (validado en CI con SemVer por el job `validate-tag`) compila y publica automáticamente los binarios nativos en [**Releases**](https://github.com/nayosx/gitviewer/releases):
-
-| Plataforma | Arquitectura | Archivo |
-|---|---|---|
-| **Windows** | `x86_64` (`gnu`) | `GitViewerRust.exe` |
-| **macOS** | Apple Silicon (`arm64` / M1–M4) | `GitViewerRust-macos-arm64.zip` (`GitViewerRust.app`) |
-| **Linux** | `x86_64` | `GitViewerRust-linux-x86_64.tar.gz` |
-
-> **Nota en macOS (firma *ad-hoc*):** al abrir `GitViewerRust.app` por primera vez, si Gatekeeper muestra aviso, autorízalo desde *Ajustes del Sistema → Privacidad y seguridad → Abrir igualmente* o ejecuta `xattr -cr /Applications/GitViewerRust.app`.
-
-### Compilación desde código fuente
-
-Requisitos base: **Rust (`rustc >= 1.92`, edition `2024`)**, **`git`** en `PATH` y compilador **C** (para `rusqlite` `bundled`). Consulta las dependencias exactas por sistema en [DEPENDENCIAS.md](DEPENDENCIAS.md).
-
-```bash
-# Clonar y ejecutar pruebas
-git clone https://github.com/nayosx/gitviewer.git
-cd gitviewer
-cargo test
-
-# Compilar binario release (Linux / Windows)
-cargo build --release
-
-# Empaquetar .app y .zip en macOS (Apple Silicon / Intel)
-bash scripts/package_macos.sh
-```
-
-### Documentación adicional
-
-- [DEPENDENCIAS.md](DEPENDENCIAS.md) — Requisitos y compilación detallada para Windows, macOS y Linux.
-- [GITHUB_ACTIONS.md](GITHUB_ACTIONS.md) — Flujo de releases multiplataforma en `.github/workflows/release.yml`.
-- [themes/README.md](themes/README.md) — Creación, herencia parcial e importación de temas `.json`.
 
 ---
 
@@ -129,7 +16,7 @@ bash scripts/package_macos.sh
 
 ## 🇺🇸 English
 
-**GitViewerRust** (`git_diff_ui`) is a fast, lightweight cross-platform desktop Git client built in Rust (`eframe` / `egui`) for inspecting diffs, resolving merge conflicts, browsing the commit graph, and managing branches, tags, and commits on **Windows**, **macOS (Apple Silicon / Intel)**, and **Linux**.
+**GitViewerRust** (`git_diff_ui`) is a fast, lightweight cross-platform desktop Git client built in Rust (`eframe` / `egui`) for inspecting diffs, resolving merge conflicts, browsing the commit graph, and managing branches, tags, remotes, and commits on **Windows**, **macOS (Apple Silicon / Intel)**, and **Linux**.
 
 > **Built by a dev, for devs — because RAM is precious:** in times when memory is scarce and Electron/browser-based Git clients easily eat up gigabytes, **GitViewerRust** runs 100% natively in Rust (`eframe` / `egui`). **Zero telemetry, zero background bloat, zero nonsense** — just a fast, lean tool that keeps your RAM available for your actual work.
 
@@ -164,9 +51,10 @@ bash scripts/package_macos.sh
 - **Virtualized Diff Viewer**: Side-by-Side and Unified modes with built-in multi-language syntax highlighting (zero external parser crates).
 - **Daily Git Workflow**: per-file and bulk `Stage` / `Unstage`, `Commit`, `Amend`, safe discard with optional `Stash` backup, and paginated `Git Log` with commit details, `Revert`, `Cherry-pick`, and `Rollback`.
 - **Vector Git Graph**: interactive DAG visualization with lane allocation, Bézier curves, scope filtering (`All`, `Local only`, `Current branch`), and direct commit actions.
-- **Branches, Tags & Hybrid Remote Sync**:
+- **Branches, Tags, Origins & Hybrid Remote Sync**:
   - Local and remote branch management (create, switch, merge, rename, delete).
   - **Tags** tab with Git ref validation and **SemVer** validation (`vMAJOR.MINOR.PATCH`, e.g. `v1.16.13` or `v1.16.13-release`), next-version suggestions (*Patch / Minor / Major*), lightweight or annotated tags, and single-tag, `--tags`, or `--follow-tags` pushes.
+  - **Origins** tab (`git remote`) to inspect where `origin` and other remotes point, add/edit/rename/remove remotes, configure a separate `--push` URL, view `HTTPS`/`SSH` protocol badges, and preview the target URL before confirming `Pull`, `Push`, or tag pushes.
   - Optional network mode (`enable_remote_branch_actions`): runs `Fetch (--prune)`, `Pull` (merge or `--rebase`), and `Push` using your system credentials, or generates ready-to-run Terminal fallback commands.
 - **Interactive Conflict Resolver**: supports 2-way and `diff3` conflict markers preserving `CRLF`/`LF`, hover preview, manual editing, and delete/modify or binary conflicts.
 - **Hybrid Split Search**: search across loaded diffs or the entire repository (`git grep`) with exclude patterns and a syntax-highlighted file preview (up to 2 MB).
@@ -235,3 +123,117 @@ bash scripts/package_macos.sh
 - [DEPENDENCIAS.md](DEPENDENCIAS.md) — Platform dependencies and build guide (Windows, macOS, Linux).
 - [GITHUB_ACTIONS.md](GITHUB_ACTIONS.md) — Multi-platform CI/CD release pipeline details.
 - [themes/README.md](themes/README.md) — Custom JSON theme format and partial inheritance.
+
+---
+
+<a id="español"></a>
+
+## 🇪🇸 Español
+
+**GitViewerRust** (`git_diff_ui`) es una aplicación de escritorio rápida, ligera y sin dependencias pesadas en tiempo de ejecución para inspeccionar cambios, revisar diffs, resolver conflictos, visualizar el grafo de commits y gestionar ramas, tags, remotos y commits en **Windows**, **macOS (Apple Silicon / Intel)** y **Linux**.
+
+> **De un dev para devs — pensado para cuidar tu memoria RAM:** en tiempos donde la RAM es escasa y cualquier cliente moderno basado en Electron o Chromium devora gigas por abrir un repositorio, **GitViewerRust** corre 100% nativo en Rust (`eframe` / `egui`). **Sin telemetría, sin procesos ocultos ni porquerías extras**: solo una herramienta directa y liviana para trabajar cómodo sin sacrificar tus recursos.
+
+### Capturas de pantalla
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="assets/screenshots/main_gitviewer.png" alt="Vista principal de diffs side-by-side" /><br />
+      <sub><strong>Cambios locales y diff Side-by-Side</strong> con sintaxis a color</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="assets/screenshots/graph_gitviewer.png" alt="Grafo Git vectorial" /><br />
+      <sub><strong>Grafo Git vectorial</strong> (carriles DAG, ramas y acciones rápidas)</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="assets/screenshots/tag_gitviewer.png" alt="Gestión de Ramas y Tags" /><br />
+      <sub><strong>Gestión de Ramas y Tags</strong> (validación SemVer y Push de tags)</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="assets/screenshots/search_gitviewer.png" alt="Búsqueda híbrida dividida" /><br />
+      <sub><strong>Búsqueda híbrida dividida</strong> en proyecto completo con vista previa</sub>
+    </td>
+  </tr>
+</table>
+
+### Características principales
+
+- **Gestión de proyectos en SQLite**: registra repositorios uno a uno con alias, etiqueta, color y favoritos; recuerda tu último proyecto abierto y geometría de ventana.
+- **Visor de diffs virtualizado**: vista *Side-by-Side* o unificada con resaltado de sintaxis multilenguaje integrado (sin crates externos de parsing).
+- **Flujo de trabajo diario**: `Stage` / `Unstage` por archivo o global, `Commit`, `Amend`, descarte seguro con respaldo opcional en `Stash`, e historial paginado (`Git Log`) con detalle de commit, `Revert`, `Cherry-pick` y `Rollback`.
+- **Grafo Git vectorial**: diagrama DAG interactivo con carriles, curvas Bézier, filtros de alcance (`Todas`, `Solo locales`, `Rama actual`) y acciones directas sobre cada commit.
+- **Ramas, Tags, Origins y sincronización híbrida**:
+  - Gestión de ramas locales y remotas (crear, cambiar, fusionar, renombrar, eliminar).
+  - Pestaña **Tags** con validación de referencias Git y formato **SemVer** (`vMAJOR.MINOR.PATCH`, p. ej. `v1.16.13` o `v1.16.13-release`), sugerencias automáticas (*Patch / Minor / Major*), tags ligeros o anotados, y **Push** individual, `--tags` o `--follow-tags`.
+  - Pestaña **Origins** (`git remote`) para ver a dónde apunta `origin` y cualquier otro remoto, agregar/editar/renombrar/eliminar remotos, configurar URL separada para `--push`, ver protocolo (`HTTPS`/`SSH`) y previsualizar la URL destino antes de confirmar `Pull`, `Push` o push de tags.
+  - Modo de red opcional (`enable_remote_branch_actions`): ejecuta `Fetch (--prune)`, `Pull` (merge o `--rebase`) y `Push` con las credenciales de tu sistema o genera el comando listo para copiar/abrir en Terminal.
+- **Resolvedor interactivo de conflictos**: soporta marcadores 2-way y `diff3` preservando `CRLF`/`LF`, previsualización al pasar el cursor, edición manual y conflictos *delete/modify* o binarios.
+- **Búsqueda híbrida dividida**: busca en diffs cargados o en todo el repositorio (`git grep`) con exclusiones configurables y visor de archivos con sintaxis a color (hasta 2 MB).
+- **Atajos, editor y terminal**: atajos globales personalizables (exportables/importables en JSON) listos para confirmar en terminal, además de apertura directa en tu editor externo.
+- **Temas, idioma y densidad de UI**:
+  - Temas integrados **Dark**, **Light** y 6 *Creator Themes* (`Tokyo Night`, `Dracula`, `Nord`, `Catppuccin Mocha`, `Gruvbox Dark`, `Catppuccin Latte`), más carga/exportación de temas `.json` ([ver guía](themes/README.md)).
+  - Localización automática o manual (`es` / `en`).
+  - Densidad de barra adaptable: `Automático`, `Completo` (iconos y texto) o `Compacto` (solo iconos).
+
+### Atajos de teclado
+
+| Atajo | Acción |
+|---|---|
+| `Ctrl/Cmd + F` | Filtrar archivos en cambios locales |
+| `Ctrl/Cmd + Shift + F` | Abrir búsqueda global en diffs y repositorio |
+| `Ctrl/Cmd + B` | Mostrar u ocultar la barra lateral de proyectos |
+| `Ctrl/Cmd + R` / `F5` | Recargar proyecto actual |
+| `Ctrl/Cmd + +` / `-` / `0` | Aumentar, reducir o restablecer escala de interfaz |
+| `Ctrl/Cmd + Enter` | Confirmar commit (cuando el foco está en el mensaje) |
+| `Esc` | Cerrar el modal o panel superior activo |
+
+### Remotos y autenticación (GitHub CLI, GitLab, SSH y más)
+
+**GitViewerRust** es un cliente Git agnóstico (no está atado a GitHub ni a ningún proveedor específico): funciona con **GitHub, GitLab, Gitea, Forgejo, Bitbucket** o cualquier servidor propio, y **nunca almacena contraseñas ni tokens** en su base de datos. En su lugar, delega la autenticación a las herramientas estándar que ya tengas configuradas en `git`:
+
+- **GitHub CLI (`gh`) — recomendado si usas GitHub:** evita contraseñas o tokens manuales en cada push:
+  ```bash
+  gh auth login
+  gh auth setup-git
+  ```
+- **GitLab (`glab`), Bitbucket, Gitea o servidores propios:** usa GitLab CLI (`glab auth login`), **Git Credential Manager** o tus **llaves SSH** (`ssh-add`) ya registradas en tu sistema.
+- **Integración con Atajos de Git:** también puedes guardar comandos propios de `gh` o `glab` (por ejemplo `gh pr create` o `glab mr create`) dentro de **Atajos de Git** para lanzarlos directo en tu terminal favorita listos para confirmar.
+- **Modo 100% offline / manual:** si desactivas las acciones de red en **Configuración**, la app nunca toca la red y te genera el comando exacto listo para copiar o ejecutar en Terminal.
+
+### Descarga / Releases
+
+Cada tag de versión `v*` (validado en CI con SemVer por el job `validate-tag`) compila y publica automáticamente los binarios nativos en [**Releases**](https://github.com/nayosx/gitviewer/releases):
+
+| Plataforma | Arquitectura | Archivo |
+|---|---|---|
+| **Windows** | `x86_64` (`gnu`) | `GitViewerRust.exe` |
+| **macOS** | Apple Silicon (`arm64` / M1–M4) | `GitViewerRust-macos-arm64.zip` (`GitViewerRust.app`) |
+| **Linux** | `x86_64` | `GitViewerRust-linux-x86_64.tar.gz` |
+
+> **Nota en macOS (firma *ad-hoc*):** al abrir `GitViewerRust.app` por primera vez, si Gatekeeper muestra aviso, autorízalo desde *Ajustes del Sistema → Privacidad y seguridad → Abrir igualmente* o ejecuta `xattr -cr /Applications/GitViewerRust.app`.
+
+### Compilación desde código fuente
+
+Requisitos base: **Rust (`rustc >= 1.92`, edition `2024`)**, **`git`** en `PATH` y compilador **C** (para `rusqlite` `bundled`). Consulta las dependencias exactas por sistema en [DEPENDENCIAS.md](DEPENDENCIAS.md).
+
+```bash
+# Clonar y ejecutar pruebas
+git clone https://github.com/nayosx/gitviewer.git
+cd gitviewer
+cargo test
+
+# Compilar binario release (Linux / Windows)
+cargo build --release
+
+# Empaquetar .app y .zip en macOS (Apple Silicon / Intel)
+bash scripts/package_macos.sh
+```
+
+### Documentación adicional
+
+- [DEPENDENCIAS.md](DEPENDENCIAS.md) — Requisitos y compilación detallada para Windows, macOS y Linux.
+- [GITHUB_ACTIONS.md](GITHUB_ACTIONS.md) — Flujo de releases multiplataforma en `.github/workflows/release.yml`.
+- [themes/README.md](themes/README.md) — Creación, herencia parcial e importación de temas `.json`.

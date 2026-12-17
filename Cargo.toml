@@ -1,6 +1,6 @@
 [package]
 name = "git_diff_ui"
-version = "1.16.14+2026"
+version = "1.16.15+2026"
 edition = "2024"
 
 [[bin]]
