@@ -189,9 +189,7 @@ impl Widget for Button {
             };
             let stroke = if response.has_focus() {
                 visuals.widgets.active.bg_stroke
-            } else if matches!(self.variant, Variant::Secondary)
-                || (!visuals.dark_mode && matches!(self.variant, Variant::Ghost | Variant::Icon))
-            {
+            } else if matches!(self.variant, Variant::Secondary) {
                 widget.bg_stroke
             } else if matches!(self.variant, Variant::Toggle) && self.selected && !visuals.dark_mode
             {

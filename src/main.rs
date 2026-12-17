@@ -48,7 +48,7 @@ use merge_view::MergeViewAction;
 use search::{DiffLineFilter, MatchOrigin, SearchOptions, SearchScope, TextSearchResults};
 
 const APP_NAME: &str = "GitViewerRust";
-const APP_VERSION: &str = "1.16.16.2026";
+const APP_VERSION: &str = "1.16.17.2026";
 #[cfg(target_os = "macos")]
 const CMD_KEY: &str = "Cmd";
 #[cfg(not(target_os = "macos"))]

@@ -372,7 +372,6 @@ fn render_bookmark_strip(
             .iter()
             .filter(|b| !b.is_remote || *show_remote_bookmarks)
         {
-            let dot_col = pal.graph_lane(bm.color_idx);
             let is_active_target = selected_hash.as_deref() == Some(bm.commit_hash.as_str());
             let prefix = if bm.is_head {
                 format!("{} ", icons::GIT_BRANCH)
@@ -382,22 +381,8 @@ fn render_bookmark_strip(
                 format!("{} ", icons::GIT_BRANCH)
             };
 
-            let text_col = if bm.is_head {
-                pal.badge_local_fg
-            } else if bm.is_remote {
-                pal.ref_fg
-            } else {
-                dot_col
-            };
-            let bg_col = if bm.is_head {
-                pal.badge_local_bg
-            } else if is_active_target {
-                pal.card_selected_bg
-            } else if bm.is_remote {
-                pal.ref_remote_bg
-            } else {
-                pal.sub_box_bg
-            };
+            let (bg_col, text_col) =
+                pal.graph_bookmark_colors(bm.color_idx, bm.is_head, bm.is_remote, is_active_target);
 
             let btn = egui::Button::new(
                 RichText::new(format!("{prefix}{}", bm.name))
@@ -1038,14 +1023,19 @@ fn render_inline_ref_pill(
     pal: &ThemePalette,
 ) {
     let (label, bg, fg) = match pr {
-        ParsedRef::HeadBranch(name) => (
-            format!("{} {name}", icons::GIT_BRANCH),
-            pal.badge_local_bg,
-            pal.badge_local_fg,
-        ),
+        ParsedRef::HeadBranch(name) => {
+            let (bg, fg) = pal.graph_ref_colors(lane_col, true, false, false);
+            (format!("{} {name}", icons::GIT_BRANCH), bg, fg)
+        }
         ParsedRef::DetachedHead => ("HEAD".to_owned(), pal.warn_box_bg, pal.warn_box_fg),
-        ParsedRef::LocalBranch(name) => (name.clone(), pal.sub_box_bg, lane_col),
-        ParsedRef::RemoteBranch(name) => (name.clone(), pal.ref_remote_bg, pal.ref_fg),
+        ParsedRef::LocalBranch(name) => {
+            let (bg, fg) = pal.graph_ref_colors(lane_col, false, false, false);
+            (name.clone(), bg, fg)
+        }
+        ParsedRef::RemoteBranch(name) => {
+            let (bg, fg) = pal.graph_ref_colors(lane_col, false, true, false);
+            (name.clone(), bg, fg)
+        }
         ParsedRef::Tag(name) => (
             format!("{} {name}", icons::TAG),
             pal.warn_box_bg,

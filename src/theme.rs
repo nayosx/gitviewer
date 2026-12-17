@@ -109,6 +109,63 @@ impl ThemePalette {
         ];
         colors[index % colors.len()]
     }
+
+    pub fn graph_bookmark_colors(
+        &self,
+        lane_index: usize,
+        is_head: bool,
+        is_remote: bool,
+        is_active_target: bool,
+    ) -> (Color32, Color32) {
+        self.graph_ref_colors(
+            self.graph_lane(lane_index),
+            is_head,
+            is_remote,
+            is_active_target,
+        )
+    }
+
+    pub fn graph_ref_colors(
+        &self,
+        lane_color: Color32,
+        is_head: bool,
+        is_remote: bool,
+        is_active_target: bool,
+    ) -> (Color32, Color32) {
+        if self.canvas_bg.r() > 180 {
+            let foreground = if is_remote {
+                self.status_modified
+            } else if is_head {
+                self.accent_blue
+            } else {
+                lane_color
+            };
+            let base = if is_active_target {
+                self.card_selected_bg
+            } else {
+                self.sub_box_bg
+            };
+            return (blend_color(base, foreground, 0.16), foreground);
+        }
+
+        let foreground = if is_head {
+            self.badge_local_fg
+        } else if is_remote {
+            self.ref_fg
+        } else {
+            lane_color
+        };
+        let background = if is_head {
+            self.badge_local_bg
+        } else if is_active_target {
+            self.card_selected_bg
+        } else if is_remote {
+            self.ref_remote_bg
+        } else {
+            self.sub_box_bg
+        };
+        (background, foreground)
+    }
 }
 
 fn base_palette(mode: ThemeMode) -> ThemePalette {
@@ -1933,6 +1990,28 @@ mod tests {
         assert_eq!(
             visuals.widgets.open.weak_bg_fill,
             Color32::from_rgb(237, 237, 237)
+        );
+    }
+
+    #[test]
+    fn graph_bookmarks_are_color_coded_in_light_and_keep_dark_colors() {
+        let light = base_palette(ThemeMode::Light);
+        let (local_bg, local_fg) = light.graph_bookmark_colors(0, true, false, false);
+        let (remote_bg, remote_fg) = light.graph_bookmark_colors(1, false, true, false);
+
+        assert_ne!(local_bg, light.sub_box_bg);
+        assert_eq!(local_fg, light.accent_blue);
+        assert_ne!(remote_bg, light.sub_box_bg);
+        assert_eq!(remote_fg, light.status_modified);
+
+        let dark = base_palette(ThemeMode::Dark);
+        assert_eq!(
+            dark.graph_bookmark_colors(0, true, false, false),
+            (dark.badge_local_bg, dark.badge_local_fg)
+        );
+        assert_eq!(
+            dark.graph_bookmark_colors(1, false, true, false),
+            (dark.ref_remote_bg, dark.ref_fg)
         );
     }
 
