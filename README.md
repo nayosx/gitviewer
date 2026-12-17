@@ -18,6 +18,8 @@
 
 **GitViewerRust** (`git_diff_ui`) es una aplicación de escritorio rápida, ligera y sin dependencias pesadas en tiempo de ejecución para inspeccionar cambios, revisar diffs, resolver conflictos, visualizar el grafo de commits y gestionar ramas, tags y commits en **Windows**, **macOS (Apple Silicon / Intel)** y **Linux**.
 
+> **De un dev para devs — pensado para cuidar tu memoria RAM:** en tiempos donde la RAM es escasa y cualquier cliente moderno basado en Electron o Chromium devora gigas por abrir un repositorio, **GitViewerRust** corre 100% nativo en Rust (`eframe` / `egui`). **Sin telemetría, sin procesos ocultos ni porquerías extras**: solo una herramienta directa y liviana para trabajar cómodo sin sacrificar tus recursos.
+
 ### Capturas de pantalla
 
 <table>
@@ -115,6 +117,8 @@ bash scripts/package_macos.sh
 ## 🇺🇸 English
 
 **GitViewerRust** (`git_diff_ui`) is a fast, lightweight cross-platform desktop Git client built in Rust (`eframe` / `egui`) for inspecting diffs, resolving merge conflicts, browsing the commit graph, and managing branches, tags, and commits on **Windows**, **macOS (Apple Silicon / Intel)**, and **Linux**.
+
+> **Built by a dev, for devs — because RAM is precious:** in times when memory is scarce and Electron/browser-based Git clients easily eat up gigabytes, **GitViewerRust** runs 100% natively in Rust (`eframe` / `egui`). **Zero telemetry, zero background bloat, zero nonsense** — just a fast, lean tool that keeps your RAM available for your actual work.
 
 ### Screenshots
 
