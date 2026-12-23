@@ -48,7 +48,7 @@ use merge_view::MergeViewAction;
 use search::{DiffLineFilter, MatchOrigin, SearchOptions, SearchScope, TextSearchResults};
 
 const APP_NAME: &str = "GitViewerRust";
-const APP_VERSION: &str = "1.16.18.2026";
+const APP_VERSION: &str = "1.16.19.2026";
 #[cfg(target_os = "macos")]
 const CMD_KEY: &str = "Cmd";
 #[cfg(not(target_os = "macos"))]
@@ -6864,7 +6864,7 @@ impl GitDiffApp {
                             )
                         };
                         if ui
-                            .add(ui::Button::toolbar_toggle(label, self.show_staged_panel))
+                            .add(ui::Button::toggle(label, self.show_staged_panel))
                             .on_hover_text(t(
                                 "Mostrar u ocultar lista de archivos preparados y commit",
                                 "Show or hide staged files list and commit panel",
@@ -7061,7 +7061,7 @@ impl GitDiffApp {
                         format!("{} {}", icons::GIT_BRANCH, t("Grafo", "Graph"))
                     };
                     if ui
-                        .add(ui::Button::toolbar_toggle(label, is_active))
+                        .add(ui::Button::toggle(label, is_active))
                         .on_hover_text(t(
                             "Modo visual de ramas y commits (Grafo Git)",
                             "Visual branch and commit graph",
@@ -7083,7 +7083,7 @@ impl GitDiffApp {
                         format!("{} {}", icons::HISTORY, t("Historial", "History"))
                     };
                     if ui
-                        .add(ui::Button::toolbar_toggle(label, self.show_history_modal))
+                        .add(ui::Button::toggle(label, self.show_history_modal))
                         .on_hover_text(t(
                             "Ver historial de commits (Git Log), rollback y respaldos",
                             "View commit history (Git Log), rollback, and backups",
@@ -8332,6 +8332,12 @@ mod tests {
         assert_eq!(icon.width, 512);
         assert_eq!(icon.height, 512);
         assert_eq!(icon.rgba.len(), 512 * 512 * 4);
+        let alpha_at = |x: usize, y: usize| icon.rgba[(y * 512 + x) * 4 + 3];
+        assert_eq!(alpha_at(0, 0), 0);
+        assert_eq!(alpha_at(511, 0), 0);
+        assert_eq!(alpha_at(0, 511), 0);
+        assert_eq!(alpha_at(511, 511), 0);
+        assert_eq!(alpha_at(256, 256), 255);
     }
 
     #[test]

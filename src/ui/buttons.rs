@@ -24,7 +24,6 @@ pub struct Button {
     compact: bool,
     loading: bool,
     reveal: bool,
-    toolbar: bool,
     emphasis: Option<Color32>,
     primary_colors: Option<(Color32, Color32)>,
 }
@@ -39,7 +38,6 @@ impl Button {
             compact: false,
             loading: false,
             reveal: true,
-            toolbar: false,
             emphasis: None,
             primary_colors: None,
         }
@@ -54,12 +52,6 @@ impl Button {
     pub fn toggle(text: impl Into<WidgetText>, selected: bool) -> Self {
         let mut button = Self::new(text, Variant::Toggle);
         button.selected = selected;
-        button
-    }
-
-    pub fn toolbar_toggle(text: impl Into<WidgetText>, selected: bool) -> Self {
-        let mut button = Self::toggle(text, selected);
-        button.toolbar = true;
         button
     }
 
@@ -149,25 +141,7 @@ impl Widget for Button {
             let visuals = ui.visuals();
             let widget = ui.style().interact(&response);
             let selected_fill = visuals.selection.bg_fill;
-            let base = self.emphasis.unwrap_or_else(|| {
-                if self.selected {
-                    selected_fill
-                } else if self.toolbar && !visuals.dark_mode {
-                    visuals.widgets.inactive.bg_fill
-                } else if matches!(self.variant, Variant::Secondary) {
-                    if visuals.dark_mode {
-                        visuals.widgets.inactive.weak_bg_fill
-                    } else {
-                        visuals.widgets.inactive.bg_fill
-                    }
-                } else if !visuals.dark_mode
-                    && matches!(self.variant, Variant::Ghost | Variant::Icon)
-                {
-                    visuals.widgets.inactive.bg_fill
-                } else {
-                    Color32::TRANSPARENT
-                }
-            });
+            let base = idle_fill(self.variant, self.selected, self.emphasis, visuals);
             let hover = visuals.widgets.hovered.weak_bg_fill;
             let fill = if self.loading || !response.enabled() {
                 self.primary_colors
@@ -243,5 +217,74 @@ impl Widget for Button {
         } else {
             response
         }
+    }
+}
+
+fn idle_fill(
+    variant: Variant,
+    selected: bool,
+    emphasis: Option<Color32>,
+    visuals: &egui::Visuals,
+) -> Color32 {
+    emphasis.unwrap_or_else(|| {
+        if selected {
+            visuals.selection.bg_fill
+        } else if matches!(variant, Variant::Secondary) {
+            if visuals.dark_mode {
+                visuals.widgets.inactive.weak_bg_fill
+            } else {
+                visuals.widgets.inactive.bg_fill
+            }
+        } else {
+            Color32::TRANSPARENT
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ghost_icon_and_unselected_toggle_are_transparent_in_light_and_dark() {
+        for visuals in [egui::Visuals::light(), egui::Visuals::dark()] {
+            assert_eq!(
+                idle_fill(Variant::Ghost, false, None, &visuals),
+                Color32::TRANSPARENT
+            );
+            assert_eq!(
+                idle_fill(Variant::Icon, false, None, &visuals),
+                Color32::TRANSPARENT
+            );
+            assert_eq!(
+                idle_fill(Variant::Toggle, false, None, &visuals),
+                Color32::TRANSPARENT
+            );
+        }
+    }
+
+    #[test]
+    fn selected_toggle_uses_selection_bg_fill() {
+        for visuals in [egui::Visuals::light(), egui::Visuals::dark()] {
+            assert_eq!(
+                idle_fill(Variant::Toggle, true, None, &visuals),
+                visuals.selection.bg_fill
+            );
+        }
+    }
+
+    #[test]
+    fn secondary_keeps_inactive_fill_per_mode() {
+        let light = egui::Visuals::light();
+        assert_eq!(
+            idle_fill(Variant::Secondary, false, None, &light),
+            light.widgets.inactive.bg_fill
+        );
+
+        let dark = egui::Visuals::dark();
+        assert_eq!(
+            idle_fill(Variant::Secondary, false, None, &dark),
+            dark.widgets.inactive.weak_bg_fill
+        );
     }
 }
