@@ -90,10 +90,10 @@ pub(crate) fn project_display_title(record: &ProjectRecord, dups: &HashSet<Strin
     if !record.alias.trim().is_empty() {
         return record.alias.trim().to_string();
     }
-    if dups.contains(&record.name.to_ascii_lowercase()) {
-        if let Some(parent) = Path::new(&record.path).parent().and_then(|p| p.file_name()) {
-            return format!("{} / {}", parent.to_string_lossy(), record.name);
-        }
+    if dups.contains(&record.name.to_ascii_lowercase())
+        && let Some(parent) = Path::new(&record.path).parent().and_then(|p| p.file_name())
+    {
+        return format!("{} / {}", parent.to_string_lossy(), record.name);
     }
     record.name.clone()
 }
@@ -102,10 +102,10 @@ pub(crate) fn project_subtitle(record: &ProjectRecord, dups: &HashSet<String>) -
     if record.alias.trim().is_empty() {
         return None;
     }
-    if dups.contains(&record.name.to_ascii_lowercase()) {
-        if let Some(parent) = Path::new(&record.path).parent().and_then(|p| p.file_name()) {
-            return Some(format!("{}/{}", parent.to_string_lossy(), record.name));
-        }
+    if dups.contains(&record.name.to_ascii_lowercase())
+        && let Some(parent) = Path::new(&record.path).parent().and_then(|p| p.file_name())
+    {
+        return Some(format!("{}/{}", parent.to_string_lossy(), record.name));
     }
     Some(record.name.clone())
 }

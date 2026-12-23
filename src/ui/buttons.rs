@@ -226,19 +226,20 @@ fn idle_fill(
     emphasis: Option<Color32>,
     visuals: &egui::Visuals,
 ) -> Color32 {
-    emphasis.unwrap_or_else(|| {
-        if selected {
-            visuals.selection.bg_fill
-        } else if matches!(variant, Variant::Secondary) {
-            if visuals.dark_mode {
-                visuals.widgets.inactive.weak_bg_fill
-            } else {
-                visuals.widgets.inactive.bg_fill
-            }
+    if let Some(color) = emphasis {
+        return color;
+    }
+    if selected {
+        visuals.selection.bg_fill
+    } else if matches!(variant, Variant::Secondary) {
+        if visuals.dark_mode {
+            visuals.widgets.inactive.weak_bg_fill
         } else {
-            Color32::TRANSPARENT
+            visuals.widgets.inactive.bg_fill
         }
-    })
+    } else {
+        Color32::TRANSPARENT
+    }
 }
 
 #[cfg(test)]

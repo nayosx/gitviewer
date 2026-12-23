@@ -98,13 +98,11 @@ impl eframe::App for GitDiffApp {
         });
         if !self.pending_startup_maximize && !vp_minimized {
             self.last_window_maximized = vp_maximized;
-            if !vp_maximized {
-                if let Some(rect) = vp_inner {
-                    let zoom = ctx.zoom_factor().max(0.5);
-                    let w = (rect.width() * zoom).max(800.0);
-                    let h = (rect.height() * zoom).max(560.0);
-                    self.last_window_size = Some([w, h]);
-                }
+            if !vp_maximized && let Some(rect) = vp_inner {
+                let zoom = ctx.zoom_factor().max(0.5);
+                let w = (rect.width() * zoom).max(800.0);
+                let h = (rect.height() * zoom).max(560.0);
+                self.last_window_size = Some([w, h]);
             }
         }
 
@@ -936,12 +934,10 @@ impl GitDiffApp {
                             .add(ui::toolbar::toolbar_button(label, compact))
                             .on_hover_text(hover)
                             .clicked()
-                        {
-                            if let Err(e) =
+                            && let Err(e) =
                                 platform::open_in_editor(&editor_cmd, &editor_args, repo_path)
-                            {
-                                self.error = Some(e);
-                            }
+                        {
+                            self.error = Some(e);
                         }
                     }
                 }
@@ -957,15 +953,14 @@ impl GitDiffApp {
                             .add(ui::toolbar::toolbar_button(label, compact))
                             .on_hover_text(term_hint)
                             .clicked()
-                        {
-                            if let Err(e) = platform::open_in_terminal(
+                            && let Err(e) = platform::open_in_terminal(
                                 self.settings.terminal_preset,
                                 &self.settings.terminal_custom_command,
                                 &self.settings.terminal_custom_args,
                                 repo_path,
-                            ) {
-                                self.error = Some(e);
-                            }
+                            )
+                        {
+                            self.error = Some(e);
                         }
                     }
                 }

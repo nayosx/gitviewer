@@ -174,16 +174,14 @@ pub(super) fn resolve_command_path(command: &str) -> Option<String> {
     {
         let mut cmd = Command::new("which");
         apply_macos_path(&mut cmd);
-        if let Ok(out) = cmd.arg(trimmed).output() {
-            if out.status.success() {
-                if let Some(found) = String::from_utf8_lossy(&out.stdout)
-                    .lines()
-                    .map(str::trim)
-                    .find(|l| !l.is_empty())
-                {
-                    return Some(found.to_string());
-                }
-            }
+        if let Ok(out) = cmd.arg(trimmed).output()
+            && out.status.success()
+            && let Some(found) = String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .map(str::trim)
+                .find(|l| !l.is_empty())
+        {
+            return Some(found.to_string());
         }
 
         #[cfg(target_os = "macos")]
@@ -209,10 +207,10 @@ pub(super) fn resolve_command_path(command: &str) -> Option<String> {
                 "zed" => Some("/Applications/Zed.app/Contents/MacOS/cli"),
                 _ => None,
             };
-            if let Some(path) = bundle_cli {
-                if Path::new(path).is_file() {
-                    return Some(path.to_string());
-                }
+            if let Some(path) = bundle_cli
+                && Path::new(path).is_file()
+            {
+                return Some(path.to_string());
             }
         }
 

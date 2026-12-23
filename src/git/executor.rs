@@ -19,6 +19,7 @@ const CREATE_NO_WINDOW: u32 = 0x08000000;
 
 pub const DEFAULT_MAX_STDOUT_BYTES: usize = 32 * 1024 * 1024;
 pub const DEFAULT_MAX_STDERR_BYTES: usize = 256 * 1024;
+#[cfg(test)]
 pub const DEFAULT_MAX_STREAM_LINE_BYTES: usize = 64 * 1024;
 const MAX_REPO_LOCK_CACHE_ENTRIES: usize = 256;
 const PIPE_JOIN_GRACE_MS: u64 = 150;
@@ -387,19 +388,171 @@ fn read_pipe_in_thread<R: Read + Send + 'static>(
     rx
 }
 
+#[derive(Debug)]
+enum PipeReadError {
+    Io(io::Error),
+    TimedOut,
+    Disconnected,
+}
+
 fn recv_pipe_grace(
     rx: mpsc::Receiver<io::Result<(Vec<u8>, bool)>>,
     grace: Duration,
-) -> (Vec<u8>, bool) {
+) -> Result<(Vec<u8>, bool), PipeReadError> {
     match rx.recv_timeout(grace) {
-        Ok(Ok((bytes, truncated))) => (bytes, truncated),
-        _ => (Vec::new(), false),
+        Ok(Ok((bytes, truncated))) => Ok((bytes, truncated)),
+        Ok(Err(e)) => Err(PipeReadError::Io(e)),
+        Err(mpsc::RecvTimeoutError::Timeout) => Err(PipeReadError::TimedOut),
+        Err(mpsc::RecvTimeoutError::Disconnected) => Err(PipeReadError::Disconnected),
+    }
+}
+
+fn wait_child_bounded(child: &mut Child, max_wait: Duration) -> Option<std::process::ExitStatus> {
+    let deadline = Instant::now() + max_wait;
+    let mut poll_us = 250u64;
+    loop {
+        match child.try_wait() {
+            Ok(Some(st)) => return Some(st),
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    return None;
+                }
+                std::thread::sleep(Duration::from_micros(poll_us));
+                poll_us = (poll_us * 2).min(10_000);
+            }
+            Err(_) => return None,
+        }
     }
 }
 
 fn kill_and_reap(child: &mut Child) {
+    #[cfg(unix)]
+    {
+        // Best-effort process group kill so descendant processes holding pipes cannot hang.
+        let pgid = format!("-{}", child.id());
+        let _ = Command::new("/bin/kill")
+            .args(["-KILL", &pgid])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
     let _ = child.kill();
-    let _ = child.wait();
+    let _ = wait_child_bounded(child, Duration::from_millis(500));
+}
+
+fn wait_child_with_cancel_timeout(
+    child: &mut Child,
+    cancel: Option<&CancelToken>,
+    deadline: Option<Instant>,
+    cmd_name: &str,
+    timeout_secs: u64,
+) -> Result<std::process::ExitStatus, GitError> {
+    let mut poll_us = 250u64;
+    loop {
+        match child.try_wait() {
+            Ok(Some(st)) => return Ok(st),
+            Ok(None) => {
+                if cancel.is_some_and(CancelToken::is_cancelled) {
+                    kill_and_reap(child);
+                    return Err(GitError::Cancelled);
+                }
+                if let Some(dl) = deadline
+                    && Instant::now() >= dl
+                {
+                    kill_and_reap(child);
+                    return Err(GitError::Timeout {
+                        command: cmd_name.to_string(),
+                        timeout_secs,
+                        message: t(
+                            "Tiempo de espera agotado esperando finalización del proceso Git.",
+                            "Timed out waiting for Git process to exit.",
+                        )
+                        .to_string(),
+                    });
+                }
+                std::thread::sleep(Duration::from_micros(poll_us));
+                poll_us = match poll_us {
+                    250 => 500,
+                    500 => 1_000,
+                    1_000 => 2_000,
+                    2_000 => 5_000,
+                    _ => 20_000,
+                };
+            }
+            Err(e) => {
+                kill_and_reap(child);
+                return Err(GitError::Execution {
+                    exit_code: None,
+                    message: format!(
+                        "{}: {e}",
+                        t(
+                            "Error esperando proceso git",
+                            "Error waiting for git process"
+                        )
+                    ),
+                });
+            }
+        }
+    }
+}
+
+enum StreamMsg {
+    Line { bytes: Vec<u8>, truncated: bool },
+    Eof,
+    Err(io::Error),
+}
+
+fn read_stream_line_exact<R: BufRead>(
+    reader: &mut R,
+    max_line_bytes: usize,
+) -> io::Result<Option<(Vec<u8>, bool)>> {
+    let mut line_buf = Vec::new();
+    let mut total_read = 0usize;
+    let mut truncated = false;
+    let mut hit_newline = false;
+    let mut hit_eof = false;
+
+    loop {
+        let available = match reader.fill_buf() {
+            Ok(b) => b,
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        if available.is_empty() {
+            hit_eof = true;
+            break;
+        }
+        if let Some(nl_pos) = available.iter().position(|&b| b == b'\n') {
+            let consume = nl_pos + 1;
+            let remaining = max_line_bytes.saturating_sub(line_buf.len());
+            if consume <= remaining {
+                line_buf.extend_from_slice(&available[..consume]);
+            } else {
+                line_buf.extend_from_slice(&available[..remaining]);
+                truncated = true;
+            }
+            reader.consume(consume);
+            total_read += consume;
+            hit_newline = true;
+            break;
+        }
+        let consume = available.len();
+        let remaining = max_line_bytes.saturating_sub(line_buf.len());
+        if consume <= remaining {
+            line_buf.extend_from_slice(available);
+        } else {
+            line_buf.extend_from_slice(&available[..remaining]);
+            truncated = true;
+        }
+        reader.consume(consume);
+        total_read += consume;
+    }
+
+    if hit_eof && total_read == 0 {
+        return Ok(None);
+    }
+    let _ = hit_newline;
+    Ok(Some((line_buf, truncated)))
 }
 
 fn classify_failure(exit_code: Option<i32>, stdout: &str, stderr: &str) -> GitError {
@@ -471,6 +624,11 @@ fn build_command(spec: &GitCommandSpec) -> Command {
         cmd.stdin(Stdio::null());
     }
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
     cmd
@@ -552,7 +710,19 @@ impl GitExecutor {
                 std::thread::spawn(move || read_pipe_bounded(err_pipe, DEFAULT_MAX_STDERR_BYTES))
             });
             let (stdout_bytes, stdout_truncated) = match child.stdout.take() {
-                Some(out_pipe) => read_pipe_bounded(out_pipe, max_stdout).unwrap_or_default(),
+                Some(out_pipe) => read_pipe_bounded(out_pipe, max_stdout).map_err(|e| {
+                    kill_and_reap(&mut child);
+                    GitError::Execution {
+                        exit_code: None,
+                        message: format!(
+                            "{}: {e}",
+                            t(
+                                "Error leyendo la salida estándar de git",
+                                "Error reading git stdout",
+                            )
+                        ),
+                    }
+                })?,
                 None => (Vec::new(), false),
             };
             if let Some(h) = stdin_writer {
@@ -568,11 +738,22 @@ impl GitExecutor {
                     )
                 ),
             })?;
-            let stderr_bytes = stderr_handle
-                .and_then(|h| h.join().ok())
-                .and_then(Result::ok)
-                .map(|(b, _)| b)
-                .unwrap_or_default();
+            let stderr_bytes = match stderr_handle {
+                Some(h) => match h.join() {
+                    Ok(Ok((b, _))) => b,
+                    Ok(Err(e)) => {
+                        return Err(GitError::Execution {
+                            exit_code: status.code(),
+                            message: format!(
+                                "{}: {e}",
+                                t("Error leyendo stderr de git", "Error reading git stderr",)
+                            ),
+                        });
+                    }
+                    Err(_) => Vec::new(),
+                },
+                None => Vec::new(),
+            };
             (status, stdout_bytes, stdout_truncated, stderr_bytes)
         } else {
             let stdout_rx = read_pipe_in_thread(child.stdout.take(), max_stdout);
@@ -660,9 +841,39 @@ impl GitExecutor {
             if let Some(h) = stdin_writer {
                 let _ = h.join();
             }
-            let (stdout_bytes, stdout_truncated) =
-                recv_pipe_grace(stdout_rx, Duration::from_secs(2));
-            let (stderr_bytes, _) = recv_pipe_grace(stderr_rx, Duration::from_secs(2));
+            let (stdout_bytes, stdout_truncated) = match recv_pipe_grace(
+                stdout_rx,
+                Duration::from_secs(2),
+            ) {
+                Ok(v) => v,
+                Err(PipeReadError::Io(e)) => {
+                    return Err(GitError::Execution {
+                        exit_code: status.code(),
+                        message: format!(
+                            "{}: {e}",
+                            t(
+                                "Error leyendo la salida estándar de git",
+                                "Error reading git stdout",
+                            )
+                        ),
+                    });
+                }
+                Err(PipeReadError::TimedOut) => {
+                    return Err(GitError::Execution {
+                            exit_code: status.code(),
+                            message: t(
+                                "Tiempo agotado drenando stdout de git (posible proceso hijo reteniendo el pipe).",
+                                "Timed out draining git stdout (a descendant process may still hold the pipe).",
+                            )
+                            .to_string(),
+                        });
+                }
+                Err(PipeReadError::Disconnected) => (Vec::new(), false),
+            };
+            let stderr_bytes = match recv_pipe_grace(stderr_rx, Duration::from_secs(2)) {
+                Ok((b, _)) => b,
+                Err(_) => Vec::new(),
+            };
             (status, stdout_bytes, stdout_truncated, stderr_bytes)
         };
 
@@ -688,14 +899,30 @@ impl GitExecutor {
     }
 
     /// Streams `stdout` line-by-line while draining `stderr` concurrently on a background thread
-    /// to prevent pipe-buffer deadlocks (used by `git grep`).
-    /// Enforces a per-line byte cap (`max_line_bytes`), optional timeout, and `CancelToken`.
+    /// to prevent pipe-buffer deadlocks (used by `git grep` and streaming diff search).
+    /// Enforces a per-line byte cap (`max_line_bytes`), optional timeout, and `CancelToken`
+    /// even when `stdout` produces zero bytes or a child lingers after closing `stdout`.
+    #[cfg(test)]
     pub fn run_streaming_lines(
         &self,
         spec: &GitCommandSpec,
         cancel: Option<&CancelToken>,
         max_line_bytes: usize,
         mut on_line: impl FnMut(&[u8]) -> ControlFlow<()>,
+    ) -> Result<Option<i32>, GitError> {
+        self.run_streaming_lines_with_truncation(spec, cancel, max_line_bytes, |bytes, _| {
+            on_line(bytes)
+        })
+    }
+
+    /// Same as `run_streaming_lines`, additionally reporting whether each line exceeded
+    /// `max_line_bytes` while strictly preserving byte 0 of the immediately following line.
+    pub fn run_streaming_lines_with_truncation(
+        &self,
+        spec: &GitCommandSpec,
+        cancel: Option<&CancelToken>,
+        max_line_bytes: usize,
+        mut on_line: impl FnMut(&[u8], bool) -> ControlFlow<()>,
     ) -> Result<Option<i32>, GitError> {
         if cancel.is_some_and(CancelToken::is_cancelled) {
             return Err(GitError::Cancelled);
@@ -724,16 +951,37 @@ impl GitExecutor {
         let stderr_rx = read_pipe_in_thread(child.stderr.take(), DEFAULT_MAX_STDERR_BYTES);
         let stdout = child.stdout.take();
         let deadline = spec.timeout.map(|d| Instant::now() + d);
+        let timeout_secs = spec.timeout.map(|d| d.as_secs()).unwrap_or(0);
+        let cmd_name = spec.args.first().cloned().unwrap_or_default();
         let mut stopped_early = false;
         let mut cancelled = false;
         let mut timed_out = false;
         let mut read_err: Option<io::Error> = None;
 
-        if let Some(mut out) = stdout {
-            let mut reader = io::BufReader::new(&mut out);
-            let mut line_buf = Vec::with_capacity(512);
-            let mut discard_buf = [0u8; 4096];
+        if let Some(out) = stdout {
+            let (tx, rx) = mpsc::sync_channel::<StreamMsg>(128);
+            std::thread::spawn(move || {
+                let mut reader = io::BufReader::new(out);
+                loop {
+                    match read_stream_line_exact(&mut reader, max_line_bytes) {
+                        Ok(Some((bytes, truncated))) => {
+                            if tx.send(StreamMsg::Line { bytes, truncated }).is_err() {
+                                break;
+                            }
+                        }
+                        Ok(None) => {
+                            let _ = tx.send(StreamMsg::Eof);
+                            break;
+                        }
+                        Err(e) => {
+                            let _ = tx.send(StreamMsg::Err(e));
+                            break;
+                        }
+                    }
+                }
+            });
 
+            let mut poll_ms = 1u64;
             loop {
                 if cancel.is_some_and(CancelToken::is_cancelled) {
                     cancelled = true;
@@ -745,78 +993,32 @@ impl GitExecutor {
                     timed_out = true;
                     break;
                 }
-
-                line_buf.clear();
-                let mut total_read = 0usize;
-                let mut hit_newline = false;
-                let mut hit_eof = false;
-
-                loop {
-                    let take_limit = max_line_bytes.saturating_sub(line_buf.len());
-                    if take_limit == 0 {
-                        // Discard rest of oversized line without unbounded memory growth.
-                        match reader.read(&mut discard_buf) {
-                            Ok(0) => {
-                                hit_eof = true;
-                                break;
-                            }
-                            Ok(n) => {
-                                total_read += n;
-                                if discard_buf[..n].contains(&b'\n') {
-                                    hit_newline = true;
-                                    break;
-                                }
-                            }
-                            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
-                            Err(e) => {
-                                read_err = Some(e);
-                                break;
-                            }
-                        }
-                    } else {
-                        let available = match io::BufRead::fill_buf(&mut reader) {
-                            Ok(b) => b,
-                            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
-                            Err(e) => {
-                                read_err = Some(e);
-                                break;
-                            }
-                        };
-                        if available.is_empty() {
-                            hit_eof = true;
+                let wait_step = if let Some(dl) = deadline {
+                    dl.saturating_duration_since(Instant::now())
+                        .min(Duration::from_millis(poll_ms))
+                } else {
+                    Duration::from_millis(poll_ms)
+                };
+                match rx.recv_timeout(wait_step) {
+                    Ok(StreamMsg::Line { bytes, truncated }) => {
+                        poll_ms = 1;
+                        if on_line(&bytes, truncated).is_break() {
+                            stopped_early = true;
                             break;
                         }
-                        if let Some(nl_pos) = available.iter().position(|&b| b == b'\n') {
-                            let consume = nl_pos + 1;
-                            let copy_len = consume.min(take_limit);
-                            line_buf.extend_from_slice(&available[..copy_len]);
-                            reader.consume(consume);
-                            total_read += consume;
-                            hit_newline = true;
-                            break;
-                        }
-                        let consume = available.len();
-                        let copy_len = consume.min(take_limit);
-                        line_buf.extend_from_slice(&available[..copy_len]);
-                        reader.consume(consume);
-                        total_read += consume;
                     }
-                }
-
-                if read_err.is_some() {
-                    break;
-                }
-                if hit_eof && total_read == 0 {
-                    break;
-                }
-                if on_line(&line_buf).is_break() {
-                    stopped_early = true;
-                    break;
-                }
-                if hit_eof && !hit_newline {
-                    break;
+                    Ok(StreamMsg::Eof) => break,
+                    Ok(StreamMsg::Err(e)) => {
+                        read_err = Some(e);
+                        break;
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        poll_ms = (poll_ms * 2).min(20);
+                    }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 }
             }
+            drop(rx);
         }
 
         if cancelled || timed_out || stopped_early {
@@ -826,14 +1028,12 @@ impl GitExecutor {
                 return Err(GitError::Cancelled);
             }
             if timed_out {
-                let secs = spec.timeout.map(|d| d.as_secs()).unwrap_or(0);
-                let cmd_name = spec.args.first().cloned().unwrap_or_default();
                 return Err(GitError::Timeout {
                     command: cmd_name,
-                    timeout_secs: secs,
+                    timeout_secs,
                     message: t(
-                        "Tiempo de espera agotado al ejecutar 'git grep'.",
-                        "Timed out while running 'git grep'.",
+                        "Tiempo de espera agotado al ejecutar comando Git en streaming.",
+                        "Timed out while running streaming Git command.",
                     )
                     .to_string(),
                 });
@@ -849,24 +1049,19 @@ impl GitExecutor {
                 message: format!(
                     "{}: {e}",
                     t(
-                        "Error leyendo la salida de 'git grep'",
-                        "Error reading 'git grep' output",
+                        "Error leyendo la salida en streaming de Git",
+                        "Error reading streaming Git output",
                     )
                 ),
             });
         }
 
-        let status = child.wait().map_err(|e| GitError::Execution {
-            exit_code: None,
-            message: format!(
-                "{}: {e}",
-                t(
-                    "Error esperando proceso git",
-                    "Error waiting for git process"
-                )
-            ),
-        })?;
-        let (stderr_bytes, _) = recv_pipe_grace(stderr_rx, Duration::from_secs(2));
+        let status =
+            wait_child_with_cancel_timeout(&mut child, cancel, deadline, &cmd_name, timeout_secs)?;
+        let stderr_bytes = match recv_pipe_grace(stderr_rx, Duration::from_secs(2)) {
+            Ok((b, _)) => b,
+            Err(_) => Vec::new(),
+        };
         let stderr = String::from_utf8_lossy(&stderr_bytes).into_owned();
         let code = status.code();
 

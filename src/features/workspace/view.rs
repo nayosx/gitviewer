@@ -213,10 +213,10 @@ impl GitDiffApp {
                 .iter()
                 .enumerate()
                 .filter_map(|(idx, p)| {
-                    if let Some(tag_filter) = &self.workspace.selected_tag_filter {
-                        if p.record.tag.trim() != tag_filter {
-                            return None;
-                        }
+                    if let Some(tag_filter) = &self.workspace.selected_tag_filter
+                        && p.record.tag.trim() != tag_filter
+                    {
+                        return None;
                     }
                     if q.is_empty() {
                         return Some(idx);

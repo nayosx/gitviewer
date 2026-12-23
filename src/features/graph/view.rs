@@ -879,11 +879,10 @@ fn render_graph_row(
                         if ui
                             .add_enabled(
                                 !git_action_busy,
-                                egui::Button::new(if i18n::is_es() {
-                                    format!("{} Push tag '{name}'", icons::CLOUD_UPLOAD)
-                                } else {
-                                    format!("{} Push tag '{name}'", icons::CLOUD_UPLOAD)
-                                }),
+                                egui::Button::new(format!(
+                                    "{} Push tag '{name}'",
+                                    icons::CLOUD_UPLOAD
+                                )),
                             )
                             .clicked()
                         {

@@ -105,6 +105,7 @@ pub enum FileDiffKind {
 #[derive(Clone, Debug)]
 pub struct FileDiff {
     pub file_path: String,
+    pub old_path: Option<String>,
     pub status: String,
     pub is_staged: bool,
     pub kind: FileDiffKind,
@@ -121,6 +122,7 @@ impl FileDiff {
     pub fn empty(file_path: String, status: String, is_staged: bool) -> Self {
         Self {
             file_path,
+            old_path: None,
             status,
             is_staged,
             kind: FileDiffKind::Text,
@@ -359,9 +361,14 @@ pub fn build_meta_from_working_summary(summary: &crate::git::WorkingSummary) -> 
             let additions = st.and_then(|s| s.additions).unwrap_or(0);
             let deletions = st.and_then(|s| s.deletions).unwrap_or(0);
             let is_binary = st.is_some_and(|s| s.is_binary);
+            let unstaged_old_path = if f.worktree_status == 'R' || f.worktree_status == 'C' {
+                f.old_path.clone()
+            } else {
+                None
+            };
             unstaged.push(DiffFileMeta {
                 file_path: f.path.clone(),
-                old_path: f.old_path.clone(),
+                old_path: unstaged_old_path,
                 status: f.unstaged_status_label(),
                 is_staged: false,
                 is_binary,
@@ -378,9 +385,14 @@ pub fn build_meta_from_working_summary(summary: &crate::git::WorkingSummary) -> 
             let additions = st.and_then(|s| s.additions).unwrap_or(0);
             let deletions = st.and_then(|s| s.deletions).unwrap_or(0);
             let is_binary = st.is_some_and(|s| s.is_binary);
+            let staged_old_path = if f.index_status == 'R' || f.index_status == 'C' {
+                f.old_path.clone()
+            } else {
+                None
+            };
             staged.push(DiffFileMeta {
                 file_path: f.path.clone(),
-                old_path: f.old_path.clone(),
+                old_path: staged_old_path,
                 status: f.staged_status_label(),
                 is_staged: true,
                 is_binary,
@@ -516,17 +528,222 @@ pub fn compute_inline_segments_borrowed<'a>(
     (build_parts(left, &a, end_a), build_parts(right, &b, end_b))
 }
 
-fn parse_diff_git_header_path(rest: &str) -> String {
-    if let Some(after_a) = rest.strip_prefix("a/") {
-        if let Some((_old, new_path)) = after_a.rsplit_once(" b/") {
-            if !new_path.is_empty() {
-                return new_path.to_string();
+/// Decodes a Git C-quoted path (`"..."` with `\"`, `\\`, `\t`, `\n`, `\r`, `\a`, `\b`, `\f`,
+/// `\v`, and 3-digit octal UTF-8 escapes `\ooo`) or returns unquoted paths unchanged.
+pub(crate) fn unescape_git_c_path(raw: &str) -> String {
+    let trimmed = raw.trim_end_matches('\r');
+    if !(trimmed.len() >= 2 && trimmed.starts_with('"') && trimmed.ends_with('"')) {
+        return trimmed.to_string();
+    }
+    let inner = &trimmed[1..trimmed.len() - 1];
+    let bytes = inner.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' && i + 1 < bytes.len() {
+            let next = bytes[i + 1];
+            match next {
+                b'\\' => {
+                    out.push(b'\\');
+                    i += 2;
+                }
+                b'"' => {
+                    out.push(b'"');
+                    i += 2;
+                }
+                b't' => {
+                    out.push(b'\t');
+                    i += 2;
+                }
+                b'n' => {
+                    out.push(b'\n');
+                    i += 2;
+                }
+                b'r' => {
+                    out.push(b'\r');
+                    i += 2;
+                }
+                b'a' => {
+                    out.push(0x07);
+                    i += 2;
+                }
+                b'b' => {
+                    out.push(0x08);
+                    i += 2;
+                }
+                b'f' => {
+                    out.push(0x0c);
+                    i += 2;
+                }
+                b'v' => {
+                    out.push(0x0b);
+                    i += 2;
+                }
+                b'0'..=b'7'
+                    if i + 3 < bytes.len()
+                        && matches!(bytes[i + 2], b'0'..=b'7')
+                        && matches!(bytes[i + 3], b'0'..=b'7') =>
+                {
+                    let val = ((next - b'0') as u16) * 64
+                        + ((bytes[i + 2] - b'0') as u16) * 8
+                        + ((bytes[i + 3] - b'0') as u16);
+                    out.push((val & 0xFF) as u8);
+                    i += 4;
+                }
+                _ => {
+                    out.push(next);
+                    i += 2;
+                }
             }
+        } else {
+            out.push(bytes[i]);
+            i += 1;
         }
     }
-    rest.rsplit_once(" b/")
-        .map(|(_, s)| s.to_string())
-        .unwrap_or_else(|| rest.to_string())
+    String::from_utf8(out).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
+}
+
+fn parse_one_git_token(s: &str) -> (&str, &str) {
+    if let Some(after_open) = s.strip_prefix('"') {
+        let bytes = after_open.as_bytes();
+        let mut i = 0usize;
+        while i < bytes.len() {
+            if bytes[i] == b'\\' {
+                i += 2;
+                continue;
+            }
+            if bytes[i] == b'"' {
+                let end = 1 + i + 1;
+                return (&s[..end], &s[end..]);
+            }
+            i += 1;
+        }
+        (s, "")
+    } else if let Some(sp) = s.find(' ') {
+        (&s[..sp], &s[sp..])
+    } else {
+        (s, "")
+    }
+}
+
+fn strip_ab_prefix(path: &str, expected: char) -> String {
+    let prefix = if expected == 'a' { "a/" } else { "b/" };
+    path.strip_prefix(prefix).unwrap_or(path).to_string()
+}
+
+/// Parses the remainder of a `diff --git <old> <new>` header line into `(old_path, new_path)`,
+/// handling C-quoted paths, mixed quoted/unquoted paths, spaces, Unicode, and paths containing
+/// `" b/"`.
+pub(crate) fn parse_diff_git_header_paths(rest: &str) -> (String, String) {
+    let trimmed = rest.trim_end_matches('\r');
+    if trimmed.starts_with('"') {
+        let (tok1, after1) = parse_one_git_token(trimmed);
+        let after1 = after1.trim_start_matches(' ');
+        let (tok2, _) = if after1.starts_with('"') {
+            parse_one_git_token(after1)
+        } else {
+            (after1, "")
+        };
+        let old_p = strip_ab_prefix(&unescape_git_c_path(tok1), 'a');
+        let new_p = strip_ab_prefix(&unescape_git_c_path(tok2), 'b');
+        return (old_p, new_p);
+    }
+
+    // Fast exact match for identical unquoted paths: `a/<P> b/<P>` even if `<P>` contains ` b/`.
+    if trimmed.len() >= 5 && trimmed.len() % 2 == 1 {
+        let mid = trimmed.len() / 2;
+        if trimmed.is_char_boundary(mid)
+            && trimmed.as_bytes()[mid] == b' '
+            && let Some(left) = trimmed[..mid].strip_prefix("a/")
+            && let Some(right) = trimmed[mid + 1..].strip_prefix("b/")
+            && left == right
+        {
+            return (left.to_string(), right.to_string());
+        }
+    }
+
+    // Mixed unquoted old path + quoted new path: `a/<old> "b/<new>"`
+    if let Some((left, right)) = trimmed.rsplit_once(" \"b/")
+        && let Some(old_raw) = left.strip_prefix("a/")
+    {
+        let quoted_new = format!("\"b/{right}");
+        let (tok2, _) = parse_one_git_token(&quoted_new);
+        return (
+            old_raw.to_string(),
+            strip_ab_prefix(&unescape_git_c_path(tok2), 'b'),
+        );
+    }
+
+    if let Some(after_a) = trimmed.strip_prefix("a/")
+        && let Some((old_raw, new_raw)) = after_a.rsplit_once(" b/")
+        && !new_raw.is_empty()
+    {
+        return (old_raw.to_string(), new_raw.to_string());
+    }
+
+    if let Some((old_raw, new_raw)) = trimmed.rsplit_once(" b/") {
+        return (
+            strip_ab_prefix(&unescape_git_c_path(old_raw), 'a'),
+            unescape_git_c_path(new_raw),
+        );
+    }
+
+    let fallback = unescape_git_c_path(trimmed);
+    (fallback.clone(), fallback)
+}
+
+/// Parses a `--- ` or `+++ ` unified diff header line, handling C-quoted paths, trailing `\t`
+/// appended by Git for filenames with spaces, and `/dev/null`.
+pub(crate) fn parse_diff_file_header_path(line: &str, prefix: &str) -> Option<String> {
+    let rest = line.strip_prefix(prefix)?.trim_end_matches('\r');
+    let unescaped = if rest.starts_with('"') {
+        let (quoted, _) = parse_one_git_token(rest);
+        unescape_git_c_path(quoted)
+    } else {
+        rest.trim_end_matches('\t').to_string()
+    };
+    if unescaped.is_empty() || unescaped == "/dev/null" {
+        return None;
+    }
+    let expected = if prefix.starts_with('+') { 'b' } else { 'a' };
+    Some(strip_ab_prefix(&unescaped, expected))
+}
+
+fn finalize_parsed_file_diff(mut diff: FileDiff) -> FileDiff {
+    if diff.lines.is_empty()
+        && diff.kind == FileDiffKind::Text
+        && (diff.status == "R" || diff.status == "C" || diff.old_path.is_some())
+    {
+        let old = diff.old_path.as_deref().unwrap_or("");
+        let msg = if diff.status == "C" {
+            format!(
+                "[{}]: {old} → {}",
+                t(
+                    "Copiado sin cambios de contenido",
+                    "Copied without content changes"
+                ),
+                diff.file_path
+            )
+        } else {
+            format!(
+                "[{}]: {old} → {}",
+                t(
+                    "Renombrado sin cambios de contenido",
+                    "Renamed without content changes"
+                ),
+                diff.file_path
+            )
+        };
+        let idx = diff.push_line(None, None, RowType::Hunk, &msg);
+        if idx != NO_LINE {
+            diff.sbs_rows.push(SbsRowRef {
+                left_idx: idx,
+                right_idx: idx,
+            });
+        }
+    }
+    diff.finalize();
+    diff
 }
 
 pub fn parse_side_by_side_diff(
@@ -569,16 +786,19 @@ pub fn parse_side_by_side_diff(
                 &mut pending_del_indices,
                 &mut pending_add_indices,
             );
-            if let Some(mut prev) = current.take() {
-                prev.finalize();
-                files.push(prev);
+            if let Some(prev) = current.take() {
+                files.push(finalize_parsed_file_diff(prev));
             }
-            let file_path = parse_diff_git_header_path(rest);
+            let (old_path, new_path) = parse_diff_git_header_paths(rest);
             let status = status_by_path
-                .get(&file_path)
+                .get(&new_path)
                 .cloned()
                 .unwrap_or_else(|| "M".to_string());
-            current = Some(FileDiff::empty(file_path, status, is_staged));
+            let mut diff = FileDiff::empty(new_path, status, is_staged);
+            if old_path != diff.file_path {
+                diff.old_path = Some(old_path);
+            }
+            current = Some(diff);
             continue;
         }
 
@@ -601,12 +821,56 @@ pub fn parse_side_by_side_diff(
             continue;
         }
 
-        if let Some(plus_path) = line.strip_prefix("+++ b/") {
-            if !plus_path.is_empty() && plus_path != cur.file_path {
-                cur.file_path = plus_path.to_string();
+        if let Some(rf) = line.strip_prefix("rename from ") {
+            cur.old_path = Some(unescape_git_c_path(rf));
+            cur.status = status_by_path
+                .get(&cur.file_path)
+                .cloned()
+                .unwrap_or_else(|| "R".to_string());
+            continue;
+        }
+        if let Some(rt) = line.strip_prefix("rename to ") {
+            cur.file_path = unescape_git_c_path(rt);
+            cur.status = status_by_path
+                .get(&cur.file_path)
+                .cloned()
+                .unwrap_or_else(|| "R".to_string());
+            continue;
+        }
+        if let Some(cf) = line.strip_prefix("copy from ") {
+            cur.old_path = Some(unescape_git_c_path(cf));
+            cur.status = status_by_path
+                .get(&cur.file_path)
+                .cloned()
+                .unwrap_or_else(|| "C".to_string());
+            continue;
+        }
+        if let Some(ct) = line.strip_prefix("copy to ") {
+            cur.file_path = unescape_git_c_path(ct);
+            cur.status = status_by_path
+                .get(&cur.file_path)
+                .cloned()
+                .unwrap_or_else(|| "C".to_string());
+            continue;
+        }
+
+        if line.starts_with("+++ ") {
+            if let Some(plus_path) = parse_diff_file_header_path(line, "+++ ")
+                && plus_path != cur.file_path
+            {
+                cur.file_path = plus_path;
                 if let Some(st) = status_by_path.get(&cur.file_path) {
                     cur.status = st.clone();
                 }
+            }
+            continue;
+        }
+        if line.starts_with("--- ") {
+            if let Some(minus_path) = parse_diff_file_header_path(line, "--- ")
+                && minus_path != cur.file_path
+                && cur.old_path.is_none()
+            {
+                cur.old_path = Some(minus_path);
             }
             continue;
         }
@@ -625,14 +889,12 @@ pub fn parse_side_by_side_diff(
                 .unwrap_or_else(|| "D".to_string());
             continue;
         }
-        if line.starts_with("rename ") {
-            cur.status = status_by_path
-                .get(&cur.file_path)
-                .cloned()
-                .unwrap_or_else(|| "R".to_string());
-            continue;
-        }
-        if line.starts_with("index ") || line.starts_with("--- ") || line.starts_with("+++ ") {
+        if line.starts_with("index ")
+            || line.starts_with("similarity index ")
+            || line.starts_with("dissimilarity index ")
+            || line.starts_with("old mode ")
+            || line.starts_with("new mode ")
+        {
             continue;
         }
 
@@ -691,9 +953,8 @@ pub fn parse_side_by_side_diff(
         &mut pending_del_indices,
         &mut pending_add_indices,
     );
-    if let Some(mut last) = current.take() {
-        last.finalize();
-        files.push(last);
+    if let Some(last) = current.take() {
+        files.push(finalize_parsed_file_diff(last));
     }
 
     files

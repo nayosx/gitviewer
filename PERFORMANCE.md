@@ -138,7 +138,51 @@ En `medium` (300 diffs = `158 KB` tras compactación canónica) y `large` (1,200
 
 ## 8. Recomendaciones futuras (Etapa 4)
 
-1. Resolver el lote de mantenimiento de avisos preexistentes de `clippy` bajo `rustc 1.100.1`.
-2. Evaluar índice de búsqueda/caché opcional de metadatos del grafo por repositorio para repos con > 100k commits.
-3. Medir y validar FPS, CPU en reposo y RSS en sesiones GUI reales en **Windows**, **macOS** y **Linux** (incluyendo DPI/zoom altos y `word_wrap` sobre archivos de 10k+ líneas).
-4. Evaluar reducción adicional de spawns en `list_remotes` (1 proceso `remote -v` en lugar de helpers separados) y considerar benchmark comparativo futuro frente a `gitoxide` (`gix`) como backend opcional de solo lectura.
+1. Evaluar índice de búsqueda/caché opcional de metadatos del grafo por repositorio para repos con > 100k commits.
+2. Medir y validar FPS, CPU en reposo y RSS en sesiones GUI reales en **Windows**, **macOS** y **Linux** (incluyendo DPI/zoom altos y `word_wrap` sobre archivos de 10k+ líneas).
+3. Evaluar reducción adicional de spawns en `list_remotes` (1 proceso `remote -v` en lugar de helpers separados) y considerar benchmark comparativo futuro frente a `gitoxide` (`gix`) como backend opcional de solo lectura.
+
+---
+
+## 9. Etapa 3.1 — Consolidación y comparativa vs. `bca6863`
+
+### 9.1 Comparativa de rendimiento (release, en reposo)
+
+| Métrica | `bca6863` (Etapa 3) | Etapa 3.1 | Δ / Nota |
+|---|---:|---:|---|
+| `PERF_BASELINE` `full_repo_load_median_ms` | 108.18 ms | **108.10 ms** | -0.07% |
+| `PERF_BASELINE` `fast_repo_switch_median_ms` | 47.48 ms | **47.15 ms** | -0.70% |
+| `PERF_BASELINE` `working_diff_parse_median_ms` | 45.88 ms | **45.43 ms** | -0.98% |
+| `PERF_BASELINE` `search_in_diffs_median_ms` | 0.02 ms | **0.02 ms** | 0.0% |
+| `PERF_BASELINE` `search_in_repo_median_ms` | 14.68 ms | **15.06 ms** | +2.6% (streaming `sync_channel(128)` + tope 4 MB) |
+| `startup_db_open / settings / git_check / themes` | 0.04 / 0.00 / 12.21 / 0.22 ms | **0.03 / 0.00 / 12.18 / 0.20 ms** | Equivalente |
+| `syntax_10k_rust_lines_ms` / `syntax_200kb_mini_ms` | 6.30 / 1.37 ms | **6.24 / 1.40 ms** | Equivalente |
+| `small` `lazy_open_ms` / `first_batch8_ms` | 46.05 / 14.98 ms | **47.50 / 14.75 ms** | Equivalente (5 spawns) |
+| `medium` `lazy_open_ms` / `first_batch8_ms` | 75.66 / 15.40 ms | **76.29 / 14.76 ms** | Equivalente (5 spawns) |
+| `large` `lazy_open_ms` / `first_batch8_ms` | 217.38 / 18.31 ms | **204.00 / 17.76 ms** | **-6.2%** apertura |
+| `extreme` `lazy_open_ms` / `first_batch8_ms` | 65.40 / 22.88 ms | **56.13 / 24.10 ms** | **-14.2%** apertura |
+| `diff_heap_kb` (`small` / `medium` / `large` / `extreme`) | 6 / 158 / 642 / 2,220 KB | **6 / 165 / 670 / 2,226 KB** | +`old_path: Option<String>` (soporte exacto de renombramientos) |
+| `stream_diff_search_ms` (`small`..`extreme`) | 35.89 / 78.21 / 202.26 / 62.75 ms | **36.80 / 78.14 / 200.03 / 63.21 ms** | Paridad exacta (`9 / 230 / 500 / 500` hits) |
+| `graph_load_ms` (`small`..`extreme`, spawns) | 29.25 / 56.67 / 180.08 / 30.36 ms (2) | **31.44 / 58.64 / 179.92 / 31.07 ms (2)** | Equivalente |
+| `graph_p2_inc_spawns` | 1 | **2** | +1 spawn intencional (`show-ref --head` snapshot anti-duplicados/omisiones) |
+| Runner peak RSS (`/usr/bin/time -l`) | 93.7 MB (`98,222,080` B) | **93.8 MB (`98,369,536` B)** | `peak memory footprint`: **70.4 MB** (`73,859,672` B) |
+| Binario release (`opt-level = "s"`) | 7.8 MB | **7.9 MB** | +0.1 MB |
+| Clippy (`--all-targets -- -D warnings`) | 49 errores | **0 errores, 0 warnings** | Resuelto en totalidad |
+| Tests (`cargo test --offline --locked`) | 105 passed, 2 ignored | **118 passed, 2 ignored** | +13 regresiones obligatorias |
+
+### 9.2 Garantías endurecidas (Etapa 3.1)
+
+- **Streaming sin pérdida de registros**: `read_stream_line_exact` descarta únicamente el exceso hasta `\n`, preservando intacto el byte 0 de la siguiente línea. Las búsquedas procesan líneas de hasta `4 MB` (`SEARCH_MAX_STREAM_LINE_BYTES`) y archivos untracked en streaming hasta `16 MB` (`MAX_UNTRACKED_SEARCH_BYTES`), reportando `incomplete_notice` o `cancelled` explícitamente.
+- **Anti-thrashing de caché**: `ByteLruCache::insert_tracked` devuelve `CacheInsertOutcome::RejectedOversize` o `evicted`; las tarjetas expulsadas pasan a `cache_evicted_keys` sin auto-encolarse hasta que el usuario pulse `"Recargar diff"`. La vista previa usa `active_preview_fallback` ante rechazo.
+- **Snapshot del grafo**: `get_commit_graph_log_page` valida un hash FNV-1a 64-bit sobre `git show-ref --head` filtrado por `GraphBranchScope`. Si cambian refs entre páginas, reinicia la carga desde `skip = 0` (`invalidated_reset = true`).
+- **Cancelación robusta**: `GitExecutor` aísla procesos hijos en `process_group(0)` en Unix (matando descendientes con `-KILL -<pgid>`), propaga errores de lectura de pipes (`PipeReadError`) y vigila cancelación/timeout incluso cuando `stdout` no emite bytes o el hijo tarda en salir tras EOF.
+
+### 9.3 Medición del runner vs. aplicación GUI real
+
+El valor **93.8 MB RSS / 70.4 MB footprint** corresponde **exclusivamente al runner de `stage3_benchmark_suite`** (que además genera fixtures con `git fast-import` de hasta 25,000 archivos y 50,000 commits dentro del mismo proceso de prueba). No representa el RSS ni la CPU en reposo de la aplicación gráfica `GitViewerRust` abierta en una sesión de escritorio, ya que el sandbox actual es headless (sin display ni acceso a `ps`).
+
+Para medir la aplicación GUI real en una estación de trabajo:
+
+- **macOS**: abrir `./target/release/GitViewerRust`, luego `ps -o rss,pcpu,thcount -p <PID>` en reposo y durante scroll/búsqueda, o usar Instruments (`Allocations` / `Time Profiler`).
+- **Linux**: `pidstat -r -u -p <PID> 1` o `/usr/bin/time -v ./target/release/GitViewerRust`.
+- **Windows**: `Get-Process GitViewerRust | Select-Object WorkingSet64,CPU,Threads` en PowerShell o Process Explorer.

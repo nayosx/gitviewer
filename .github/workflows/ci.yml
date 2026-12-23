@@ -1,0 +1,80 @@
+name: CI Multiplataforma
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ci-linux:
+    name: Linux (x86_64)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Instalar dependencias de sistema para Wayland/X11
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libwayland-dev libxcb-shape0-dev libxcb-xfixes0-dev
+      - name: Verificar formato
+        run: cargo fmt --all -- --check
+      - name: Verificar compilación
+        run: cargo check --locked
+      - name: Ejecutar Clippy
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Ejecutar pruebas
+        run: cargo test --locked
+      - name: Compilar debug y release
+        run: |
+          cargo build --locked
+          cargo build --release --locked
+
+  ci-macos:
+    name: macOS (Apple Silicon)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Verificar compilación
+        run: cargo check --locked
+      - name: Ejecutar Clippy
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Ejecutar pruebas
+        run: cargo test --locked
+      - name: Compilar release
+        run: cargo build --release --locked
+
+  ci-windows:
+    name: Windows (x86_64-pc-windows-gnu)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnu
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Verificar compilación
+        run: cargo check --locked --target x86_64-pc-windows-gnu
+      - name: Ejecutar Clippy
+        run: cargo clippy --all-targets --target x86_64-pc-windows-gnu -- -D warnings
+      - name: Ejecutar pruebas
+        run: cargo test --locked --target x86_64-pc-windows-gnu
+      - name: Compilar release
+        run: cargo build --release --locked --target x86_64-pc-windows-gnu

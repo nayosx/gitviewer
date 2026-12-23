@@ -31,10 +31,10 @@ pub fn parse_upstream_remote(upstream: &str, remotes: &[String]) -> Option<(Stri
         .collect();
     sorted.sort_by_key(|r| std::cmp::Reverse(r.len()));
     for r in sorted {
-        if let Some(rest) = trimmed.strip_prefix(r).and_then(|s| s.strip_prefix('/')) {
-            if !rest.is_empty() {
-                return Some((r.to_string(), rest.to_string()));
-            }
+        if let Some(rest) = trimmed.strip_prefix(r).and_then(|s| s.strip_prefix('/'))
+            && !rest.is_empty()
+        {
+            return Some((r.to_string(), rest.to_string()));
         }
     }
     trimmed
@@ -55,14 +55,14 @@ pub(super) fn parse_upstream_track(track: &str) -> (usize, usize, bool) {
         let p = part.trim();
         if p == "gone" {
             gone = true;
-        } else if let Some(rest) = p.strip_prefix("ahead ") {
-            if let Ok(n) = rest.trim().parse::<usize>() {
-                ahead = n;
-            }
-        } else if let Some(rest) = p.strip_prefix("behind ") {
-            if let Ok(n) = rest.trim().parse::<usize>() {
-                behind = n;
-            }
+        } else if let Some(rest) = p.strip_prefix("ahead ")
+            && let Ok(n) = rest.trim().parse::<usize>()
+        {
+            ahead = n;
+        } else if let Some(rest) = p.strip_prefix("behind ")
+            && let Ok(n) = rest.trim().parse::<usize>()
+        {
+            behind = n;
         }
     }
     (ahead, behind, gone)
@@ -455,27 +455,27 @@ pub fn parse_semver_tag(raw_name: &str) -> Result<SemVerTag, String> {
         Some((l, r)) => (l, Some(r)),
         None => (rest, None),
     };
-    if let Some(build) = build_part {
-        if !is_valid_semver_ident_list(build, true) {
-            return Err(t(
-                "Metadatos de compilación (+build) inválidos en la versión.",
-                "Invalid build metadata (+build) in version.",
-            )
-            .to_string());
-        }
+    if let Some(build) = build_part
+        && !is_valid_semver_ident_list(build, true)
+    {
+        return Err(t(
+            "Metadatos de compilación (+build) inválidos en la versión.",
+            "Invalid build metadata (+build) in version.",
+        )
+        .to_string());
     }
     let (core, pre_part) = match without_build.split_once('-') {
         Some((l, r)) => (l, Some(r)),
         None => (without_build, None),
     };
-    if let Some(pre) = pre_part {
-        if !is_valid_semver_ident_list(pre, false) {
-            return Err(t(
-                "Sufijo de pre-lanzamiento (-prerelease) inválido en la versión.",
-                "Invalid pre-release suffix (-prerelease) in version.",
-            )
-            .to_string());
-        }
+    if let Some(pre) = pre_part
+        && !is_valid_semver_ident_list(pre, false)
+    {
+        return Err(t(
+            "Sufijo de pre-lanzamiento (-prerelease) inválido en la versión.",
+            "Invalid pre-release suffix (-prerelease) in version.",
+        )
+        .to_string());
     }
     let mut nums = core.split('.');
     let Some(maj_s) = nums.next() else {

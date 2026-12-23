@@ -111,10 +111,10 @@ pub fn parse_macos_apple_languages(raw: &str) -> Option<Lang> {
 
 fn detect_from_env_vars() -> Option<Lang> {
     for key in ["LC_ALL", "LC_MESSAGES", "LANG"] {
-        if let Ok(val) = std::env::var(key) {
-            if let Some(lang) = parse_locale_tag(&val) {
-                return Some(lang);
-            }
+        if let Ok(val) = std::env::var(key)
+            && let Some(lang) = parse_locale_tag(&val)
+        {
+            return Some(lang);
         }
     }
     if let Ok(val) = std::env::var("LANGUAGE") {
@@ -155,12 +155,11 @@ fn detect_os_language_uncached() -> Lang {
     if let Ok(output) = std::process::Command::new("defaults")
         .args(["read", "-g", "AppleLanguages"])
         .output()
+        && output.status.success()
     {
-        if output.status.success() {
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            if let Some(lang) = parse_macos_apple_languages(&stdout) {
-                return lang;
-            }
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        if let Some(lang) = parse_macos_apple_languages(&stdout) {
+            return lang;
         }
     }
     Lang::En

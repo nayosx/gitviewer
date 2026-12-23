@@ -25,8 +25,8 @@ pub(crate) use branches::{
 #[cfg(test)]
 pub(crate) use branches::{get_branch_sync_status, get_current_branch, list_local_branches};
 pub(crate) use commits::{
-    cherry_pick_commit, commit_staged_with_options, get_commit_diff_raw, get_commit_graph_log_page,
-    get_commit_log, get_commit_metadata, get_last_commit_message,
+    GraphRefSnapshot, cherry_pick_commit, commit_staged_with_options, get_commit_diff_raw,
+    get_commit_graph_log_page, get_commit_log, get_commit_metadata, get_last_commit_message,
     remote_branches_containing_commit, revert_commit, rollback_to_commit,
 };
 #[cfg(test)]
@@ -62,7 +62,7 @@ pub(crate) use stash::{apply_stash, create_manual_stash, drop_stash, list_stashe
 #[cfg(test)]
 pub(crate) use status_diff::{get_file_diff, get_working_diff, get_working_diff_with_cancel};
 pub(crate) use status_diff::{
-    get_files_diff_batch_with_cancel, get_working_summary_with_cancel, read_untracked_file_single,
-    validate_single_repo,
+    get_files_diff_batch_with_cancel, get_working_summary_with_cancel,
+    read_untracked_file_single_with_limit, validate_single_repo,
 };
 pub(crate) use tags::{create_tag, delete_local_tag, delete_remote_tag, push_all_tags, push_tag};

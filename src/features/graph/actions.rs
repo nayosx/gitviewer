@@ -33,13 +33,16 @@ impl GitDiffApp {
         self.graph.error = None;
 
         let scope = self.graph.scope;
-        let can_append = append && !self.graph.commits.is_empty() && self.graph.head_hash.is_some();
+        let can_append =
+            append && !self.graph.commits.is_empty() && self.graph.refs_snapshot.is_some();
         let skip = if can_append {
             self.graph.commits.len()
         } else {
             0
         };
-        let known_head = can_append.then(|| self.graph.head_hash.clone()).flatten();
+        let expected_snapshot = can_append
+            .then(|| self.graph.refs_snapshot.clone())
+            .flatten();
         let page_limit = if can_append {
             120
         } else {
@@ -59,32 +62,33 @@ impl GitDiffApp {
                 scope,
                 skip,
                 page_limit,
-                known_head.as_deref(),
+                expected_snapshot.as_ref(),
             ) {
-                Ok((commits, has_more, head_hash)) => {
-                    if can_append {
+                Ok(fetch) => {
+                    if can_append && !fetch.invalidated_reset {
                         GraphLoadResult {
                             request_id,
                             project_id,
                             append: true,
-                            head_hash,
-                            commits,
+                            refs_snapshot: fetch.snapshot,
+                            commits: fetch.commits,
                             layout: None,
                             cursor: None,
-                            has_more,
+                            has_more: fetch.has_more,
                             error: None,
                         }
                     } else {
-                        let (layout, cursor) = layout::compute_graph_layout_with_cursor(&commits);
+                        let (layout, cursor) =
+                            layout::compute_graph_layout_with_cursor(&fetch.commits);
                         GraphLoadResult {
                             request_id,
                             project_id,
                             append: false,
-                            head_hash,
-                            commits,
+                            refs_snapshot: fetch.snapshot,
+                            commits: fetch.commits,
                             layout: Some(layout),
                             cursor: Some(cursor),
-                            has_more,
+                            has_more: fetch.has_more,
                             error: None,
                         }
                     }
@@ -93,7 +97,7 @@ impl GitDiffApp {
                     request_id,
                     project_id,
                     append: false,
-                    head_hash: None,
+                    refs_snapshot: None,
                     commits: Vec::new(),
                     layout: Some(GraphLayout::default()),
                     cursor: None,
@@ -125,22 +129,28 @@ impl GitDiffApp {
             self.graph.error = res.error;
             if self.graph.error.is_none() {
                 if res.append {
+                    let unique_commits: Vec<_> = res
+                        .commits
+                        .into_iter()
+                        .filter(|c| !self.graph.hash_to_idx.contains_key(&c.full_hash))
+                        .collect();
                     let base = self.graph.commits.len();
                     layout::extend_graph_layout(
                         &mut self.graph.layout,
                         &mut self.graph.cursor,
-                        &res.commits,
+                        &unique_commits,
                     );
-                    for (offset, c) in res.commits.iter().enumerate() {
+                    for (offset, c) in unique_commits.iter().enumerate() {
                         self.graph
                             .hash_to_idx
                             .insert(c.full_hash.clone(), base + offset);
                     }
-                    self.graph.commits.extend(res.commits);
+                    self.graph.commits.extend(unique_commits);
+                    self.graph.refs_snapshot = res.refs_snapshot;
                     self.graph.has_more = res.has_more;
                     self.graph.generation = self.graph.generation.wrapping_add(1);
                 } else {
-                    self.graph.head_hash = res.head_hash;
+                    self.graph.refs_snapshot = res.refs_snapshot;
                     self.graph.commits = res.commits;
                     self.graph.layout = res.layout.unwrap_or_default();
                     self.graph.cursor = res.cursor.unwrap_or_default();

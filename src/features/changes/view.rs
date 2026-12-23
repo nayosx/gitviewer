@@ -283,7 +283,7 @@ impl GitDiffApp {
                     .on_hover_text(tooltip)
                     .clicked()
                 {
-                    self.set_filtered_diffs_collapsed(&filtered_indices, !all_collapsed);
+                    self.set_filtered_diffs_collapsed(filtered_indices, !all_collapsed);
                 }
                 if self.settings.show_staged_feature {
                     ui::segmented(ui, &mut self.changes.stage_filter, stage_choices);
@@ -382,8 +382,9 @@ impl GitDiffApp {
                             self.staging.selected_files.clear();
                         }
                     }
-                    if has_unstaged && !all_selected {
-                        if ui
+                    if has_unstaged
+                        && !all_selected
+                        && ui
                             .add_enabled(
                                 !self.is_running_git_action,
                                 ui::Button::new(
@@ -393,11 +394,10 @@ impl GitDiffApp {
                                 .compact(),
                             )
                             .clicked()
-                        {
-                            for file in &self.changes.working_files {
-                                if file.is_unstaged() || file.index_status == '?' {
-                                    self.staging.selected_files.insert(file.path.clone());
-                                }
+                    {
+                        for file in &self.changes.working_files {
+                            if file.is_unstaged() || file.index_status == '?' {
+                                self.staging.selected_files.insert(file.path.clone());
                             }
                         }
                     }
@@ -502,9 +502,12 @@ impl GitDiffApp {
             action = diff_view::render_lazy_file_cards(
                 ui,
                 &visible_items,
-                &mut self.changes.collapsed_files,
-                &mut self.changes.expanded_large_files,
-                &mut requested_loads,
+                diff_view::LazyCardRenderState {
+                    collapsed: &mut self.changes.collapsed_files,
+                    expanded_large_files: &mut self.changes.expanded_large_files,
+                    evicted_keys: &self.changes.cache_evicted_keys,
+                    requested_loads: &mut requested_loads,
+                },
                 &pal,
                 &opts,
             );
@@ -852,12 +855,11 @@ impl GitDiffApp {
         if toggle_list_collapsed {
             self.toggle_staged_files_collapsed();
         }
-        if amend_toggled_on {
-            if let Some(proj) = self.selected_project() {
-                if let Ok(last_msg) = git::get_last_commit_message(&proj.record.path) {
-                    self.staging.commit_message = last_msg;
-                }
-            }
+        if amend_toggled_on
+            && let Some(proj) = self.selected_project()
+            && let Ok(last_msg) = git::get_last_commit_message(&proj.record.path)
+        {
+            self.staging.commit_message = last_msg;
         }
         if let Some(path) = unstage_target {
             self.spawn_unstage_file(ctx, path);

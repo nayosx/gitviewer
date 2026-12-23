@@ -12,18 +12,29 @@ use crate::syntax;
 use crate::theme;
 use crate::ui;
 
+struct SearchListActions<'a> {
+    toggle_group: &'a mut Option<(bool, String)>,
+    select_match_idx: &'a mut Option<usize>,
+    jump_to_diff: &'a mut Option<(bool, String)>,
+    copy_location: &'a mut Option<String>,
+    open_editor_path: &'a mut Option<String>,
+}
+
 impl GitDiffApp {
     fn render_search_results_list(
         &mut self,
         ui: &mut egui::Ui,
         pal: &theme::ThemePalette,
         editor_info: &Option<(String, String, String)>,
-        toggle_group: &mut Option<(bool, String)>,
-        select_match_idx: &mut Option<usize>,
-        jump_to_diff: &mut Option<(bool, String)>,
-        copy_location: &mut Option<String>,
-        open_editor_path: &mut Option<String>,
+        actions: SearchListActions<'_>,
     ) {
+        let SearchListActions {
+            toggle_group,
+            select_match_idx,
+            jump_to_diff,
+            copy_location,
+            open_editor_path,
+        } = actions;
         enum SearchDisplayRow {
             GroupHeader(usize),
             MatchRow {
@@ -234,7 +245,7 @@ impl GitDiffApp {
                                                 pal.diff_ctx_fg,
                                                 Color32::TRANSPARENT,
                                                 hl_opts,
-                                                &pal,
+                                                pal,
                                             );
 
                                             let loc_str = match m.line_number {
@@ -365,7 +376,13 @@ impl GitDiffApp {
 
                 let preview_arc = self.workspace.selected_project_id.and_then(|pid| {
                     let key = (pid, self.changes.diff_generation, file_path.clone());
-                    self.search.preview_cache.peek(&key).cloned()
+                    self.search.preview_cache.peek(&key).cloned().or_else(|| {
+                        self.search
+                            .active_preview_fallback
+                            .as_ref()
+                            .filter(|(k, _)| k == &key)
+                            .map(|(_, d)| d.clone())
+                    })
                 });
                 let total_lines_opt = preview_arc.as_ref().and_then(|c| match &c.content {
                     engine::FilePreviewContent::Lines { lines, .. } => Some(lines.len()),
@@ -802,6 +819,14 @@ impl GitDiffApp {
                                 .color(pal.success_fg),
                         );
                     } else {
+                        if let Some(notice) = &self.search.results.incomplete_notice {
+                            ui.label(
+                                RichText::new(notice)
+                                    .small()
+                                    .color(pal.warn_box_fg)
+                                    .background_color(pal.warn_box_bg),
+                            );
+                        }
                         if self.search.results.truncated {
                             let trunc_lbl = if i18n::is_es() {
                                 format!("Límite {} alcanzado", engine::MAX_SEARCH_RESULTS)
@@ -1079,11 +1104,13 @@ impl GitDiffApp {
                 &mut left_ui,
                 &pal,
                 &editor_info,
-                &mut toggle_group,
-                &mut select_match_idx,
-                &mut jump_to_diff,
-                &mut copy_location,
-                &mut open_editor_path,
+                SearchListActions {
+                    toggle_group: &mut toggle_group,
+                    select_match_idx: &mut select_match_idx,
+                    jump_to_diff: &mut jump_to_diff,
+                    copy_location: &mut copy_location,
+                    open_editor_path: &mut open_editor_path,
+                },
             );
 
             // Draggable vertical splitter
@@ -1141,11 +1168,13 @@ impl GitDiffApp {
                 &mut full_ui,
                 &pal,
                 &editor_info,
-                &mut toggle_group,
-                &mut select_match_idx,
-                &mut jump_to_diff,
-                &mut copy_location,
-                &mut open_editor_path,
+                SearchListActions {
+                    toggle_group: &mut toggle_group,
+                    select_match_idx: &mut select_match_idx,
+                    jump_to_diff: &mut jump_to_diff,
+                    copy_location: &mut copy_location,
+                    open_editor_path: &mut open_editor_path,
+                },
             );
         }
 
@@ -1172,10 +1201,10 @@ impl GitDiffApp {
                     .insert((g.is_staged, g.file_path.clone()));
             }
         }
-        if let Some(key) = toggle_group {
-            if !self.search.collapsed_groups.remove(&key) {
-                self.search.collapsed_groups.insert(key);
-            }
+        if let Some(key) = toggle_group
+            && !self.search.collapsed_groups.remove(&key)
+        {
+            self.search.collapsed_groups.insert(key);
         }
         if let Some(loc) = copy_location {
             ctx.copy_text(loc.clone());
@@ -1186,23 +1215,19 @@ impl GitDiffApp {
         if let Some(rel) = open_explorer_path {
             self.handle_card_action(ctx, DiffCardAction::OpenExplorer(rel));
         }
-        if let Some(rel) = open_editor_path {
-            if let (Some((_, cmd, args)), Some(proj)) =
+        if let Some(rel) = open_editor_path
+            && let (Some((_, cmd, args)), Some(proj)) =
                 (self.settings.resolved_editor(), self.selected_project())
-            {
-                match crate::git::paths::resolve_repo_path_for_external_open(
-                    &proj.record.path,
-                    &rel,
-                ) {
-                    Ok(target_path) => {
-                        let target = target_path.to_string_lossy().into_owned();
-                        if let Err(e) = platform::open_in_editor(&cmd, &args, &target) {
-                            self.error = Some(e);
-                        }
+        {
+            match crate::git::paths::resolve_repo_path_for_external_open(&proj.record.path, &rel) {
+                Ok(target_path) => {
+                    let target = target_path.to_string_lossy().into_owned();
+                    if let Err(e) = platform::open_in_editor(&cmd, &args, &target) {
+                        self.error = Some(e);
                     }
-                    Err(e) => {
-                        self.error = Some(e.to_string());
-                    }
+                }
+                Err(e) => {
+                    self.error = Some(e.to_string());
                 }
             }
         }

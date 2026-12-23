@@ -2376,12 +2376,14 @@ impl GitDiffApp {
         if confirm_clicked {
             self.spawn_create_tag(
                 ctx,
-                state.name,
-                state.target_ref,
-                state.annotation,
-                state.require_semver,
-                state.push_after_create,
-                state.remote_name,
+                crate::features::branches::actions::CreateTagParams {
+                    name: state.name,
+                    target_ref: state.target_ref,
+                    annotation: state.annotation,
+                    require_semver: state.require_semver,
+                    push_after_create: state.push_after_create,
+                    remote_name: state.remote_name,
+                },
             );
         } else if !cancel_clicked && open {
             self.branches.create_tag_modal = Some(state);

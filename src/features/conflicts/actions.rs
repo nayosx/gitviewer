@@ -34,6 +34,7 @@ impl GitDiffApp {
         self.graph.search.clear();
         self.graph.clear();
         self.search.preview_cache.clear();
+        self.search.active_preview_fallback = None;
         self.search.pending_scroll_preview_line = None;
     }
 

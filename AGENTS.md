@@ -72,21 +72,27 @@ Aplicación de escritorio en **Rust** (`edition = "2024"`) que funciona como **v
 - Expresa las dimensiones en puntos lógicos de egui. El sidebar pasa a una lista desplegable por debajo de 520 puntos de ancho. Stage y Commit pasa a una ventana interna por debajo de 650 puntos. Permite que los grupos de controles se distribuyan en varias líneas cuando sea necesario.
 - Conserva la altura densa y la virtualización de las filas de código, grafo, resultados de búsqueda y archivos preparados. Ejecuta animaciones durante interacción o trabajo activo. Mantén las operaciones de Git, el esquema de SQLite y la resolución de `ToolbarDensity` en sus módulos actuales.
 
-## 6. Convenciones de rendimiento (Etapa 3)
+## 6. Convenciones de rendimiento (Etapas 3 y 3.1)
 
-- **Carga diferida obligatoria**: al abrir/recargar un repositorio usar `get_working_summary_with_cancel` (`status --porcelain=v2 --branch -uall -z` + `--numstat -z`) y `DiffFileMeta`. No cargar cuerpos completos de todos los diffs ni leer archivos untracked al abrir; usar `spawn_diff_batch_load` por lotes bajo demanda según el viewport (`DiffLoadState::{NotLoaded, Queued, Loading, Loaded, TooLarge, Binary, Empty, Error}`).
-- **Representación canónica**: mantener `FileDiff` con buffer `arena: String` único, `CanonicalLine` y `SbsRowRef` (sin duplicar texto entre side-by-side y unificado). Calcular segmentos inline solo bajo demanda con `compute_inline_segments_borrowed` (omitir líneas `> 4,096 B` sin truncar contenido).
-- **Cachés con presupuesto en bytes**: usar `ByteLruCache` (`src/cache.rs`) para datos costosos, incluyendo `(project_id, generation, ...)` en la clave e invalidando de forma conservadora ante mutaciones Git o cambios de `-w`.
-- **Búsqueda `DiffOnly` completa**: `search_in_working_diffs_streaming` debe examinar todos los cambios mediante `GitExecutor::run_streaming_lines` y lectura segura de untracked, nunca limitarse a los diffs cacheados.
+- **Carga diferida obligatoria**: al abrir/recargar un repositorio usar `get_working_summary_with_cancel` (`status --porcelain=v2 --branch -uall -z` + `--numstat -M -C -z`) y `DiffFileMeta`. No cargar cuerpos completos de todos los diffs ni leer archivos untracked al abrir; usar `spawn_diff_batch_load` por lotes bajo demanda según el viewport (`DiffLoadState::{NotLoaded, Queued, Loading, Loaded, TooLarge, Binary, Empty, Error}`). Preservar `DiffFileMeta.old_path` únicamente en la entrada `R`/`C` (p. ej. staged en `RM`) y enviar `old_path` + `file_path` deduplicados al pedir el lote.
+- **Parseo de rutas Git**: reutilizar `unescape_git_c_path`, `parse_diff_git_header_paths` y `parse_diff_file_header_path` (`src/features/changes/parser.rs`) para rutas con espacios, tabulador final, comillas o UTF-8 octal. Nunca clasificar como `Empty` un diff no vacío que no pudo asociarse a su archivo.
+- **Representación canónica**: mantener `FileDiff` con buffer `arena: String` único, `CanonicalLine`, `SbsRowRef` y `old_path: Option<String>`. Calcular segmentos inline solo bajo demanda con `compute_inline_segments_borrowed` (omitir líneas `> 4,096 B` sin truncar contenido).
+- **Cachés con presupuesto en bytes y anti-thrashing**: usar `ByteLruCache::insert_tracked` (`src/cache.rs`), incluyendo `(project_id, generation, ...)` en la clave e invalidando de forma conservadora ante mutaciones Git o cambios de `-w`. Tratar `CacheInsertOutcome::RejectedOversize` como error explícito (o `active_preview_fallback` en vista previa) y registrar claves expulsadas en `cache_evicted_keys` para evitar bucles de recarga automática.
+- **Búsqueda `DiffOnly` completa**: `search_in_working_diffs_streaming` debe examinar todos los cambios mediante `GitExecutor::run_streaming_lines_with_truncation` (`4 MB`/línea, preservando el byte 0 de la línea siguiente) y lectura en streaming de untracked (hasta `16 MB`), reportando `incomplete_notice` o `cancelled` de forma explícita.
+- **Paginación del grafo**: `get_commit_graph_log_page` usa `GraphRefSnapshot` (`show-ref --head`, FNV-1a 64-bit por `GraphBranchScope`); si cambian refs con `skip > 0`, recarga desde `skip = 0` (`invalidated_reset = true`) para evitar commits duplicados u omitidos.
 - **Instrumentación opcional**: las métricas de procesos Git viven tras `#[cfg(any(test, feature = "perf-metrics"))]` (`Cargo.toml`); mantenerlas desactivadas por defecto en releases normales. Ver [PERFORMANCE.md](PERFORMANCE.md).
 
-## 7. Comandos de verificación
+## 7. Comandos de verificación y CI
+
+El repositorio cuenta con un workflow de CI independiente en [.github/workflows/ci.yml](.github/workflows/ci.yml) para Linux, macOS y Windows (`x86_64-pc-windows-gnu`), además de mantener **0 errores y 0 warnings** en `cargo clippy --all-targets -- -D warnings`.
 
 ```bash
 cargo fmt --all -- --check
-cargo test --offline
-cargo build --offline
-cargo build --release --offline
+cargo check --offline --locked
+cargo clippy --offline --all-targets -- -D warnings
+cargo test --offline --locked
+cargo build --offline --locked
+cargo build --release --offline --locked
 ```
 
 El ejecutable optimizado se genera en `target/release/GitViewerRust.exe` (Windows) o `target/release/GitViewerRust` (Linux/macOS).

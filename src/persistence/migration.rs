@@ -101,10 +101,10 @@ impl Database {
                 .map(|(_, v)| v.clone())
                 .unwrap_or_default();
 
-            if let Ok(rec) = self.add_project(&path, &name, &alias, &tag, &color) {
-                if favorite_repos.iter().any(|f| paths_equal(f, &path)) {
-                    let _ = self.toggle_favorite(rec.id);
-                }
+            if let Ok(rec) = self.add_project(&path, &name, &alias, &tag, &color)
+                && favorite_repos.iter().any(|f| paths_equal(f, &path))
+            {
+                let _ = self.toggle_favorite(rec.id);
             }
         }
 

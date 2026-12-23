@@ -5,7 +5,7 @@ pub(crate) mod view;
 use std::collections::HashMap;
 use std::sync::mpsc::{self, Receiver, Sender};
 
-use crate::git::{GraphBranchScope, LogCommit};
+use crate::git::{GraphBranchScope, GraphRefSnapshot, LogCommit};
 
 pub(crate) use layout::{GraphLayout, GraphLayoutCursor};
 pub(crate) use view::GraphViewAction;
@@ -14,7 +14,7 @@ pub(crate) struct GraphLoadResult {
     pub(crate) request_id: u64,
     pub(crate) project_id: i64,
     pub(crate) append: bool,
-    pub(crate) head_hash: Option<String>,
+    pub(crate) refs_snapshot: Option<GraphRefSnapshot>,
     pub(crate) commits: Vec<LogCommit>,
     pub(crate) layout: Option<GraphLayout>,
     pub(crate) cursor: Option<GraphLayoutCursor>,
@@ -31,7 +31,7 @@ pub(crate) struct GraphState {
     pub(crate) search: String,
     pub(crate) show_remote_bookmarks: bool,
     pub(crate) commits: Vec<LogCommit>,
-    pub(crate) head_hash: Option<String>,
+    pub(crate) refs_snapshot: Option<GraphRefSnapshot>,
     pub(crate) layout: GraphLayout,
     pub(crate) cursor: GraphLayoutCursor,
     pub(crate) generation: u64,
@@ -58,7 +58,7 @@ impl GraphState {
             search: String::new(),
             show_remote_bookmarks: false,
             commits: Vec::new(),
-            head_hash: None,
+            refs_snapshot: None,
             layout: GraphLayout::default(),
             cursor: GraphLayoutCursor::default(),
             generation: 0,
@@ -76,7 +76,7 @@ impl GraphState {
 
     pub(crate) fn clear(&mut self) {
         self.commits.clear();
-        self.head_hash = None;
+        self.refs_snapshot = None;
         self.layout = GraphLayout::default();
         self.cursor = GraphLayoutCursor::default();
         self.generation = self.generation.wrapping_add(1);

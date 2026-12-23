@@ -238,16 +238,28 @@ fn estimate_file_diff_bytes(diffs: &[crate::features::changes::parser::FileDiff]
     diffs.iter().map(|d| d.estimated_heap_bytes()).sum()
 }
 
-fn build_fixture_fast_import(
-    label: &str,
-    num_files: usize,
-    num_commits: usize,
-    num_unstaged: usize,
-    num_staged: usize,
-    num_untracked: usize,
-    with_branches: bool,
-    with_extreme: bool,
-) -> TempRepoGuard {
+struct BenchScenario {
+    label: &'static str,
+    files: usize,
+    commits: usize,
+    unstaged: usize,
+    staged: usize,
+    untracked: usize,
+    branches: bool,
+    extreme: bool,
+}
+
+fn build_fixture_fast_import(scenario: &BenchScenario) -> TempRepoGuard {
+    let BenchScenario {
+        label,
+        files: num_files,
+        commits: num_commits,
+        unstaged: num_unstaged,
+        staged: num_staged,
+        untracked: num_untracked,
+        branches: with_branches,
+        extreme: with_extreme,
+    } = *scenario;
     use std::io::{BufWriter, Write};
     use std::process::{Command, Stdio};
 
@@ -505,18 +517,61 @@ fn stage3_benchmark_suite() {
         "BENCH_S3 syntax_10k_rust_lines_ms={rust_tok_ms:.2} tokens={tok_count} syntax_200kb_mini_ms={mini_tok_ms:.2} mini_tokens={mini_toks}"
     );
 
-    let scenarios: &[(&str, usize, usize, usize, usize, usize, bool, bool)] = &[
-        ("small", 100, 1_000, 7, 3, 2, false, false),
-        ("medium", 5_000, 10_000, 200, 70, 30, true, false),
-        ("large", 25_000, 50_000, 800, 300, 100, false, false),
-        ("extreme", 200, 500, 10, 5, 200, true, true),
+    let scenarios = [
+        BenchScenario {
+            label: "small",
+            files: 100,
+            commits: 1_000,
+            unstaged: 7,
+            staged: 3,
+            untracked: 2,
+            branches: false,
+            extreme: false,
+        },
+        BenchScenario {
+            label: "medium",
+            files: 5_000,
+            commits: 10_000,
+            unstaged: 200,
+            staged: 70,
+            untracked: 30,
+            branches: true,
+            extreme: false,
+        },
+        BenchScenario {
+            label: "large",
+            files: 25_000,
+            commits: 50_000,
+            unstaged: 800,
+            staged: 300,
+            untracked: 100,
+            branches: false,
+            extreme: false,
+        },
+        BenchScenario {
+            label: "extreme",
+            files: 200,
+            commits: 500,
+            unstaged: 10,
+            staged: 5,
+            untracked: 200,
+            branches: true,
+            extreme: true,
+        },
     ];
 
-    for &(label, files, commits, unstaged, staged, untracked, branches, extreme) in scenarios {
+    for scenario in &scenarios {
+        let BenchScenario {
+            label,
+            files,
+            commits,
+            unstaged,
+            staged,
+            untracked,
+            ..
+        } = *scenario;
         let tg = Instant::now();
-        let guard = build_fixture_fast_import(
-            label, files, commits, unstaged, staged, untracked, branches, extreme,
-        );
+        let guard = build_fixture_fast_import(scenario);
         let gen_ms = tg.elapsed().as_secs_f64() * 1000.0;
         let repo = guard.path_str();
         println!(
@@ -645,22 +700,25 @@ fn stage3_benchmark_suite() {
         // Incremental graph pagination
         reset_git_metrics();
         let t_gp = Instant::now();
-        let (page1, _, head_opt) =
-            git::get_commit_graph_log_page(&repo, GraphBranchScope::All, 0, 120, None)
-                .expect("graph page 1");
+        let page1 = git::get_commit_graph_log_page(&repo, GraphBranchScope::All, 0, 120, None)
+            .expect("graph page 1");
         let (mut inc_layout, mut cursor) =
-            crate::features::graph::layout::compute_graph_layout_with_cursor(&page1);
+            crate::features::graph::layout::compute_graph_layout_with_cursor(&page1.commits);
         let p1_spawns = snapshot_git_metrics().spawns;
         reset_git_metrics();
-        let (page2, _, _) = git::get_commit_graph_log_page(
+        let page2 = git::get_commit_graph_log_page(
             &repo,
             GraphBranchScope::All,
-            page1.len(),
+            page1.commits.len(),
             120,
-            head_opt.as_deref(),
+            page1.snapshot.as_ref(),
         )
         .expect("graph page 2");
-        crate::features::graph::layout::extend_graph_layout(&mut inc_layout, &mut cursor, &page2);
+        crate::features::graph::layout::extend_graph_layout(
+            &mut inc_layout,
+            &mut cursor,
+            &page2.commits,
+        );
         let inc_spawns = snapshot_git_metrics().spawns;
         let gp_ms = t_gp.elapsed().as_secs_f64() * 1000.0;
 

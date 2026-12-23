@@ -656,17 +656,28 @@ pub fn render_file_cards(
     action
 }
 
+pub struct LazyCardRenderState<'a> {
+    pub collapsed: &'a mut HashMap<(bool, String), bool>,
+    pub expanded_large_files: &'a mut HashSet<(bool, String)>,
+    pub evicted_keys: &'a HashSet<(bool, String)>,
+    pub requested_loads: &'a mut Vec<(bool, String)>,
+}
+
 /// Renders lazy-loaded working-tree diff cards. Only expanded cards intersecting the
-/// viewport (plus lookahead margin) emit load requests into `requested_loads`.
+/// viewport (plus lookahead margin) emit load requests into `state.requested_loads`.
 pub fn render_lazy_file_cards(
     ui: &mut egui::Ui,
     items: &[LazyCardItem<'_>],
-    collapsed: &mut HashMap<(bool, String), bool>,
-    expanded_large_files: &mut HashSet<(bool, String)>,
-    requested_loads: &mut Vec<(bool, String)>,
+    state: LazyCardRenderState<'_>,
     pal: &ThemePalette,
     opts: &DiffRenderOptions<'_>,
 ) -> Option<DiffCardAction> {
+    let LazyCardRenderState {
+        collapsed,
+        expanded_large_files,
+        evicted_keys,
+        requested_loads,
+    } = state;
     if items.is_empty() {
         ui.label(RichText::new(opts.empty_hint).color(pal.text_muted));
         return None;
@@ -745,36 +756,64 @@ pub fn render_lazy_file_cards(
                     } else {
                         match item.state {
                             DiffLoadState::NotLoaded | DiffLoadState::Queued | DiffLoadState::Loading => {
+                                let is_evicted = evicted_keys.contains(&card_key);
                                 let (rect, _) = ui.allocate_exact_size(
                                     egui::vec2(ui.available_width().max(120.0), 28.0),
                                     egui::Sense::hover(),
                                 );
                                 let near_viewport =
                                     is_scroll_target || clip_expanded.intersects(rect);
-                                if matches!(item.state, DiffLoadState::NotLoaded) && near_viewport {
-                                    requested_loads.push(card_key.clone());
-                                }
-                                let mut row_ui = ui.new_child(
-                                    egui::UiBuilder::new()
-                                        .max_rect(rect.shrink2(egui::vec2(10.0, 2.0)))
-                                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
-                                );
-                                if near_viewport || !matches!(item.state, DiffLoadState::NotLoaded) {
-                                    row_ui.spinner();
-                                    row_ui.label(
-                                        RichText::new(t("Cargando diff...", "Loading diff..."))
-                                            .small()
-                                            .color(pal.text_muted),
+                                if is_evicted && matches!(item.state, DiffLoadState::NotLoaded) {
+                                    let mut row_ui = ui.new_child(
+                                        egui::UiBuilder::new()
+                                            .max_rect(rect.shrink2(egui::vec2(10.0, 2.0)))
+                                            .layout(egui::Layout::left_to_right(
+                                                egui::Align::Center,
+                                            )),
                                     );
-                                } else {
                                     row_ui.label(
                                         RichText::new(t(
-                                            "Diff pendiente de carga bajo demanda",
-                                            "Diff pending on-demand load",
+                                            "Diff liberado de la caché para mantener la memoria acotada.",
+                                            "Diff evicted from cache to keep memory bounded.",
                                         ))
                                         .small()
                                         .color(pal.text_muted),
                                     );
+                                    if row_ui
+                                        .small_button(t("Recargar diff", "Reload diff"))
+                                        .clicked()
+                                    {
+                                        action = Some(DiffCardAction::RetryLoadDiff {
+                                            is_staged: meta.is_staged,
+                                            path: meta.file_path.clone(),
+                                        });
+                                    }
+                                } else {
+                                    if matches!(item.state, DiffLoadState::NotLoaded) && near_viewport {
+                                        requested_loads.push(card_key.clone());
+                                    }
+                                    let mut row_ui = ui.new_child(
+                                        egui::UiBuilder::new()
+                                            .max_rect(rect.shrink2(egui::vec2(10.0, 2.0)))
+                                            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                                    );
+                                    if near_viewport || !matches!(item.state, DiffLoadState::NotLoaded) {
+                                        row_ui.spinner();
+                                        row_ui.label(
+                                            RichText::new(t("Cargando diff...", "Loading diff..."))
+                                                .small()
+                                                .color(pal.text_muted),
+                                        );
+                                    } else {
+                                        row_ui.label(
+                                            RichText::new(t(
+                                                "Diff pendiente de carga bajo demanda",
+                                                "Diff pending on-demand load",
+                                            ))
+                                            .small()
+                                            .color(pal.text_muted),
+                                        );
+                                    }
                                 }
                             }
                             DiffLoadState::Binary => {
@@ -868,38 +907,33 @@ pub fn render_lazy_file_cards(
                                 ui.add_space(4.0);
                             }
                             DiffLoadState::Loaded => {
-                                // Evicted from LRU cache while still expanded: re-request on demand
-                                // only when scrolled near the viewport.
+                                // Evicted from LRU cache while still expanded: require explicit
+                                // reload instead of auto-thrashing visible cards.
                                 let (rect, _) = ui.allocate_exact_size(
                                     egui::vec2(ui.available_width().max(120.0), 28.0),
                                     egui::Sense::hover(),
                                 );
-                                let near_viewport =
-                                    is_scroll_target || clip_expanded.intersects(rect);
-                                if near_viewport {
-                                    requested_loads.push(card_key.clone());
-                                }
                                 let mut row_ui = ui.new_child(
                                     egui::UiBuilder::new()
                                         .max_rect(rect.shrink2(egui::vec2(10.0, 2.0)))
                                         .layout(egui::Layout::left_to_right(egui::Align::Center)),
                                 );
-                                if near_viewport {
-                                    row_ui.spinner();
-                                    row_ui.label(
-                                        RichText::new(t("Recargando diff...", "Reloading diff..."))
-                                            .small()
-                                            .color(pal.text_muted),
-                                    );
-                                } else {
-                                    row_ui.label(
-                                        RichText::new(t(
-                                            "Diff pendiente de recarga bajo demanda",
-                                            "Diff pending on-demand reload",
-                                        ))
-                                        .small()
-                                        .color(pal.text_muted),
-                                    );
+                                row_ui.label(
+                                    RichText::new(t(
+                                        "Diff liberado de la caché para mantener la memoria acotada.",
+                                        "Diff evicted from cache to keep memory bounded.",
+                                    ))
+                                    .small()
+                                    .color(pal.text_muted),
+                                );
+                                if row_ui
+                                    .small_button(t("Recargar diff", "Reload diff"))
+                                    .clicked()
+                                {
+                                    action = Some(DiffCardAction::RetryLoadDiff {
+                                        is_staged: meta.is_staged,
+                                        path: meta.file_path.clone(),
+                                    });
                                 }
                             }
                         }

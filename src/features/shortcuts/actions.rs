@@ -12,16 +12,16 @@ impl GitDiffApp {
         command: &str,
     ) {
         ctx.copy_text(command.to_string());
-        if let Some(proj) = self.selected_project() {
-            if let Err(e) = platform::open_in_terminal(
+        if let Some(proj) = self.selected_project()
+            && let Err(e) = platform::open_in_terminal(
                 self.settings.terminal_preset,
                 &self.settings.terminal_custom_command,
                 &self.settings.terminal_custom_args,
                 &proj.record.path,
-            ) {
-                self.branches.error = Some(e);
-                return;
-            }
+            )
+        {
+            self.branches.error = Some(e);
+            return;
         }
         self.show_toast(t(
             "Comando copiado — pégalo en la terminal",

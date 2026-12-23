@@ -338,12 +338,11 @@ impl GitDiffApp {
                                 }
                             });
 
-                            if do_import_theme {
-                                if let Some(src_path) = platform::select_import_theme_path() {
-                                    match theme::import_theme_file_to_dir(
-                                        &src_path,
-                                        &db::themes_dir(),
-                                    ) {
+                            if do_import_theme
+                                && let Some(src_path) = platform::select_import_theme_path()
+                            {
+                                match theme::import_theme_file_to_dir(&src_path, &db::themes_dir())
+                                {
                                         Ok(imported) => {
                                             self.settings_ui.available_custom_themes =
                                                 theme::load_all_themes(&db::themes_dir());
@@ -363,9 +362,8 @@ impl GitDiffApp {
                                             };
                                             self.settings_ui.theme_loader_feedback = Some((false, msg));
                                         }
-                                        Err(e) => {
-                                            self.settings_ui.theme_loader_feedback = Some((true, e));
-                                        }
+                                    Err(e) => {
+                                        self.settings_ui.theme_loader_feedback = Some((true, e));
                                     }
                                 }
                             }
@@ -843,18 +841,16 @@ impl GitDiffApp {
                 });
             });
 
-        if browse_exe_clicked {
-            if let Some(exe) = platform::select_executable_dialog() {
-                self.settings_ui.draft_editor_custom_command = exe;
-                self.settings_ui.editor_check_status = None;
-            }
+        if browse_exe_clicked && let Some(exe) = platform::select_executable_dialog() {
+            self.settings_ui.draft_editor_custom_command = exe;
+            self.settings_ui.editor_check_status = None;
         }
 
-        if browse_terminal_exe_clicked {
-            if let Some(exe) = platform::select_terminal_executable_dialog() {
-                self.settings_ui.draft_terminal_custom_command = exe;
-                self.settings_ui.terminal_check_status = None;
-            }
+        if browse_terminal_exe_clicked
+            && let Some(exe) = platform::select_terminal_executable_dialog()
+        {
+            self.settings_ui.draft_terminal_custom_command = exe;
+            self.settings_ui.terminal_check_status = None;
         }
 
         if validate_clicked {

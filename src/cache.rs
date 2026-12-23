@@ -1,6 +1,12 @@
 use std::collections::HashMap;
 use std::hash::Hash;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum CacheInsertOutcome<K> {
+    Inserted { evicted: Vec<K> },
+    RejectedOversize,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct CacheStats {
     pub(crate) used_bytes: usize,
@@ -106,16 +112,34 @@ impl<K: Eq + Hash + Clone, V> ByteLruCache<K, V> {
     /// Inserts an entry accounting for `bytes`. Evicts least-recently-used entries until
     /// `used_bytes + bytes <= max_bytes`. Returns `false` if the single entry exceeds `max_bytes`
     /// and therefore was not stored.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn insert(&mut self, key: K, value: V, bytes: usize) -> bool {
+        matches!(
+            self.insert_tracked(key, value, bytes),
+            CacheInsertOutcome::Inserted { .. }
+        )
+    }
+
+    /// Inserts an entry accounting for `bytes` and returns either all evicted keys or
+    /// `CacheInsertOutcome::RejectedOversize` if the single entry exceeds `max_bytes`.
+    pub(crate) fn insert_tracked(
+        &mut self,
+        key: K,
+        value: V,
+        bytes: usize,
+    ) -> CacheInsertOutcome<K> {
         if let Some(existing_idx) = self.map.remove(&key) {
             self.remove_node(existing_idx);
         }
         if self.max_bytes == 0 || bytes > self.max_bytes {
-            return false;
+            return CacheInsertOutcome::RejectedOversize;
         }
 
+        let mut evicted = Vec::new();
         while self.used_bytes.saturating_add(bytes) > self.max_bytes {
-            if !self.evict_lru() {
+            if let Some(ev_key) = self.evict_lru_key() {
+                evicted.push(ev_key);
+            } else {
                 break;
             }
         }
@@ -151,7 +175,7 @@ impl<K: Eq + Hash + Clone, V> ByteLruCache<K, V> {
         self.head = Some(idx);
         self.map.insert(key, idx);
         self.used_bytes = self.used_bytes.saturating_add(bytes);
-        true
+        CacheInsertOutcome::Inserted { evicted }
     }
 
     #[allow(dead_code)]
@@ -184,18 +208,13 @@ impl<K: Eq + Hash + Clone, V> ByteLruCache<K, V> {
         self.used_bytes = 0;
     }
 
-    fn evict_lru(&mut self) -> bool {
-        let Some(tail_idx) = self.tail else {
-            return false;
-        };
-        let key = match self.nodes[tail_idx].as_ref() {
-            Some(n) => n.key.clone(),
-            None => return false,
-        };
+    fn evict_lru_key(&mut self) -> Option<K> {
+        let tail_idx = self.tail?;
+        let key = self.nodes[tail_idx].as_ref()?.key.clone();
         self.map.remove(&key);
         let _ = self.remove_node(tail_idx);
         self.evictions = self.evictions.saturating_add(1);
-        true
+        Some(key)
     }
 
     fn move_to_front(&mut self, idx: usize) {

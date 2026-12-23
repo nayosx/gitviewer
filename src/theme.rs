@@ -169,9 +169,8 @@ impl ThemePalette {
 }
 
 fn base_palette(mode: ThemeMode) -> ThemePalette {
-    let inherited = inherited_palette(mode);
     if mode == ThemeMode::Dark {
-        return inherited;
+        return inherited_palette(mode);
     }
 
     // Snow Silver palette for the built-in Light theme.
@@ -254,7 +253,6 @@ fn base_palette(mode: ThemeMode) -> ThemePalette {
         syntax_type: Color32::from_rgb(150, 101, 0),
         syntax_function: Color32::from_rgb(111, 74, 150),
         syntax_operator: Color32::from_rgb(57, 123, 196),
-        ..inherited
     }
 }
 
@@ -1557,7 +1555,7 @@ pub fn load_themes_from_dir(dir: &Path) -> Vec<CustomThemeDef> {
             loaded.push(parsed);
         }
     }
-    loaded.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    loaded.sort_by_key(|a| a.name.to_lowercase());
     loaded
 }
 

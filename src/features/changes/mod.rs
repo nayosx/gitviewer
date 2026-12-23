@@ -97,6 +97,7 @@ pub(crate) struct ChangesState {
     pub(crate) collapsed_files: HashMap<(bool, String), bool>,
     pub(crate) expanded_large_files: HashSet<(bool, String)>,
     pub(crate) force_load_large_files: HashSet<(bool, String)>,
+    pub(crate) cache_evicted_keys: HashSet<(bool, String)>,
     pub(crate) visible_working_count: usize,
     pub(crate) diff_generation: u64,
     pub(crate) loaded_ignore_whitespace: bool,
@@ -131,6 +132,7 @@ impl ChangesState {
             collapsed_files: HashMap::new(),
             expanded_large_files: HashSet::new(),
             force_load_large_files: HashSet::new(),
+            cache_evicted_keys: HashSet::new(),
             visible_working_count: page_size,
             diff_generation: 0,
             loaded_ignore_whitespace: false,
@@ -163,6 +165,7 @@ impl ChangesState {
         self.pending_diff_requests.clear();
         self.active_diff_batch_ids.clear();
         self.force_load_large_files.clear();
+        self.cache_evicted_keys.clear();
         self.cached_filtered_key = None;
         self.cached_filtered_indices.clear();
     }

@@ -9,6 +9,15 @@ use crate::git::{self, BranchCatalog, MergeOutcome, PullOutcome};
 use crate::i18n::{self, t};
 use crate::jobs::ReadSlot;
 
+pub(crate) struct CreateTagParams {
+    pub(crate) name: String,
+    pub(crate) target_ref: Option<String>,
+    pub(crate) annotation: String,
+    pub(crate) require_semver: bool,
+    pub(crate) push_after_create: bool,
+    pub(crate) remote_name: String,
+}
+
 pub(crate) fn format_remote_action_error(err: &git::RemoteActionError) -> String {
     if err.is_auth_or_timeout {
         if i18n::is_es() {
@@ -656,16 +665,15 @@ impl GitDiffApp {
         });
     }
 
-    pub(crate) fn spawn_create_tag(
-        &mut self,
-        ctx: &egui::Context,
-        name: String,
-        target_ref: Option<String>,
-        annotation: String,
-        require_semver: bool,
-        push_after_create: bool,
-        remote_name: String,
-    ) {
+    pub(crate) fn spawn_create_tag(&mut self, ctx: &egui::Context, params: CreateTagParams) {
+        let CreateTagParams {
+            name,
+            target_ref,
+            annotation,
+            require_semver,
+            push_after_create,
+            remote_name,
+        } = params;
         if self.is_running_git_action {
             return;
         }

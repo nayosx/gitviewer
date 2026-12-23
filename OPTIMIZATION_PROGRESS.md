@@ -318,3 +318,50 @@ Documentación detallada y metodología reproducible en [PERFORMANCE.md](PERFORM
 | `cargo check --offline --locked` | 0 errores, 0 warnings | **0 errores, 0 warnings** | Limpio |
 | `cargo clippy --offline --all-targets -- -D warnings` (bin) | 47 preexistentes | **47 preexistentes** | 0 nuevos |
 
+---
+
+# Etapa 3.1: Consolidación y corrección de regresiones
+
+Estado de la etapa: **Completada y verificada** (base: commit `bca6863`, versión `1.16.19+2026`).  
+Cero nuevas dependencias, cero cambios visuales, cero `unsafe`, cero errores/warnings de `clippy --all-targets -- -D warnings`.
+
+## Correcciones P0 y P1 completadas
+
+| Prioridad | Área | Corrección |
+|---|---|---|
+| **P0 #1** | Rutas en `features/changes/parser.rs` y `features/search/engine.rs` | `unescape_git_c_path` (escapes C + octal UTF-8), `parse_diff_git_header_paths` (comillas/mixto/espacios/Unicode), `parse_diff_file_header_path` (tabulador final en encabezados `+++`/`---`), soporte `rename from/to` y `copy from/to`, `finalize_parsed_file_diff` sintético para renombramientos puros. Fallos de emparejamiento con diff no vacío ahora retornan `DiffLoadState::Error`, nunca `Empty`. |
+| **P0 #2** | Carga diferida de renombramientos/copias (`RM`) | `FileDiff.old_path: Option<String>`, asignación estricta de `old_path` solo al meta staged/unstaged con estado `R`/`C` (arregla `RM`), envío deduplicado de `old_path` + `file_path` en `fetch_diff_batch_items`, y flags `-M -C` en `--numstat -z` y `get_files_diff_batch_with_cancel`. |
+| **P0 #3** | `GitExecutor::run_streaming_lines` y búsqueda > 64 KB / untracked > 512 KB | `read_stream_line_exact` (`fill_buf`/`consume`) garantiza que descartar líneas largas nunca consuma el byte 0 de la siguiente línea. Búsqueda streaming ampliada a `4 MB` por línea (`SEARCH_MAX_STREAM_LINE_BYTES`) con `compact_match_line` (1,024 chars), streaming de untracked hasta `16 MB` (`MAX_UNTRACKED_SEARCH_BYTES`), e `incomplete_notice` + `cancelled` explícitos en `TextSearchResults`. |
+| **P0 #4** | Rechazo por presupuesto en `ByteLruCache` y anti-thrashing | `CacheInsertOutcome { Inserted { evicted }, RejectedOversize }` + `insert_tracked` en `src/cache.rs`. `RejectedOversize` → `DiffLoadState::Error`; expulsados → `cache_evicted_keys` con botón explícito `"Recargar diff"` (elimina ciclos infinitos de carga/expulsión). `Load full diff` unificado para tracked y untracked (`read_untracked_file_single_with_limit` hasta `16 MB`). `active_preview_fallback` evita bucles de recarga en vista previa. |
+| **P1 #5** | Cancelación y timeouts de `GitExecutor` | `process_group(0)` + `/bin/kill -KILL -<pgid>` en Unix; `recv_pipe_grace` tipado (`PipeReadError`); `run_streaming_lines_with_truncation` lee en hilo dedicado con `sync_channel(128)` y `recv_timeout` para cancelar aunque stdout no produzca bytes + `wait_child_with_cancel_timeout` tras EOF. |
+| **P1 #6** | Paginación incremental del grafo | `GraphRefSnapshot { head_hash, fingerprint }` (FNV-1a 64-bit sobre `git show-ref --head` filtrado por `GraphBranchScope`). Si `skip > 0` y cambian refs entre páginas, `get_commit_graph_log_page` recarga desde `skip = 0` (`invalidated_reset = true`) y `drain_graph_loads` filtra duplicados por `hash_to_idx`. |
+| **P1 #7** | Errores silenciosos residuales | Propagación real de `recv_pipe_grace`, `branch_res` e `initial_diffs` en `spawn_repo_load`, `refs_res?`/`remotes_res?` en `load_repo_branches_and_remotes_fast` (bug real detectado por `regression_12`!) y `load_repo_branch_summary`, y errores de lectura/límite en `read_untracked_file_single_with_limit` y búsquedas. |
+| **P1 #8** | Clippy = 0 | Resueltos todos los errores de `clippy` (47 bin + 2 test) + 2 `collapsible_if` adicionales en ramas Windows/Linux de `src/platform/terminal.rs` y `src/persistence/paths.rs`, sin `#[allow]` indiscriminados. |
+| **P1 #9** | CI multiplataforma independiente | Nuevo [.github/workflows/ci.yml](.github/workflows/ci.yml) separado de `release.yml`, para `push`/`pull_request` en `main` con jobs para Linux (`ubuntu-latest`), macOS (`macos-latest`) y Windows (`windows-latest`, `x86_64-pc-windows-gnu`). |
+| **P1 #10** | Mediciones GUI vs runner | Sandbox macOS headless sin display: se midió el runner de benchmarks por separado (`/usr/bin/time -l`) y se documentaron comandos reproducibles para medición GUI real en escritorio en [PERFORMANCE.md](PERFORMANCE.md). |
+
+## Validaciones finales (Etapa 3.1)
+
+- `cargo fmt --all -- --check`: **OK**
+- `cargo check --offline --locked`: **OK** (0 errores, 0 warnings)
+- `cargo clippy --offline --all-targets -- -D warnings`: **OK** (`No issues found`)
+- `cargo test --offline --locked`: **118 passed, 0 failed, 2 ignored** (+13 pruebas de regresión obligatorias en `src/stage3_tests.rs`)
+- `cargo build --offline --locked`: **OK**
+- `cargo build --release --offline --locked`: **OK** (`target/release/GitViewerRust` = **7.9M**)
+
+## Comparativa vs `bca6863` (release, reposo)
+
+| Métrica | `bca6863` (Etapa 3) | Etapa 3.1 | Δ |
+|---|---:|---:|---:|
+| `PERF_BASELINE` `full_repo_load_median_ms` | 108.18 ms | **108.10 ms** | -0.07% |
+| `PERF_BASELINE` `fast_repo_switch_median_ms` | 47.48 ms | **47.15 ms** | -0.70% |
+| `PERF_BASELINE` `working_diff_parse_median_ms` | 45.88 ms | **45.43 ms** | -0.98% |
+| `PERF_BASELINE` `search_in_repo_median_ms` | 14.68 ms | **15.06 ms** | +2.6% |
+| `lazy_open_ms` (`small` / `medium` / `large` / `extreme`) | 46.05 / 75.66 / 217.38 / 65.40 ms | **47.50 / 76.29 / 204.00 / 56.13 ms** | -14.2% en `extreme` |
+| `first_batch8_ms` (`small` / `medium` / `large` / `extreme`) | 14.98 / 15.40 / 18.31 / 22.88 ms | **14.75 / 14.76 / 17.76 / 24.10 ms** | Equivalente |
+| `diff_heap_kb` (`small` / `medium` / `large` / `extreme`) | 6 / 158 / 642 / 2,220 KB | **6 / 165 / 670 / 2,226 KB** | +`old_path: Option<String>` |
+| `graph_p2_inc_spawns` | 1 | **2** | +1 spawn (`show-ref --head` anti-duplicados) |
+| Peak RSS del runner (`/usr/bin/time -l`) | 93.7 MB (`70.3 MB` footprint) | **93.8 MB (`70.4 MB` footprint)** | +0.1 MB |
+| Clippy (`--all-targets -- -D warnings`) | 49 errores (47 bin + 2 test) | **0 errores, 0 warnings** | **-100%** |
+| Pruebas automatizadas | 105 passed, 2 ignored | **118 passed, 2 ignored** | **+13 regresiones** |
+

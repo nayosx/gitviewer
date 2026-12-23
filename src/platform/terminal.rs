@@ -22,12 +22,12 @@ fn resolve_git_bash_path() -> Option<String> {
     if let Some(p) = resolve_command_path("git-bash.exe") {
         return Some(p);
     }
-    if let Some(git_exe) = resolve_command_path("git.exe") {
-        if let Some(root) = Path::new(&git_exe).parent().and_then(|p| p.parent()) {
-            let candidate = root.join("git-bash.exe");
-            if candidate.is_file() {
-                return Some(candidate.to_string_lossy().into_owned());
-            }
+    if let Some(git_exe) = resolve_command_path("git.exe")
+        && let Some(root) = Path::new(&git_exe).parent().and_then(|p| p.parent())
+    {
+        let candidate = root.join("git-bash.exe");
+        if candidate.is_file() {
+            return Some(candidate.to_string_lossy().into_owned());
         }
     }
     for env_key in ["ProgramFiles", "ProgramFiles(x86)"] {
@@ -239,10 +239,10 @@ pub fn check_terminal_available(
         TerminalPreset::Auto => {
             if let Ok(term_env) = std::env::var("TERMINAL") {
                 let trimmed = term_env.trim();
-                if !trimmed.is_empty() {
-                    if let Some(resolved) = resolve_command_path(trimmed) {
-                        return Ok(resolved);
-                    }
+                if !trimmed.is_empty()
+                    && let Some(resolved) = resolve_command_path(trimmed)
+                {
+                    return Ok(resolved);
                 }
             }
             for candidate in [

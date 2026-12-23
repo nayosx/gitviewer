@@ -57,27 +57,27 @@ fn app_data_dir() -> PathBuf {
     }
     #[cfg(target_os = "macos")]
     {
-        if let Ok(home) = env::var("HOME") {
-            if !home.trim().is_empty() {
-                return PathBuf::from(home)
-                    .join("Library")
-                    .join("Application Support")
-                    .join("git_diff_ui");
-            }
+        if let Ok(home) = env::var("HOME")
+            && !home.trim().is_empty()
+        {
+            return PathBuf::from(home)
+                .join("Library")
+                .join("Application Support")
+                .join("git_diff_ui");
         }
         PathBuf::from(".").join("git_diff_ui")
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {
-        if let Ok(xdg) = env::var("XDG_CONFIG_HOME") {
-            if !xdg.trim().is_empty() {
-                return PathBuf::from(xdg).join("git_diff_ui");
-            }
+        if let Ok(xdg) = env::var("XDG_CONFIG_HOME")
+            && !xdg.trim().is_empty()
+        {
+            return PathBuf::from(xdg).join("git_diff_ui");
         }
-        if let Ok(home) = env::var("HOME") {
-            if !home.trim().is_empty() {
-                return PathBuf::from(home).join(".config").join("git_diff_ui");
-            }
+        if let Ok(home) = env::var("HOME")
+            && !home.trim().is_empty()
+        {
+            return PathBuf::from(home).join(".config").join("git_diff_ui");
         }
         PathBuf::from(".").join("git_diff_ui")
     }

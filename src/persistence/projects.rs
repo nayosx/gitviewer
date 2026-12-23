@@ -124,14 +124,14 @@ impl Database {
             )
             .to_string());
         }
-        if let Some(existing) = self.find_project_by_path(&norm_path) {
-            if existing.id != id {
-                return Err(t(
-                    "Ya existe otro proyecto registrado en esa ubicación.",
-                    "Another project is already registered at that location.",
-                )
-                .to_string());
-            }
+        if let Some(existing) = self.find_project_by_path(&norm_path)
+            && existing.id != id
+        {
+            return Err(t(
+                "Ya existe otro proyecto registrado en esa ubicación.",
+                "Another project is already registered at that location.",
+            )
+            .to_string());
         }
         self.conn
             .execute(
@@ -187,10 +187,10 @@ impl Database {
             .execute("DELETE FROM projects WHERE id = ?1", params![id])
             .map_err(|e| format!("No se pudo quitar el proyecto: {e}"))?;
 
-        if let Some(last_id) = self.get_setting("last_opened_project_id") {
-            if last_id.trim().parse::<i64>().ok() == Some(id) {
-                self.set_setting("last_opened_project_id", "")?;
-            }
+        if let Some(last_id) = self.get_setting("last_opened_project_id")
+            && last_id.trim().parse::<i64>().ok() == Some(id)
+        {
+            self.set_setting("last_opened_project_id", "")?;
         }
         Ok(())
     }

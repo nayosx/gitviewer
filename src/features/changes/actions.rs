@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 
 use crate::app::{GitDiffApp, MainWorkspaceView};
+use crate::cache::CacheInsertOutcome;
 use crate::features::changes::diff_view::DiffCardAction;
 #[cfg(test)]
 use crate::features::changes::parser::untracked_to_file_diffs;
@@ -27,6 +28,8 @@ use crate::i18n::{self, t};
 use crate::jobs::{ReadSlot, RepoLoadDecision};
 use crate::platform;
 
+type FileCardKey = (bool, String);
+
 pub(crate) fn migrate_collapse_state_for_refresh(
     collapsed_files: &mut HashMap<(bool, String), bool>,
     expanded_large_files: &mut HashSet<(bool, String)>,
@@ -40,17 +43,17 @@ pub(crate) fn migrate_collapse_state_for_refresh(
         .map(|f| (f.is_staged, f.file_path.clone()))
         .collect();
 
-    let mut collapsed_migrations: Vec<((bool, String), (bool, String), bool)> = Vec::new();
+    let mut collapsed_migrations: Vec<(FileCardKey, FileCardKey, bool)> = Vec::new();
     for (is_staged, path) in &new_keys {
         let key = (*is_staged, path.clone());
         if collapsed_files.contains_key(&key) {
             continue;
         }
         let opposite = (!*is_staged, path.clone());
-        if !new_keys.contains(&opposite) {
-            if let Some(&prev_state) = collapsed_files.get(&opposite) {
-                collapsed_migrations.push((opposite, key, prev_state));
-            }
+        if !new_keys.contains(&opposite)
+            && let Some(&prev_state) = collapsed_files.get(&opposite)
+        {
+            collapsed_migrations.push((opposite, key, prev_state));
         }
     }
     for (old_key, new_key, state) in collapsed_migrations {
@@ -154,6 +157,18 @@ fn classify_loaded_diff(diff: FileDiff) -> (DiffLoadState, Option<Arc<FileDiff>>
     }
 }
 
+struct TrackedFetchItem {
+    file_path: String,
+    old_path: Option<String>,
+    status: String,
+}
+
+fn push_unique_path(out: &mut Vec<String>, seen: &mut HashSet<String>, path: &str) {
+    if !path.is_empty() && seen.insert(path.to_string()) {
+        out.push(path.to_string());
+    }
+}
+
 fn fetch_diff_batch_items(
     repo_path: &str,
     metas: &[DiffFileMeta],
@@ -168,9 +183,13 @@ fn fetch_diff_batch_items(
     }
 
     let mut items = Vec::with_capacity(keys.len());
+    let mut unstaged_items = Vec::new();
     let mut unstaged_paths = Vec::new();
+    let mut unstaged_seen = HashSet::new();
     let mut unstaged_status = HashMap::new();
+    let mut staged_items = Vec::new();
     let mut staged_paths = Vec::new();
+    let mut staged_seen = HashSet::new();
     let mut staged_status = HashMap::new();
     let mut untracked_keys = Vec::new();
 
@@ -226,13 +245,29 @@ fn fetch_diff_batch_items(
             continue;
         }
         if meta.is_untracked {
-            untracked_keys.push((meta.is_staged, meta.file_path.clone()));
+            untracked_keys.push((meta.is_staged, meta.file_path.clone(), forced));
         } else if meta.is_staged {
-            staged_paths.push(meta.file_path.clone());
+            if let Some(ref old) = meta.old_path {
+                push_unique_path(&mut staged_paths, &mut staged_seen, old);
+            }
+            push_unique_path(&mut staged_paths, &mut staged_seen, &meta.file_path);
             staged_status.insert(meta.file_path.clone(), meta.status.clone());
+            staged_items.push(TrackedFetchItem {
+                file_path: meta.file_path.clone(),
+                old_path: meta.old_path.clone(),
+                status: meta.status.clone(),
+            });
         } else {
-            unstaged_paths.push(meta.file_path.clone());
+            if let Some(ref old) = meta.old_path {
+                push_unique_path(&mut unstaged_paths, &mut unstaged_seen, old);
+            }
+            push_unique_path(&mut unstaged_paths, &mut unstaged_seen, &meta.file_path);
             unstaged_status.insert(meta.file_path.clone(), meta.status.clone());
+            unstaged_items.push(TrackedFetchItem {
+                file_path: meta.file_path.clone(),
+                old_path: meta.old_path.clone(),
+                status: meta.status.clone(),
+            });
         }
     }
 
@@ -286,7 +321,7 @@ fn fetch_diff_batch_items(
     };
 
     let mut process_tracked =
-        |paths: &[String],
+        |req_items: &[TrackedFetchItem],
          status_map: &HashMap<String, String>,
          is_staged: bool,
          res: Result<String, git_exec::GitError>| {
@@ -294,51 +329,92 @@ fn fetch_diff_batch_items(
                 Err(git_exec::GitError::Cancelled) => return Err(git_exec::GitError::Cancelled),
                 Err(e) => {
                     let err_msg = e.to_string();
-                    for p in paths {
+                    for item in req_items {
                         items.push(DiffBatchItem {
                             is_staged,
-                            file_path: p.clone(),
+                            file_path: item.file_path.clone(),
                             state: DiffLoadState::Error(err_msg.clone()),
                             diff: None,
                         });
                     }
                 }
                 Ok(raw) => {
-                    let mut parsed_map: HashMap<String, FileDiff> =
-                        if raw.len() > MAX_SINGLE_DIFF_BYTES && paths.len() == 1 {
-                            // Guard single pathological diff unless explicitly forced.
-                            if !force_large.contains(&(is_staged, paths[0].clone())) {
-                                items.push(DiffBatchItem {
-                                    is_staged,
-                                    file_path: paths[0].clone(),
-                                    state: DiffLoadState::TooLarge,
-                                    diff: None,
-                                });
-                                return Ok(());
+                    if raw.len() > MAX_SINGLE_DIFF_BYTES
+                        && req_items.len() == 1
+                        && !force_large.contains(&(is_staged, req_items[0].file_path.clone()))
+                    {
+                        items.push(DiffBatchItem {
+                            is_staged,
+                            file_path: req_items[0].file_path.clone(),
+                            state: DiffLoadState::TooLarge,
+                            diff: None,
+                        });
+                        return Ok(());
+                    }
+
+                    let mut parsed_vec = parse_side_by_side_diff(&raw, status_map, is_staged);
+                    let had_raw_output = !raw.trim().is_empty();
+                    let mut used = vec![false; parsed_vec.len()];
+
+                    for req in req_items {
+                        let matched_idx = parsed_vec
+                            .iter()
+                            .enumerate()
+                            .position(|(i, d)| !used[i] && d.file_path == req.file_path)
+                            .or_else(|| {
+                                let old = req.old_path.as_deref()?;
+                                parsed_vec.iter().enumerate().position(|(i, d)| {
+                                    !used[i] && d.old_path.as_deref() == Some(old)
+                                })
+                            })
+                            .or_else(|| {
+                                (req_items.len() == 1
+                                    && parsed_vec.len() == 1
+                                    && !used[0]
+                                    && had_raw_output)
+                                    .then_some(0)
+                            });
+
+                        if let Some(idx) = matched_idx {
+                            used[idx] = true;
+                            let mut d = std::mem::replace(
+                                &mut parsed_vec[idx],
+                                FileDiff::empty(String::new(), String::new(), is_staged),
+                            );
+                            if d.file_path != req.file_path {
+                                d.file_path = req.file_path.clone();
                             }
-                            parse_side_by_side_diff(&raw, status_map, is_staged)
-                                .into_iter()
-                                .map(|d| (d.file_path.clone(), d))
-                                .collect()
-                        } else {
-                            parse_side_by_side_diff(&raw, status_map, is_staged)
-                                .into_iter()
-                                .map(|d| (d.file_path.clone(), d))
-                                .collect()
-                        };
-                    for p in paths {
-                        if let Some(d) = parsed_map.remove(p) {
+                            if d.old_path.is_none() && req.old_path.is_some() {
+                                d.old_path = req.old_path.clone();
+                            }
+                            if d.status.is_empty() && !req.status.is_empty() {
+                                d.status = req.status.clone();
+                            }
                             let (state, diff) = classify_loaded_diff(d);
                             items.push(DiffBatchItem {
                                 is_staged,
-                                file_path: p.clone(),
+                                file_path: req.file_path.clone(),
                                 state,
                                 diff,
+                            });
+                        } else if had_raw_output && used.iter().any(|&u| !u) {
+                            // Never hide an unassociated diff header as `Empty`.
+                            items.push(DiffBatchItem {
+                                is_staged,
+                                file_path: req.file_path.clone(),
+                                state: DiffLoadState::Error(
+                                    t(
+                                        "No se pudo asociar la salida de diff de Git con este archivo.",
+                                        "Could not match Git diff output to this file.",
+                                    )
+                                    .to_string(),
+                                ),
+                                diff: None,
                             });
                         } else {
                             items.push(DiffBatchItem {
                                 is_staged,
-                                file_path: p.clone(),
+                                file_path: req.file_path.clone(),
                                 state: DiffLoadState::Empty,
                                 diff: None,
                             });
@@ -350,17 +426,17 @@ fn fetch_diff_batch_items(
         };
 
     if let Some(res) = u_res {
-        process_tracked(&unstaged_paths, &unstaged_status, false, res)?;
+        process_tracked(&unstaged_items, &unstaged_status, false, res)?;
     }
     if let Some(res) = s_res {
-        process_tracked(&staged_paths, &staged_status, true, res)?;
+        process_tracked(&staged_items, &staged_status, true, res)?;
     }
 
-    for (is_staged, path) in untracked_keys {
+    for (is_staged, path, allow_large) in untracked_keys {
         if cancel.is_some_and(git_exec::CancelToken::is_cancelled) {
             return Err(git_exec::GitError::Cancelled);
         }
-        match git::read_untracked_file_single(repo_path, &path) {
+        match git::read_untracked_file_single_with_limit(repo_path, &path, allow_large) {
             Some(uf) => {
                 let d = untracked_to_file_diff(&uf);
                 let (state, diff) = classify_loaded_diff(d);
@@ -451,7 +527,10 @@ impl GitDiffApp {
                 return;
             }
 
-            let (branches, remote_entries) = branch_res.unwrap_or_default();
+            let (branches, remote_entries, branch_error) = match branch_res {
+                Ok((b, r)) => (b, r, None),
+                Err(e) => (Vec::new(), Vec::new(), Some(e.to_string())),
+            };
             let remotes: Vec<String> = remote_entries.iter().map(|r| r.name.clone()).collect();
             let default_remote = if remotes.iter().any(|r| r == "origin") {
                 Some("origin".to_string())
@@ -515,7 +594,20 @@ impl GitDiffApp {
                                 .map(|it| (it.is_staged, it.file_path, it.state, it.diff))
                                 .collect(),
                             Err(git_exec::GitError::Cancelled) => return,
-                            Err(_) => Vec::new(),
+                            Err(e) => {
+                                let msg = e.to_string();
+                                file_metas
+                                    .iter()
+                                    .map(|m| {
+                                        (
+                                            m.is_staged,
+                                            m.file_path.clone(),
+                                            DiffLoadState::Error(msg.clone()),
+                                            None,
+                                        )
+                                    })
+                                    .collect()
+                            }
                         }
                     } else {
                         Vec::new()
@@ -532,23 +624,29 @@ impl GitDiffApp {
                         merge_state,
                         sync_status,
                         ignore_whitespace,
-                        error: None,
+                        error: branch_error,
                     }
                 }
                 Err(git_exec::GitError::Cancelled) => return,
-                Err(e) => RepoLoadResult {
-                    request_id,
-                    project_id,
-                    branch: "HEAD".to_string(),
-                    branches,
-                    files: Vec::new(),
-                    file_metas: Vec::new(),
-                    initial_diffs: Vec::new(),
-                    merge_state: RepoMergeState::default(),
-                    sync_status: git::BranchSyncStatus::default(),
-                    ignore_whitespace,
-                    error: Some(e.to_string()),
-                },
+                Err(e) => {
+                    let msg = match branch_error {
+                        Some(be) => format!("{} ({be})", e),
+                        None => e.to_string(),
+                    };
+                    RepoLoadResult {
+                        request_id,
+                        project_id,
+                        branch: "HEAD".to_string(),
+                        branches,
+                        files: Vec::new(),
+                        file_metas: Vec::new(),
+                        initial_diffs: Vec::new(),
+                        merge_state: RepoMergeState::default(),
+                        sync_status: git::BranchSyncStatus::default(),
+                        ignore_whitespace,
+                        error: Some(msg),
+                    }
+                }
             };
             if cancel.is_cancelled() {
                 return;
@@ -681,7 +779,8 @@ impl GitDiffApp {
             for item in res.items {
                 let key = (item.is_staged, item.file_path.clone());
                 self.changes.in_flight_diff_keys.remove(&key);
-                if let Some(diff) = item.diff {
+                self.changes.cache_evicted_keys.remove(&key);
+                let final_state = if let Some(diff) = item.diff {
                     let bytes = diff.estimated_heap_bytes();
                     let cache_key = DiffCacheKey {
                         project_id: res.project_id,
@@ -690,9 +789,34 @@ impl GitDiffApp {
                         is_staged: item.is_staged,
                         file_path: item.file_path,
                     };
-                    self.changes.diff_cache.insert(cache_key, diff, bytes);
-                }
-                self.changes.diff_load_states.insert(key, item.state);
+                    match self.changes.diff_cache.insert_tracked(cache_key, diff, bytes) {
+                        CacheInsertOutcome::Inserted { evicted } => {
+                            for ev in evicted {
+                                if ev.project_id == res.project_id
+                                    && ev.generation == res.generation
+                                    && ev.ignore_whitespace == res.ignore_whitespace
+                                {
+                                    let ev_key = (ev.is_staged, ev.file_path);
+                                    self.changes
+                                        .diff_load_states
+                                        .insert(ev_key.clone(), DiffLoadState::NotLoaded);
+                                    self.changes.cache_evicted_keys.insert(ev_key);
+                                }
+                            }
+                            item.state
+                        }
+                        CacheInsertOutcome::RejectedOversize => DiffLoadState::Error(
+                            t(
+                                "El diff supera el presupuesto máximo de la caché en memoria (32 MB).",
+                                "Diff exceeds the maximum in-memory cache budget (32 MB).",
+                            )
+                            .to_string(),
+                        ),
+                    }
+                } else {
+                    item.state
+                };
+                self.changes.diff_load_states.insert(key, final_state);
             }
         }
     }
@@ -877,6 +1001,7 @@ impl GitDiffApp {
             }
             DiffCardAction::LoadFullDiff { is_staged, path } => {
                 let key = (is_staged, path);
+                self.changes.cache_evicted_keys.remove(&key);
                 self.changes.force_load_large_files.insert(key.clone());
                 self.changes
                     .diff_load_states
@@ -885,6 +1010,7 @@ impl GitDiffApp {
             }
             DiffCardAction::RetryLoadDiff { is_staged, path } => {
                 let key = (is_staged, path);
+                self.changes.cache_evicted_keys.remove(&key);
                 self.changes
                     .diff_load_states
                     .insert(key.clone(), DiffLoadState::NotLoaded);
@@ -1356,6 +1482,7 @@ impl GitDiffApp {
             self.changes.diff_generation = self.changes.diff_generation.wrapping_add(1);
             self.changes.loaded_ignore_whitespace = res.ignore_whitespace;
             self.changes.diff_cache.clear();
+            self.changes.cache_evicted_keys.clear();
             self.changes.in_flight_diff_keys.clear();
             self.changes.pending_diff_requests.clear();
             self.changes.active_diff_batch_ids.clear();
@@ -1383,7 +1510,7 @@ impl GitDiffApp {
             }
             for (is_staged, file_path, state, diff_opt) in res.initial_diffs {
                 let key = (is_staged, file_path.clone());
-                if let Some(diff) = diff_opt {
+                let final_state = if let Some(diff) = diff_opt {
                     let bytes = diff.estimated_heap_bytes();
                     let cache_key = DiffCacheKey {
                         project_id: res.project_id,
@@ -1392,9 +1519,34 @@ impl GitDiffApp {
                         is_staged,
                         file_path,
                     };
-                    self.changes.diff_cache.insert(cache_key, diff, bytes);
-                }
-                self.changes.diff_load_states.insert(key, state);
+                    match self.changes.diff_cache.insert_tracked(cache_key, diff, bytes) {
+                        CacheInsertOutcome::Inserted { evicted } => {
+                            for ev in evicted {
+                                if ev.project_id == res.project_id
+                                    && ev.generation == self.changes.diff_generation
+                                    && ev.ignore_whitespace == res.ignore_whitespace
+                                {
+                                    let ev_key = (ev.is_staged, ev.file_path);
+                                    self.changes
+                                        .diff_load_states
+                                        .insert(ev_key.clone(), DiffLoadState::NotLoaded);
+                                    self.changes.cache_evicted_keys.insert(ev_key);
+                                }
+                            }
+                            state
+                        }
+                        CacheInsertOutcome::RejectedOversize => DiffLoadState::Error(
+                            t(
+                                "El diff supera el presupuesto máximo de la caché en memoria (32 MB).",
+                                "Diff exceeds the maximum in-memory cache budget (32 MB).",
+                            )
+                            .to_string(),
+                        ),
+                    }
+                } else {
+                    state
+                };
+                self.changes.diff_load_states.insert(key, final_state);
             }
             self.changes.working_file_metas = res.file_metas;
             self.conflicts.merge_state = res.merge_state;
@@ -1441,6 +1593,7 @@ impl GitDiffApp {
 
             self.search.cached_diff_counts_key = None;
             self.search.preview_cache.clear();
+            self.search.active_preview_fallback = None;
             self.search.in_flight_preview_key = None;
 
             if !self.search.query.trim().is_empty() {

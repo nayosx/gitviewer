@@ -374,3 +374,517 @@ fn prolonged_cache_stress_and_mutations_stay_bounded() {
     ];
     assert_eq!(states.len(), 7);
 }
+
+// =========================================================================
+// Etapa 3.1 — Mandatory 13 Regression Tests
+// =========================================================================
+
+#[test]
+fn regression_01_diff_with_spaces_in_filename_strips_trailing_tab() {
+    let (guard, repo) = TempDirGuard::new("reg01_spaces");
+    let rel = "my dir/file with spaces.txt";
+    fs::create_dir_all(guard.0.join("my dir")).unwrap();
+    fs::write(guard.0.join(rel), "line one\n").unwrap();
+    git::run_git(&repo, &["add", "."]).unwrap();
+    git::run_git(&repo, &["commit", "-m", "init"]).unwrap();
+
+    fs::write(guard.0.join(rel), "line one\nline two added\n").unwrap();
+    let raw = git::get_files_diff_batch_with_cancel(&repo, &[rel.to_string()], false, false, None)
+        .expect("batch diff");
+    assert!(!raw.trim().is_empty());
+
+    let parsed = parse_side_by_side_diff(&raw, &HashMap::new(), false);
+    assert_eq!(parsed.len(), 1);
+    assert_eq!(parsed[0].file_path, rel);
+    assert_eq!(parsed[0].additions, 1);
+    assert!(parsed[0].sbs_len() >= 1);
+
+    // Direct header parser check for trailing tab on unquoted path with spaces
+    assert_eq!(
+        crate::features::changes::parser::parse_diff_file_header_path(
+            "+++ b/my dir/file with spaces.txt\t",
+            "+++ "
+        ),
+        Some(rel.to_string())
+    );
+}
+
+#[test]
+fn regression_02_git_c_escaped_paths_in_parser_and_streaming_search() {
+    use crate::features::changes::parser::{
+        parse_diff_file_header_path, parse_diff_git_header_paths, unescape_git_c_path,
+    };
+
+    // Quotes, backslashes, octal UTF-8 ("café \"x\".rs")
+    let escaped = "\"caf\\303\\251 \\\"x\\\"\\\\dir.rs\"";
+    assert_eq!(unescape_git_c_path(escaped), "café \"x\"\\dir.rs");
+
+    let (old_p, new_p) =
+        parse_diff_git_header_paths("\"a/old\\tname.txt\" \"b/new\\303\\251 name.txt\"");
+    assert_eq!(old_p, "old\tname.txt");
+    assert_eq!(new_p, "newé name.txt");
+
+    assert_eq!(
+        parse_diff_file_header_path("+++ \"b/caf\\303\\251 \\\"x\\\".rs\"\t", "+++ "),
+        Some("café \"x\".rs".to_string())
+    );
+
+    // End-to-end streaming diff search with Unicode & spaces filename
+    let (guard, repo) = TempDirGuard::new("reg02_escaped");
+    let rel = "café \"nota\".txt";
+    fs::write(guard.0.join(rel), "before\n").unwrap();
+    git::run_git(&repo, &["add", "."]).unwrap();
+    git::run_git(&repo, &["commit", "-m", "init"]).unwrap();
+    fs::write(guard.0.join(rel), "before\nescaped_needle_hit\n").unwrap();
+
+    let summary = git::get_working_summary_with_cancel(&repo, false, None).expect("summary");
+    let opts = SearchOptions {
+        scope: SearchScope::DiffOnly,
+        ..Default::default()
+    };
+    let (res, counts) = search_in_working_diffs_streaming(
+        &repo,
+        &summary.files,
+        false,
+        "escaped_needle_hit",
+        &opts,
+        None,
+    );
+    assert_eq!(res.error, None);
+    assert_eq!(res.total_matches, 1);
+    assert_eq!(counts.get(&(false, rel.to_string())), Some(&1));
+}
+
+#[test]
+fn regression_03_pure_rename_preserves_old_path_and_non_empty_card() {
+    let (guard, repo) = TempDirGuard::new("reg03_pure_rename");
+    fs::write(guard.0.join("alpha.rs"), "pub fn alpha() -> i32 { 42 }\n").unwrap();
+    git::run_git(&repo, &["add", "."]).unwrap();
+    git::run_git(&repo, &["commit", "-m", "init"]).unwrap();
+
+    git::run_git(&repo, &["mv", "alpha.rs", "beta.rs"]).unwrap();
+    let summary = git::get_working_summary_with_cancel(&repo, false, None).expect("summary");
+    let metas = build_meta_from_working_summary(&summary);
+    let beta = metas
+        .iter()
+        .find(|m| m.is_staged && m.file_path == "beta.rs")
+        .expect("staged beta.rs meta");
+    assert_eq!(beta.status, "R");
+    assert_eq!(beta.old_path.as_deref(), Some("alpha.rs"));
+
+    let raw = git::get_files_diff_batch_with_cancel(
+        &repo,
+        &["alpha.rs".to_string(), "beta.rs".to_string()],
+        true,
+        false,
+        None,
+    )
+    .expect("rename batch diff");
+    let parsed = parse_side_by_side_diff(&raw, &HashMap::new(), true);
+    assert_eq!(parsed.len(), 1);
+    assert_eq!(parsed[0].file_path, "beta.rs");
+    assert_eq!(parsed[0].old_path.as_deref(), Some("alpha.rs"));
+    assert_eq!(parsed[0].status, "R");
+    assert!(parsed[0].sbs_len() >= 1);
+    assert!(parsed[0].unified_len() >= 1);
+}
+
+#[test]
+fn regression_04_rename_with_mod_and_rm_attaches_old_path_only_to_staged() {
+    let (guard, repo) = TempDirGuard::new("reg04_rename_rm");
+    let base = (0..20)
+        .map(|i| format!("pub fn keep_{i}() -> usize {{ {i} }}\n"))
+        .collect::<String>();
+    fs::write(guard.0.join("orig.rs"), &base).unwrap();
+    git::run_git(&repo, &["add", "."]).unwrap();
+    git::run_git(&repo, &["commit", "-m", "init"]).unwrap();
+
+    // Stage rename + content edit
+    git::run_git(&repo, &["mv", "orig.rs", "moved.rs"]).unwrap();
+    let staged_body = format!("{base}pub fn staged_edit() {{}}\n");
+    fs::write(guard.0.join("moved.rs"), &staged_body).unwrap();
+    git::stage_file(&repo, "moved.rs").unwrap();
+
+    // Further unstaged edit after staged rename -> status RM
+    let unstaged_body = format!("{staged_body}pub fn unstaged_edit() {{}}\n");
+    fs::write(guard.0.join("moved.rs"), &unstaged_body).unwrap();
+
+    let summary = git::get_working_summary_with_cancel(&repo, false, None).expect("summary");
+    let metas = build_meta_from_working_summary(&summary);
+    let staged_meta = metas
+        .iter()
+        .find(|m| m.is_staged && m.file_path == "moved.rs")
+        .expect("staged rename meta");
+    let unstaged_meta = metas
+        .iter()
+        .find(|m| !m.is_staged && m.file_path == "moved.rs")
+        .expect("unstaged mod meta");
+
+    assert_eq!(staged_meta.status, "R");
+    assert_eq!(staged_meta.old_path.as_deref(), Some("orig.rs"));
+    assert_eq!(unstaged_meta.status, "M");
+    assert_eq!(unstaged_meta.old_path, None);
+
+    let raw_s = git::get_files_diff_batch_with_cancel(
+        &repo,
+        &["orig.rs".to_string(), "moved.rs".to_string()],
+        true,
+        false,
+        None,
+    )
+    .expect("staged diff");
+    let parsed_s = parse_side_by_side_diff(&raw_s, &HashMap::new(), true);
+    assert_eq!(parsed_s.len(), 1);
+    assert_eq!(parsed_s[0].file_path, "moved.rs");
+    assert_eq!(parsed_s[0].old_path.as_deref(), Some("orig.rs"));
+    assert_eq!(parsed_s[0].additions, 1);
+
+    let raw_u =
+        git::get_files_diff_batch_with_cancel(&repo, &["moved.rs".to_string()], false, false, None)
+            .expect("unstaged diff");
+    let parsed_u = parse_side_by_side_diff(&raw_u, &HashMap::new(), false);
+    assert_eq!(parsed_u.len(), 1);
+    assert_eq!(parsed_u[0].file_path, "moved.rs");
+    assert_eq!(parsed_u[0].additions, 1);
+}
+
+#[test]
+fn regression_05_search_finds_match_after_64kb_on_same_line_and_reports_incomplete() {
+    use crate::features::search::engine::search_in_repo_cancellable;
+    use crate::git::executor::DEFAULT_MAX_STREAM_LINE_BYTES;
+
+    let (guard, repo) = TempDirGuard::new("reg05_past_64kb");
+    let pad = "a".repeat(DEFAULT_MAX_STREAM_LINE_BYTES + 2048);
+    let initial = "short line\n";
+    fs::write(guard.0.join("wide.txt"), initial).unwrap();
+    git::run_git(&repo, &["add", "."]).unwrap();
+    git::run_git(&repo, &["commit", "-m", "init"]).unwrap();
+
+    let updated = format!("{pad}MATCH_PAST_64KB_TOKEN end\n");
+    fs::write(guard.0.join("wide.txt"), &updated).unwrap();
+
+    let summary = git::get_working_summary_with_cancel(&repo, false, None).expect("summary");
+    let diff_opts = SearchOptions {
+        scope: SearchScope::DiffOnly,
+        ..Default::default()
+    };
+    let (diff_res, _) = search_in_working_diffs_streaming(
+        &repo,
+        &summary.files,
+        false,
+        "MATCH_PAST_64KB_TOKEN",
+        &diff_opts,
+        None,
+    );
+    assert_eq!(diff_res.error, None);
+    assert_eq!(diff_res.total_matches, 1);
+    assert!(!diff_res.cancelled);
+
+    // WholeRepo search via git grep must also find match after 64 KB
+    let repo_opts = SearchOptions {
+        scope: SearchScope::WholeRepo,
+        ..Default::default()
+    };
+    let repo_res = search_in_repo_cancellable(
+        &repo,
+        "MATCH_PAST_64KB_TOKEN",
+        &repo_opts,
+        &HashMap::new(),
+        None,
+    );
+    assert_eq!(repo_res.error, None);
+    assert_eq!(repo_res.total_matches, 1);
+
+    // Line exceeding the 4 MB streaming cap sets incomplete_notice explicitly
+    let huge = format!("{}\n", "z".repeat(4 * 1024 * 1024 + 1024));
+    fs::write(guard.0.join("huge_line.txt"), &huge).unwrap();
+    let summary2 = git::get_working_summary_with_cancel(&repo, false, None).expect("summary2");
+    let (inc_res, _) = search_in_working_diffs_streaming(
+        &repo,
+        &summary2.files,
+        false,
+        "MATCH_PAST_64KB_TOKEN",
+        &diff_opts,
+        None,
+    );
+    assert_eq!(inc_res.total_matches, 1);
+    assert!(
+        inc_res.incomplete_notice.is_some(),
+        "expected incomplete_notice for line > 4 MB"
+    );
+}
+
+#[test]
+fn regression_06_oversized_stream_line_preserves_next_line_byte_zero() {
+    use crate::git::executor::{GitCommandSpec, GitExecutor, GitOpKind};
+    use std::ops::ControlFlow;
+
+    let (guard, repo) = TempDirGuard::new("reg06_next_line");
+    let long_first = format!("{}END_LONG", "X".repeat(200));
+    let second = "NEXT_LINE_BYTE_ZERO";
+    let body = format!("{long_first}\n{second}\n");
+    fs::write(guard.0.join("lines.txt"), &body).unwrap();
+    git::run_git(&repo, &["add", "."]).unwrap();
+    git::run_git(&repo, &["commit", "-m", "init"]).unwrap();
+
+    let spec = GitCommandSpec::new(GitOpKind::Read)
+        .in_repo(&repo)
+        .args(["show", "HEAD:lines.txt"]);
+    let mut lines = Vec::new();
+    GitExecutor
+        .run_streaming_lines(&spec, None, 64, |bytes| {
+            lines.push(String::from_utf8_lossy(bytes).into_owned());
+            ControlFlow::Continue(())
+        })
+        .expect("stream lines");
+
+    assert_eq!(lines.len(), 2);
+    assert_eq!(lines[0].len(), 64);
+    assert!(lines[0].chars().all(|c| c == 'X'));
+    assert_eq!(lines[1], format!("{second}\n"));
+}
+
+#[test]
+fn regression_07_untracked_file_over_512kb_default_forced_and_search() {
+    let (guard, repo) = TempDirGuard::new("reg07_untracked_big");
+    fs::write(guard.0.join("seed.txt"), "seed\n").unwrap();
+    git::run_git(&repo, &["add", "."]).unwrap();
+    git::run_git(&repo, &["commit", "-m", "init"]).unwrap();
+
+    let rel = "big_untracked.txt";
+    let mut content = "0123456789abcdef\n".repeat(38_000); // ~646 KB > 512 KB
+    content.push_str("UNTRACKED_DEEP_NEEDLE_999\n");
+    assert!(content.len() > 512 * 1024);
+    fs::write(guard.0.join(rel), &content).unwrap();
+
+    // Default read marks too_large = true
+    let default_u =
+        git::status_diff::read_untracked_file_single(&repo, rel).expect("default untracked");
+    assert!(default_u.too_large);
+    assert!(default_u.content.is_empty());
+
+    // Forced read loads full content cleanly
+    let forced_u =
+        git::read_untracked_file_single_with_limit(&repo, rel, true).expect("forced untracked");
+    assert!(!forced_u.too_large);
+    assert!(forced_u.read_error.is_none());
+    assert!(forced_u.content.contains("UNTRACKED_DEEP_NEEDLE_999"));
+
+    // Streaming diff search finds match inside > 512 KB untracked file
+    let summary = git::get_working_summary_with_cancel(&repo, false, None).expect("summary");
+    let opts = SearchOptions {
+        scope: SearchScope::DiffOnly,
+        ..Default::default()
+    };
+    let (res, counts) = search_in_working_diffs_streaming(
+        &repo,
+        &summary.files,
+        false,
+        "UNTRACKED_DEEP_NEEDLE_999",
+        &opts,
+        None,
+    );
+    assert_eq!(res.error, None);
+    assert_eq!(res.total_matches, 1);
+    assert_eq!(counts.get(&(false, rel.to_string())), Some(&1));
+}
+
+#[test]
+fn regression_08_cache_insert_tracked_rejects_oversize_without_corrupting() {
+    use crate::cache::CacheInsertOutcome;
+
+    let mut cache: ByteLruCache<String, String> = ByteLruCache::new(100);
+    let ok = cache.insert_tracked("small".into(), "hello".into(), 40);
+    assert_eq!(ok, CacheInsertOutcome::Inserted { evicted: vec![] });
+    assert_eq!(cache.used_bytes(), 40);
+
+    let rejected = cache.insert_tracked("huge".into(), "x".repeat(200), 200);
+    assert_eq!(rejected, CacheInsertOutcome::RejectedOversize);
+    assert_eq!(cache.used_bytes(), 40);
+    assert_eq!(
+        cache.get(&"small".to_string()).map(String::as_str),
+        Some("hello")
+    );
+    assert!(cache.get(&"huge".to_string()).is_none());
+}
+
+#[test]
+fn regression_09_cache_eviction_tracking_prevents_reload_thrashing() {
+    use crate::cache::CacheInsertOutcome;
+    use std::collections::HashSet;
+
+    let mut cache: ByteLruCache<(bool, String), String> = ByteLruCache::new(100);
+    let mut evicted_keys: HashSet<(bool, String)> = HashSet::new();
+
+    let k1 = (false, "first.rs".to_string());
+    let k2 = (false, "second.rs".to_string());
+    assert_eq!(
+        cache.insert_tracked(k1.clone(), "a".into(), 60),
+        CacheInsertOutcome::Inserted { evicted: vec![] }
+    );
+    match cache.insert_tracked(k2.clone(), "b".into(), 60) {
+        CacheInsertOutcome::Inserted { evicted } => {
+            assert_eq!(evicted, vec![k1.clone()]);
+            for k in evicted {
+                evicted_keys.insert(k);
+            }
+        }
+        CacheInsertOutcome::RejectedOversize => panic!("expected eviction, not reject"),
+    }
+
+    assert!(evicted_keys.contains(&k1));
+    assert!(!evicted_keys.contains(&k2));
+    // Auto-loader gate must skip keys recorded in `evicted_keys` until explicit user retry clears it
+    assert!(!(!cache.contains_key(&k1) && !evicted_keys.contains(&k1)));
+    evicted_keys.remove(&k1);
+    assert!(!cache.contains_key(&k1) && !evicted_keys.contains(&k1));
+}
+
+#[test]
+fn regression_10_graph_pagination_invalidates_cleanly_on_ref_change() {
+    use crate::git::GraphBranchScope;
+    use std::collections::HashSet;
+
+    let (guard, repo) = TempDirGuard::new("reg10_graph_refs");
+    for i in 0..8 {
+        fs::write(guard.0.join("log.txt"), format!("commit {i}\n")).unwrap();
+        git::run_git(&repo, &["add", "."]).unwrap();
+        git::run_git(&repo, &["commit", "-m", &format!("c{i}")]).unwrap();
+    }
+
+    let page1 =
+        git::get_commit_graph_log_page(&repo, GraphBranchScope::All, 0, 4, None).expect("page 1");
+    assert!(!page1.invalidated_reset);
+    assert_eq!(page1.commits.len(), 4);
+    assert!(page1.has_more);
+
+    // Unchanged refs -> normal incremental append
+    let page2_ok = git::get_commit_graph_log_page(
+        &repo,
+        GraphBranchScope::All,
+        page1.commits.len(),
+        4,
+        page1.snapshot.as_ref(),
+    )
+    .expect("page 2 unchanged");
+    assert!(!page2_ok.invalidated_reset);
+    assert_eq!(page2_ok.commits.len(), 4);
+
+    // Now advance HEAD with a new commit before fetching page 2
+    fs::write(guard.0.join("log.txt"), "commit 8 new\n").unwrap();
+    git::run_git(&repo, &["add", "."]).unwrap();
+    git::run_git(&repo, &["commit", "-m", "c8"]).unwrap();
+
+    let page2_stale = git::get_commit_graph_log_page(
+        &repo,
+        GraphBranchScope::All,
+        page1.commits.len(),
+        4,
+        page1.snapshot.as_ref(),
+    )
+    .expect("page 2 after ref change");
+    assert!(page2_stale.invalidated_reset);
+    assert_eq!(page2_stale.commits.len(), 8);
+    let unique: HashSet<&str> = page2_stale
+        .commits
+        .iter()
+        .map(|c| c.full_hash.as_str())
+        .collect();
+    assert_eq!(unique.len(), 8, "zero duplicate commits after reset");
+    assert_eq!(page2_stale.commits[0].subject, "c8");
+}
+
+#[cfg(unix)]
+#[test]
+fn regression_11_cancel_streaming_process_with_zero_stdout_promptly() {
+    use crate::git::executor::{CancelToken, GitCommandSpec, GitError, GitExecutor, GitOpKind};
+    use std::ops::ControlFlow;
+    use std::time::{Duration, Instant};
+
+    let (_guard, repo) = TempDirGuard::new("reg11_cancel_silent");
+    let cancel = CancelToken::new();
+    let cancel_bg = cancel.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(120));
+        cancel_bg.cancel();
+    });
+
+    let spec = GitCommandSpec::new(GitOpKind::Read).in_repo(&repo).args([
+        "-c",
+        "alias.stall=!sleep 10",
+        "stall",
+    ]);
+    let started = Instant::now();
+    let res =
+        GitExecutor.run_streaming_lines_with_truncation(&spec, Some(&cancel), 4096, |_, _| {
+            ControlFlow::Continue(())
+        });
+    assert!(
+        matches!(res, Err(GitError::Cancelled)),
+        "expected Cancelled, got {res:?}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "cancel took too long: {:?}",
+        started.elapsed()
+    );
+}
+
+#[test]
+fn regression_12_executor_exit_errors_and_branch_loader_propagate() {
+    use crate::git::executor::{GitCommandSpec, GitError, GitExecutor, GitOpKind};
+    use std::ops::ControlFlow;
+
+    // Non-existent repo must propagate error in `load_repo_branches_and_remotes_fast`
+    let bogus =
+        std::env::temp_dir().join(format!("gitviewer_reg12_missing_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&bogus);
+    let err = git::load_repo_branches_and_remotes_fast(&bogus.to_string_lossy(), None);
+    assert!(err.is_err(), "expected error for invalid repo, got Ok");
+
+    // Streaming command returning fatal exit code with closed stdout surfaces GitError::Execution
+    let (_guard, repo) = TempDirGuard::new("reg12_stream_err");
+    let spec = GitCommandSpec::new(GitOpKind::Read).in_repo(&repo).args([
+        "cat-file",
+        "-e",
+        "refs/heads/does-not-exist",
+    ]);
+    let stream_res = GitExecutor
+        .run_streaming_lines_with_truncation(&spec, None, 4096, |_, _| ControlFlow::Continue(()));
+    assert!(
+        matches!(
+            stream_res,
+            Err(GitError::Execution {
+                exit_code: Some(128),
+                ..
+            })
+        ),
+        "expected Execution(128), got {stream_res:?}"
+    );
+
+    // Also verify run_cancellable surfaces execution error properly
+    let run_res = GitExecutor.run_cancellable(&spec, None);
+    assert!(matches!(run_res, Err(GitError::Execution { .. })));
+}
+
+#[test]
+fn regression_13_repo_switch_cancels_active_reads_and_rejects_stale_results() {
+    use crate::jobs::{MAX_CONCURRENT_READS, ReadSlot, TaskCoordinator};
+
+    let mut coord = TaskCoordinator::new(MAX_CONCURRENT_READS);
+    let (old_req, old_cancel) = coord.begin_read(ReadSlot::RepoLoad, 1);
+    let (old_graph_req, old_graph_cancel) = coord.begin_read(ReadSlot::GraphLoad, 1);
+    assert!(coord.is_read_current(ReadSlot::RepoLoad, old_req, Some(1), 1));
+    assert!(!old_cancel.is_cancelled());
+
+    // Switch project 1 -> project 2
+    coord.cancel_all_reads();
+    assert!(old_cancel.is_cancelled());
+    assert!(old_graph_cancel.is_cancelled());
+
+    let (new_req, new_cancel) = coord.begin_read(ReadSlot::RepoLoad, 2);
+    assert!(!new_cancel.is_cancelled());
+    assert!(!coord.is_read_current(ReadSlot::RepoLoad, old_req, Some(2), 1));
+    assert!(!coord.is_read_current(ReadSlot::GraphLoad, old_graph_req, Some(2), 1));
+    assert!(coord.is_read_current(ReadSlot::RepoLoad, new_req, Some(2), 2));
+}

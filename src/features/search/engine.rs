@@ -1,19 +1,23 @@
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::Read;
+use std::io::{BufRead, BufReader, Read};
 use std::ops::ControlFlow;
 use std::time::{Duration, Instant};
 
 #[cfg(test)]
 use crate::features::changes::parser::FileDiff;
-use crate::features::changes::parser::RowType;
-use crate::git::executor::{
-    CancelToken, DEFAULT_MAX_STREAM_LINE_BYTES, GitCommandSpec, GitError, GitExecutor, GitOpKind,
+use crate::features::changes::parser::{
+    RowType, parse_diff_file_header_path, parse_diff_git_header_paths, unescape_git_c_path,
 };
+use crate::git::executor::{CancelToken, GitCommandSpec, GitError, GitExecutor, GitOpKind};
 use crate::git::paths::{PathSecurityError, resolve_existing_repo_file};
+use crate::i18n;
 
 pub const MAX_SEARCH_RESULTS: usize = 500;
 pub const MAX_PREVIEW_BYTES: usize = 2 * 1024 * 1024;
+pub const SEARCH_MAX_STREAM_LINE_BYTES: usize = 4 * 1024 * 1024;
+const MAX_UNTRACKED_SEARCH_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_STORED_MATCH_LINE_CHARS: usize = 1024;
 const BINARY_SNIFF_BYTES: usize = 8192;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -502,6 +506,8 @@ pub struct TextSearchResults {
     pub total_matches: usize,
     pub total_files: usize,
     pub truncated: bool,
+    pub cancelled: bool,
+    pub incomplete_notice: Option<String>,
     pub elapsed_ms: u64,
     pub error: Option<String>,
 }
@@ -561,12 +567,12 @@ fn for_each_match_range(
         }
         let mut i = 0usize;
         while i + n_len <= tb.len() {
-            if tb[i..i + n_len].eq_ignore_ascii_case(nb) {
-                if !whole_word || passes_word_boundary(text, i, i + n_len) {
-                    on_match(i, i + n_len);
-                    i += n_len;
-                    continue;
-                }
+            if tb[i..i + n_len].eq_ignore_ascii_case(nb)
+                && (!whole_word || passes_word_boundary(text, i, i + n_len))
+            {
+                on_match(i, i + n_len);
+                i += n_len;
+                continue;
             }
             i += 1;
         }
@@ -785,16 +791,49 @@ fn parse_diff_hunk_start(line: &str) -> Option<(usize, usize)> {
     Some((l_num, r_num))
 }
 
-fn parse_diff_header_target(rest: &str) -> String {
-    if let Some(after_a) = rest.strip_prefix("a/")
-        && let Some((_old, new_path)) = after_a.rsplit_once(" b/")
-        && !new_path.is_empty()
-    {
-        return new_path.to_string();
+fn format_incomplete_notice(truncated_lines: usize, skipped_untracked: usize) -> Option<String> {
+    if truncated_lines == 0 && skipped_untracked == 0 {
+        return None;
     }
-    rest.rsplit_once(" b/")
-        .map(|(_, s)| s.to_string())
-        .unwrap_or_else(|| rest.to_string())
+    let is_es = i18n::is_es();
+    let mut parts = Vec::new();
+    if truncated_lines > 0 {
+        if is_es {
+            parts.push(format!(
+                "{truncated_lines} línea(s) > 4 MB escaneada(s) parcialmente"
+            ));
+        } else {
+            parts.push(format!(
+                "{truncated_lines} line(s) > 4 MB partially scanned"
+            ));
+        }
+    }
+    if skipped_untracked > 0 {
+        if is_es {
+            parts.push(format!(
+                "{skipped_untracked} archivo(s) sin seguimiento omitido(s) (> 16 MB o ilegibles)"
+            ));
+        } else {
+            parts.push(format!(
+                "{skipped_untracked} untracked file(s) skipped (> 16 MB or unreadable)"
+            ));
+        }
+    }
+    Some(parts.join(" · "))
+}
+
+fn compact_match_line(line: &str, needle: &str, case_sensitive: bool, whole_word: bool) -> String {
+    if line.len() <= MAX_STORED_MATCH_LINE_CHARS {
+        line.to_string()
+    } else {
+        build_centered_snippet(
+            line,
+            needle,
+            case_sensitive,
+            whole_word,
+            MAX_STORED_MATCH_LINE_CHARS,
+        )
+    }
 }
 
 /// Streams `git diff` (unstaged), `git diff --cached` (staged), and untracked files
@@ -840,8 +879,11 @@ pub fn search_in_working_diffs_streaming(
         }
     }
 
+    let mut truncated_lines = 0usize;
+    let mut skipped_untracked = 0usize;
+
     let mut stream_one = |staged: bool| -> Result<(), GitError> {
-        let mut args = vec!["-c", "core.quotepath=false", "diff"];
+        let mut args = vec!["-c", "core.quotepath=false", "diff", "-M", "-C"];
         if staged {
             args.push("--cached");
         }
@@ -860,16 +902,17 @@ pub fn search_in_working_diffs_streaming(
         let mut right_line = 0usize;
         let mut group_idx: Option<usize> = None;
 
-        GitExecutor.run_streaming_lines(
+        GitExecutor.run_streaming_lines_with_truncation(
             &spec,
             cancel,
-            DEFAULT_MAX_STREAM_LINE_BYTES,
-            |line_bytes| {
+            SEARCH_MAX_STREAM_LINE_BYTES,
+            |line_bytes, line_truncated| {
                 let raw = String::from_utf8_lossy(line_bytes);
                 let line = raw.trim_end_matches(['\r', '\n']);
 
                 if let Some(rest) = line.strip_prefix("diff --git ") {
-                    cur_file = parse_diff_header_target(rest);
+                    let (_, new_path) = parse_diff_git_header_paths(rest);
+                    cur_file = new_path;
                     cur_excluded = exclude.is_excluded(&cur_file);
                     cur_binary = false;
                     group_idx = None;
@@ -886,9 +929,23 @@ pub fn search_in_working_diffs_streaming(
                     cur_binary = true;
                     return ControlFlow::Continue(());
                 }
-                if let Some(plus_path) = line.strip_prefix("+++ b/") {
-                    if !plus_path.is_empty() && plus_path != cur_file {
-                        cur_file = plus_path.to_string();
+                if let Some(rt) = line.strip_prefix("rename to ") {
+                    cur_file = unescape_git_c_path(rt);
+                    cur_excluded = exclude.is_excluded(&cur_file);
+                    group_idx = None;
+                    return ControlFlow::Continue(());
+                }
+                if let Some(ct) = line.strip_prefix("copy to ") {
+                    cur_file = unescape_git_c_path(ct);
+                    cur_excluded = exclude.is_excluded(&cur_file);
+                    group_idx = None;
+                    return ControlFlow::Continue(());
+                }
+                if line.starts_with("+++ ") {
+                    if let Some(plus_path) = parse_diff_file_header_path(line, "+++ ")
+                        && plus_path != cur_file
+                    {
+                        cur_file = plus_path;
                         cur_excluded = exclude.is_excluded(&cur_file);
                         group_idx = None;
                     }
@@ -903,11 +960,12 @@ pub fn search_in_working_diffs_streaming(
                 }
                 if line.starts_with("index ")
                     || line.starts_with("--- ")
-                    || line.starts_with("+++ ")
                     || line.starts_with("new file mode")
                     || line.starts_with("deleted file mode")
-                    || line.starts_with("rename ")
+                    || line.starts_with("rename from ")
+                    || line.starts_with("copy from ")
                     || line.starts_with("similarity ")
+                    || line.starts_with("dissimilarity ")
                     || line.starts_with("old mode")
                     || line.starts_with("new mode")
                 {
@@ -930,6 +988,10 @@ pub fn search_in_working_diffs_streaming(
                 } else {
                     return ControlFlow::Continue(());
                 };
+
+                if line_truncated {
+                    truncated_lines += 1;
+                }
 
                 match options.diff_line_filter {
                     DiffLineFilter::All => {}
@@ -974,7 +1036,12 @@ pub fn search_in_working_diffs_streaming(
                     line_number: line_num,
                     column: Some(first_col),
                     origin,
-                    line_text: text.to_string(),
+                    line_text: compact_match_line(
+                        text,
+                        trimmed_query,
+                        options.case_sensitive,
+                        options.whole_word,
+                    ),
                 };
                 if let Some(idx) = group_idx {
                     results.groups[idx].matches.push(item);
@@ -1002,6 +1069,7 @@ pub fn search_in_working_diffs_streaming(
                 results.groups.clear();
                 results.total_matches = 0;
                 results.truncated = false;
+                results.cancelled = true;
                 per_file_counts.clear();
                 results.elapsed_ms = started.elapsed().as_millis() as u64;
                 return (results, per_file_counts);
@@ -1016,6 +1084,7 @@ pub fn search_in_working_diffs_streaming(
                 results.groups.clear();
                 results.total_matches = 0;
                 results.truncated = false;
+                results.cancelled = true;
                 per_file_counts.clear();
                 results.elapsed_ms = started.elapsed().as_millis() as u64;
                 return (results, per_file_counts);
@@ -1029,80 +1098,140 @@ pub fn search_in_working_diffs_streaming(
     }
 
     if options.diff_line_filter != DiffLineFilter::DeletedOnly && !untracked_paths.is_empty() {
-        let canon_root = crate::git::paths::canonicalize_repo_root(repo_path).ok();
-        if let Some(root) = canon_root {
-            for rel_path in untracked_paths {
-                if cancel.is_some_and(CancelToken::is_cancelled) {
-                    results.groups.clear();
-                    results.total_matches = 0;
-                    results.truncated = false;
-                    per_file_counts.clear();
-                    break;
+        let canon_root = crate::git::paths::canonicalize_repo_root(repo_path);
+        match canon_root {
+            Err(e) => {
+                if results.error.is_none() {
+                    results.error = Some(e.to_string());
                 }
-                let Ok(full) =
-                    crate::git::paths::resolve_existing_repo_file_with_root(&root, &rel_path)
-                else {
-                    continue;
-                };
-                let Ok(file) = File::open(&full) else {
-                    continue;
-                };
-                let mut buf = Vec::new();
-                if file.take(512 * 1024 + 1).read_to_end(&mut buf).is_err() {
-                    continue;
-                }
-                if buf.len() > 512 * 1024 || buf[..buf.len().min(BINARY_SNIFF_BYTES)].contains(&0u8)
-                {
-                    continue;
-                }
-                let text = String::from_utf8_lossy(&buf);
-                let mut group_idx: Option<usize> = None;
-                for (i, line) in text.lines().enumerate() {
-                    let line = line.trim_end_matches('\r');
-                    let ranges = find_match_ranges(
-                        line,
-                        trimmed_query,
-                        options.case_sensitive,
-                        options.whole_word,
-                    );
-                    if ranges.is_empty() {
-                        continue;
+                skipped_untracked += untracked_paths.len();
+            }
+            Ok(root) => {
+                for rel_path in untracked_paths {
+                    if cancel.is_some_and(CancelToken::is_cancelled) {
+                        results.groups.clear();
+                        results.total_matches = 0;
+                        results.truncated = false;
+                        results.cancelled = true;
+                        per_file_counts.clear();
+                        break;
                     }
-                    *per_file_counts
-                        .entry((false, rel_path.clone()))
-                        .or_insert(0) += ranges.len();
-                    if results.total_matches >= MAX_SEARCH_RESULTS {
-                        results.truncated = true;
+                    let Ok(full) =
+                        crate::git::paths::resolve_existing_repo_file_with_root(&root, &rel_path)
+                    else {
+                        skipped_untracked += 1;
                         continue;
-                    }
-                    let first_col = line[..ranges[0].0].chars().count() + 1;
-                    let item = TextSearchMatch {
-                        file_path: rel_path.clone(),
-                        is_staged: false,
-                        in_diff: true,
-                        line_number: Some(i + 1),
-                        column: Some(first_col),
-                        origin: MatchOrigin::DiffAdd,
-                        line_text: line.to_string(),
                     };
-                    if let Some(idx) = group_idx {
-                        results.groups[idx].matches.push(item);
-                    } else {
-                        let idx = results.groups.len();
-                        group_idx = Some(idx);
-                        results.groups.push(FileSearchGroup {
-                            file_path: rel_path.clone(),
-                            is_staged: false,
-                            in_diff: true,
-                            matches: vec![item],
-                        });
+                    let Ok(mut file) = File::open(&full) else {
+                        skipped_untracked += 1;
+                        continue;
+                    };
+                    let file_len = file.metadata().map(|m| m.len()).unwrap_or(0);
+                    if file_len > MAX_UNTRACKED_SEARCH_BYTES {
+                        skipped_untracked += 1;
+                        continue;
                     }
-                    results.total_matches += 1;
+                    // Sniff first 8 KB for binary bytes without buffering the entire file.
+                    let mut sniff = [0u8; BINARY_SNIFF_BYTES];
+                    let Ok(sniff_n) = file.read(&mut sniff) else {
+                        skipped_untracked += 1;
+                        continue;
+                    };
+                    if sniff[..sniff_n].contains(&0u8) {
+                        continue;
+                    }
+                    if std::io::Seek::seek(&mut file, std::io::SeekFrom::Start(0)).is_err() {
+                        skipped_untracked += 1;
+                        continue;
+                    }
+
+                    let mut reader = BufReader::new(file);
+                    let mut line_buf = Vec::new();
+                    let mut line_idx = 0usize;
+                    let mut group_idx: Option<usize> = None;
+
+                    loop {
+                        if cancel.is_some_and(CancelToken::is_cancelled) {
+                            results.groups.clear();
+                            results.total_matches = 0;
+                            results.truncated = false;
+                            results.cancelled = true;
+                            per_file_counts.clear();
+                            break;
+                        }
+                        line_buf.clear();
+                        match reader.read_until(b'\n', &mut line_buf) {
+                            Ok(0) => break,
+                            Ok(_) => {
+                                line_idx += 1;
+                                if line_buf.len() > SEARCH_MAX_STREAM_LINE_BYTES {
+                                    line_buf.truncate(SEARCH_MAX_STREAM_LINE_BYTES);
+                                    truncated_lines += 1;
+                                }
+                                let raw = String::from_utf8_lossy(&line_buf);
+                                let line = raw.trim_end_matches(['\r', '\n']);
+                                let ranges = find_match_ranges(
+                                    line,
+                                    trimmed_query,
+                                    options.case_sensitive,
+                                    options.whole_word,
+                                );
+                                if ranges.is_empty() {
+                                    continue;
+                                }
+                                *per_file_counts
+                                    .entry((false, rel_path.clone()))
+                                    .or_insert(0) += ranges.len();
+                                if results.total_matches >= MAX_SEARCH_RESULTS {
+                                    results.truncated = true;
+                                    continue;
+                                }
+                                let first_col = line[..ranges[0].0].chars().count() + 1;
+                                let item = TextSearchMatch {
+                                    file_path: rel_path.clone(),
+                                    is_staged: false,
+                                    in_diff: true,
+                                    line_number: Some(line_idx),
+                                    column: Some(first_col),
+                                    origin: MatchOrigin::DiffAdd,
+                                    line_text: compact_match_line(
+                                        line,
+                                        trimmed_query,
+                                        options.case_sensitive,
+                                        options.whole_word,
+                                    ),
+                                };
+                                if let Some(idx) = group_idx {
+                                    results.groups[idx].matches.push(item);
+                                } else {
+                                    let idx = results.groups.len();
+                                    group_idx = Some(idx);
+                                    results.groups.push(FileSearchGroup {
+                                        file_path: rel_path.clone(),
+                                        is_staged: false,
+                                        in_diff: true,
+                                        matches: vec![item],
+                                    });
+                                }
+                                results.total_matches += 1;
+                            }
+                            Err(_) => {
+                                skipped_untracked += 1;
+                                break;
+                            }
+                        }
+                    }
+                    if results.cancelled {
+                        break;
+                    }
                 }
             }
         }
     }
 
+    if !results.cancelled {
+        results.incomplete_notice = format_incomplete_notice(truncated_lines, skipped_untracked);
+    }
     results.total_files = results.groups.len();
     results.elapsed_ms = started.elapsed().as_millis() as u64;
     (results, per_file_counts)
@@ -1184,11 +1313,12 @@ pub fn search_in_repo_cancellable(
         .timeout(Duration::from_secs(30));
 
     let mut group_map: HashMap<String, usize> = HashMap::new();
-    let stream_res = GitExecutor.run_streaming_lines(
+    let mut truncated_lines = 0usize;
+    let stream_res = GitExecutor.run_streaming_lines_with_truncation(
         &spec,
         cancel,
-        DEFAULT_MAX_STREAM_LINE_BYTES,
-        |line_bytes| {
+        SEARCH_MAX_STREAM_LINE_BYTES,
+        |line_bytes, line_truncated| {
             let line_str = String::from_utf8_lossy(line_bytes);
             let Some((file_path, line_num, col_num, line_text)) = parse_git_grep_z_line(&line_str)
             else {
@@ -1197,6 +1327,10 @@ pub fn search_in_repo_cancellable(
 
             if exclude.is_excluded(&file_path) {
                 return ControlFlow::Continue(());
+            }
+
+            if line_truncated {
+                truncated_lines += 1;
             }
 
             if results.total_matches >= MAX_SEARCH_RESULTS {
@@ -1213,7 +1347,12 @@ pub fn search_in_repo_cancellable(
                 line_number: Some(line_num),
                 column: Some(col_num),
                 origin: MatchOrigin::RepoFile,
-                line_text,
+                line_text: compact_match_line(
+                    &line_text,
+                    trimmed_query,
+                    options.case_sensitive,
+                    options.whole_word,
+                ),
             };
 
             if let Some(&idx) = group_map.get(&file_path) {
@@ -1234,11 +1373,14 @@ pub fn search_in_repo_cancellable(
     );
 
     match stream_res {
-        Ok(_) => {}
+        Ok(_) => {
+            results.incomplete_notice = format_incomplete_notice(truncated_lines, 0);
+        }
         Err(GitError::Cancelled) => {
             results.groups.clear();
             results.total_matches = 0;
             results.truncated = false;
+            results.cancelled = true;
         }
         Err(err) => {
             results.error = Some(err.to_string());

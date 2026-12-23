@@ -114,12 +114,14 @@ pub(crate) struct BranchListResult {
     pub(crate) catalog: Result<BranchCatalog, String>,
 }
 
+pub(crate) type ForceDeleteOffer = (String, Option<(String, String)>, bool);
+
 pub(crate) struct BranchActionResult {
     pub(crate) project_id: i64,
     pub(crate) success_toast: Option<String>,
     pub(crate) error: Option<String>,
     pub(crate) fallback_command: Option<String>,
-    pub(crate) offer_force_delete: Option<(String, Option<(String, String)>, bool)>,
+    pub(crate) offer_force_delete: Option<ForceDeleteOffer>,
     pub(crate) refresh_repo: bool,
     pub(crate) refresh_branches: bool,
     pub(crate) open_conflict_resolver: bool,

@@ -106,6 +106,7 @@ impl GitDiffApp {
         self.search.collapsed_groups.clear();
         self.search.active_match_idx = None;
         self.search.preview_cache.clear();
+        self.search.active_preview_fallback = None;
         self.search.pending_scroll_preview_line = None;
     }
 
@@ -277,20 +278,20 @@ impl GitDiffApp {
     }
 
     pub(crate) fn tick_pending_text_search(&mut self, ctx: &egui::Context, now: Instant) {
-        if let Some(at) = self.search.pending_at {
-            if now >= at {
-                self.search.pending_at = None;
-                self.execute_text_search(ctx);
-            }
+        if let Some(at) = self.search.pending_at
+            && now >= at
+        {
+            self.search.pending_at = None;
+            self.execute_text_search(ctx);
         }
-        if let Some(at) = self.search.pending_save_exclude_at {
-            if now >= at {
-                self.search.pending_save_exclude_at = None;
-                let _ = self.db.save_search_exclude(
-                    &self.settings.search_exclude_patterns,
-                    self.settings.search_exclude_enabled,
-                );
-            }
+        if let Some(at) = self.search.pending_save_exclude_at
+            && now >= at
+        {
+            self.search.pending_save_exclude_at = None;
+            let _ = self.db.save_search_exclude(
+                &self.settings.search_exclude_patterns,
+                self.settings.search_exclude_enabled,
+            );
         }
     }
 
@@ -361,7 +362,13 @@ impl GitDiffApp {
         };
 
         let cache_key = (project_id, self.changes.diff_generation, file_path.clone());
-        if self.search.preview_cache.get(&cache_key).is_some() {
+        if self.search.preview_cache.get(&cache_key).is_some()
+            || self
+                .search
+                .active_preview_fallback
+                .as_ref()
+                .is_some_and(|(k, _)| k == &cache_key)
+        {
             if scroll_to_match {
                 self.search.pending_scroll_preview_line = Some(line_number.unwrap_or(1));
             }
@@ -425,9 +432,17 @@ impl GitDiffApp {
                     res.diff_generation,
                     res.data.rel_path.clone(),
                 );
-                self.search
+                let arc = Arc::new(res.data);
+                if self
+                    .search
                     .preview_cache
-                    .insert(key, Arc::new(res.data), bytes);
+                    .insert(key.clone(), arc.clone(), bytes)
+                {
+                    self.search.active_preview_fallback = None;
+                } else {
+                    // Retain oversize active preview without triggering an infinite reload loop.
+                    self.search.active_preview_fallback = Some((key, arc));
+                }
             }
             if let Some(line) = res.scroll_to_line {
                 self.search.pending_scroll_preview_line = Some(line);
@@ -474,10 +489,9 @@ impl GitDiffApp {
         if let Some(pos) = filtered.iter().position(|&idx| {
             let d = &self.changes.working_file_metas[idx];
             d.is_staged == is_staged && d.file_path == file_path
-        }) {
-            if pos >= self.changes.visible_working_count {
-                self.changes.visible_working_count = pos + 1;
-            }
+        }) && pos >= self.changes.visible_working_count
+        {
+            self.changes.visible_working_count = pos + 1;
         }
         self.changes.pending_scroll_to_file = Some(key);
     }

@@ -123,37 +123,149 @@ pub fn get_commit_log(
     ))
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct GraphRefSnapshot {
+    pub(crate) head_hash: String,
+    pub(crate) fingerprint: u64,
+}
+
+pub(crate) struct GraphPageFetch {
+    pub(crate) commits: Vec<LogCommit>,
+    pub(crate) has_more: bool,
+    pub(crate) snapshot: Option<GraphRefSnapshot>,
+    pub(crate) invalidated_reset: bool,
+}
+
+fn fnv1a_update(hash: &mut u64, bytes: &[u8]) {
+    for &b in bytes {
+        *hash ^= u64::from(b);
+        *hash = hash.wrapping_mul(0x1000_0000_01b3);
+    }
+}
+
+/// Computes a deterministic snapshot of HEAD and scope-relevant refs in a single `show-ref --head`.
+/// Returns `Ok(None)` for unborn repos (0 commits) and `Err` for invalid/corrupt repos.
+pub(crate) fn compute_graph_refs_snapshot(
+    repo_path: &str,
+    scope: GraphBranchScope,
+) -> Result<Option<GraphRefSnapshot>, String> {
+    use crate::git::executor::GitError;
+
+    let spec = GitCommandSpec::new(GitOpKind::Read)
+        .in_repo(repo_path)
+        .c_locale(true)
+        .args(["show-ref", "--head"]);
+
+    let stdout = match GitExecutor.run(&spec) {
+        Ok(out) => out.stdout,
+        Err(GitError::Execution {
+            exit_code: Some(1), ..
+        }) => {
+            if crate::git::runner::run_git_c_locale(
+                repo_path,
+                &["rev-parse", "--is-inside-work-tree"],
+            )
+            .is_ok()
+            {
+                return Ok(None);
+            }
+            return Err("No es un repositorio Git válido.".to_string());
+        }
+        Err(err) => return Err(err.to_string()),
+    };
+
+    let mut head_hash: Option<String> = None;
+    let mut relevant: Vec<(&str, &str)> = Vec::new();
+    for line in stdout.lines() {
+        let Some((hash, refname)) = line.split_once(' ') else {
+            continue;
+        };
+        let hash = hash.trim();
+        let refname = refname.trim();
+        if hash.is_empty() || refname.is_empty() {
+            continue;
+        }
+        if refname == "HEAD" {
+            head_hash = Some(hash.to_string());
+        }
+        let include = match scope {
+            GraphBranchScope::CurrentOnly => refname == "HEAD",
+            GraphBranchScope::LocalOnly => {
+                refname == "HEAD"
+                    || refname.starts_with("refs/heads/")
+                    || refname.starts_with("refs/tags/")
+            }
+            GraphBranchScope::All => true,
+        };
+        if include {
+            relevant.push((refname, hash));
+        }
+    }
+
+    let Some(head_hash) = head_hash else {
+        if crate::git::runner::run_git_c_locale(repo_path, &["rev-parse", "--is-inside-work-tree"])
+            .is_ok()
+        {
+            return Ok(None);
+        }
+        return Err("No se pudo resolver HEAD en el repositorio.".to_string());
+    };
+
+    relevant.sort_unstable();
+    let mut fingerprint = 0xcbf2_9ce4_8422_2325u64;
+    for (refname, hash) in relevant {
+        fnv1a_update(&mut fingerprint, refname.as_bytes());
+        fnv1a_update(&mut fingerprint, b"\0");
+        fnv1a_update(&mut fingerprint, hash.as_bytes());
+        fnv1a_update(&mut fingerprint, b"\n");
+    }
+
+    Ok(Some(GraphRefSnapshot {
+        head_hash,
+        fingerprint,
+    }))
+}
+
 #[cfg(test)]
 pub fn get_commit_graph_log(
     repo_path: &str,
     scope: GraphBranchScope,
     limit: usize,
 ) -> Result<(Vec<LogCommit>, bool), String> {
-    let (commits, has_more, _head_hash) =
-        get_commit_graph_log_page(repo_path, scope, 0, limit, None)?;
-    Ok((commits, has_more))
+    let page = get_commit_graph_log_page(repo_path, scope, 0, limit, None)?;
+    Ok((page.commits, page.has_more))
 }
 
-/// Loads a page of graph commits using a single `rev-parse --verify HEAD` check (or reusing
-/// `known_head_hash` on incremental pagination, cutting graph fetches down to 1 Git process).
-pub fn get_commit_graph_log_page(
+/// Loads a page of graph commits guarded by a `show-ref --head` snapshot.
+/// When `skip > 0` and refs changed since `expected_snapshot`, transparently reloads from
+/// `skip = 0` with `limit = skip + limit` and sets `invalidated_reset = true` so callers never
+/// append shifted commits (zero duplicates or omissions).
+pub(crate) fn get_commit_graph_log_page(
     repo_path: &str,
     scope: GraphBranchScope,
     skip: usize,
     limit: usize,
-    known_head_hash: Option<&str>,
-) -> Result<(Vec<LogCommit>, bool, Option<String>), String> {
-    let head_hash = match known_head_hash {
-        Some(h) => Some(h.to_string()),
-        None => resolve_head_hash_checked(repo_path)?,
-    };
-    let Some(head_str) = head_hash.as_deref() else {
-        return Ok((Vec::new(), false, None));
+    expected_snapshot: Option<&GraphRefSnapshot>,
+) -> Result<GraphPageFetch, String> {
+    let Some(snapshot) = compute_graph_refs_snapshot(repo_path, scope)? else {
+        return Ok(GraphPageFetch {
+            commits: Vec::new(),
+            has_more: false,
+            snapshot: None,
+            invalidated_reset: skip > 0,
+        });
     };
 
-    let limit = limit.clamp(1, 1000);
-    let limit_arg = format!("{}", limit + 1);
-    let skip_arg = format!("--skip={skip}");
+    let invalidated_reset = skip > 0 && expected_snapshot != Some(&snapshot);
+    let effective_skip = if invalidated_reset { 0 } else { skip };
+    let effective_limit = if invalidated_reset {
+        skip.saturating_add(limit).clamp(1, 1000)
+    } else {
+        limit.clamp(1, 1000)
+    };
+
+    let limit_arg = format!("{}", effective_limit + 1);
+    let skip_arg = format!("--skip={effective_skip}");
     let mut args: Vec<&str> = vec!["log", "--topo-order", "--decorate=full"];
     match scope {
         GraphBranchScope::All => args.push("--all"),
@@ -163,7 +275,7 @@ pub fn get_commit_graph_log_page(
         }
         GraphBranchScope::CurrentOnly => {}
     }
-    if skip > 0 {
+    if effective_skip > 0 {
         args.push(&skip_arg);
     }
     args.extend([
@@ -174,9 +286,19 @@ pub fn get_commit_graph_log_page(
     ]);
 
     let out = run_git(repo_path, &args)?;
-    let (commits, has_more) =
-        parse_commit_log_output_with_head(&out, skip, limit, Some(head_str), false);
-    Ok((commits, has_more, head_hash))
+    let (commits, has_more) = parse_commit_log_output_with_head(
+        &out,
+        effective_skip,
+        effective_limit,
+        Some(&snapshot.head_hash),
+        false,
+    );
+    Ok(GraphPageFetch {
+        commits,
+        has_more,
+        snapshot: Some(snapshot),
+        invalidated_reset,
+    })
 }
 
 /// Loads commit metadata (`diff-tree --name-status`, `diff-tree --numstat`, and

@@ -15,6 +15,7 @@ use crate::git::runner::{run_git_c_locale, run_git_literal_pathspecs};
 use crate::i18n::t;
 
 const MAX_UNTRACKED_BYTES: u64 = 512 * 1024;
+pub const MAX_FORCED_UNTRACKED_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_AUTO_UNTRACKED_FILES: usize = 60;
 const DIFF_BATCH_MAX_PATHS: usize = 32;
 const DIFF_BATCH_MAX_ARG_BYTES: usize = 16 * 1024;
@@ -48,6 +49,14 @@ pub fn validate_single_repo(dir_str: &str) -> Result<(String, String), String> {
 }
 
 fn read_untracked_file(canon_repo: &Path, rel_path: &str) -> Option<UntrackedFile> {
+    read_untracked_file_with_limit(canon_repo, rel_path, false)
+}
+
+fn read_untracked_file_with_limit(
+    canon_repo: &Path,
+    rel_path: &str,
+    allow_large: bool,
+) -> Option<UntrackedFile> {
     let full_path = match resolve_existing_repo_file_with_root(canon_repo, rel_path) {
         Ok(p) => p,
         Err(PathSecurityError::NotFound) | Err(PathSecurityError::NotAFile) => return None,
@@ -79,7 +88,28 @@ fn read_untracked_file(canon_repo: &Path, rel_path: &str) -> Option<UntrackedFil
     if !meta.is_file() {
         return None;
     }
-    if meta.len() > MAX_UNTRACKED_BYTES {
+    let limit = if allow_large {
+        MAX_FORCED_UNTRACKED_BYTES
+    } else {
+        MAX_UNTRACKED_BYTES
+    };
+    if meta.len() > limit {
+        if allow_large {
+            return Some(UntrackedFile {
+                path: rel_path.to_string(),
+                content: String::new(),
+                too_large: false,
+                is_binary: false,
+                skipped_limit: false,
+                read_error: Some(
+                    t(
+                        "El archivo supera el límite máximo de seguridad de 16 MB para vista previa.",
+                        "File exceeds the 16 MB hard safety limit for preview.",
+                    )
+                    .to_string(),
+                ),
+            });
+        }
         return Some(UntrackedFile {
             path: rel_path.to_string(),
             content: String::new(),
@@ -292,12 +322,22 @@ pub fn get_working_summary_with_cancel(
                     "-c",
                     "core.quotepath=false",
                     "diff",
+                    "-M",
+                    "-C",
                     "--numstat",
                     "-z",
                     "-w",
                 ]
             } else {
-                &["-c", "core.quotepath=false", "diff", "--numstat", "-z"]
+                &[
+                    "-c",
+                    "core.quotepath=false",
+                    "diff",
+                    "-M",
+                    "-C",
+                    "--numstat",
+                    "-z",
+                ]
             };
             let s_args: &[&str] = if ignore_whitespace {
                 &[
@@ -305,6 +345,8 @@ pub fn get_working_summary_with_cancel(
                     "core.quotepath=false",
                     "diff",
                     "--cached",
+                    "-M",
+                    "-C",
                     "--numstat",
                     "-z",
                     "-w",
@@ -315,6 +357,8 @@ pub fn get_working_summary_with_cancel(
                     "core.quotepath=false",
                     "diff",
                     "--cached",
+                    "-M",
+                    "-C",
                     "--numstat",
                     "-z",
                 ]
@@ -349,12 +393,22 @@ pub fn get_working_summary_with_cancel(
                     "-c",
                     "core.quotepath=false",
                     "diff",
+                    "-M",
+                    "-C",
                     "--numstat",
                     "-z",
                     "-w",
                 ]
             } else {
-                &["-c", "core.quotepath=false", "diff", "--numstat", "-z"]
+                &[
+                    "-c",
+                    "core.quotepath=false",
+                    "diff",
+                    "-M",
+                    "-C",
+                    "--numstat",
+                    "-z",
+                ]
             };
             let spec = GitCommandSpec::new(GitOpKind::Read)
                 .in_repo(repo_path)
@@ -371,6 +425,8 @@ pub fn get_working_summary_with_cancel(
                     "core.quotepath=false",
                     "diff",
                     "--cached",
+                    "-M",
+                    "-C",
                     "--numstat",
                     "-z",
                     "-w",
@@ -381,6 +437,8 @@ pub fn get_working_summary_with_cancel(
                     "core.quotepath=false",
                     "diff",
                     "--cached",
+                    "-M",
+                    "-C",
                     "--numstat",
                     "-z",
                 ]
@@ -446,7 +504,7 @@ pub fn get_files_diff_batch_with_cancel(
             end += 1;
         }
 
-        let mut args: Vec<&str> = vec!["-c", "core.quotepath=false", "diff"];
+        let mut args: Vec<&str> = vec!["-c", "core.quotepath=false", "diff", "-M", "-C"];
         if staged {
             args.push("--cached");
         }
@@ -476,9 +534,32 @@ pub fn get_files_diff_batch_with_cancel(
 }
 
 /// Reads a single untracked file safely with symlink containment, binary sniffing, and size cap.
+#[cfg(test)]
 pub fn read_untracked_file_single(repo_path: &str, rel_path: &str) -> Option<UntrackedFile> {
-    let root = canonicalize_repo_root(repo_path).ok()?;
-    read_untracked_file(&root, rel_path)
+    read_untracked_file_single_with_limit(repo_path, rel_path, false)
+}
+
+/// Reads a single untracked file with either the default preview cap (512 KB) or the explicit
+/// forced load cap (16 MB), returning an explicit `read_error` instead of `None` on repo root errors.
+pub fn read_untracked_file_single_with_limit(
+    repo_path: &str,
+    rel_path: &str,
+    allow_large: bool,
+) -> Option<UntrackedFile> {
+    let root = match canonicalize_repo_root(repo_path) {
+        Ok(r) => r,
+        Err(err) => {
+            return Some(UntrackedFile {
+                path: rel_path.to_string(),
+                content: String::new(),
+                too_large: false,
+                is_binary: false,
+                skipped_limit: false,
+                read_error: Some(err.to_string()),
+            });
+        }
+    };
+    read_untracked_file_with_limit(&root, rel_path, allow_large)
 }
 
 /// Fetches the diff for a single file using literal pathspecs so wildcards or magic strings

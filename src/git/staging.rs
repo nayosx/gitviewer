@@ -57,18 +57,19 @@ pub fn unstage_file(
     old_path: Option<&str>,
 ) -> Result<(), String> {
     validate_relative_path(file_path).map_err(|e| e.to_string())?;
-    if let Some(old) = old_path {
-        if !old.is_empty() {
-            validate_relative_path(old).map_err(|e| e.to_string())?;
-        }
+    if let Some(old) = old_path
+        && !old.is_empty()
+    {
+        validate_relative_path(old).map_err(|e| e.to_string())?;
     }
     let _guard = lock_repo_write(repo_path);
     if has_head_checked(repo_path)? {
         let mut args = vec!["restore", "--staged", "--", file_path];
-        if let Some(old) = old_path {
-            if !old.is_empty() && old != file_path {
-                args.push(old);
-            }
+        if let Some(old) = old_path
+            && !old.is_empty()
+            && old != file_path
+        {
+            args.push(old);
         }
         run_git_literal_pathspecs(repo_path, &args).map(|_| ())
     } else {

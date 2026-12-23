@@ -383,21 +383,17 @@ pub fn load_repo_branches_and_remotes_fast(
         return Err(GitError::Cancelled);
     }
 
-    let local_branches = refs_res
-        .ok()
-        .map(|out| {
-            out.stdout
-                .lines()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default();
-    let remote_entries = remotes_res
-        .ok()
-        .map(|out| parse_remote_v_output(&out.stdout))
-        .unwrap_or_default();
+    let refs_out = refs_res?;
+    let remotes_out = remotes_res?;
+
+    let local_branches = refs_out
+        .stdout
+        .lines()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect();
+    let remote_entries = parse_remote_v_output(&remotes_out.stdout);
 
     Ok((local_branches, remote_entries))
 }
@@ -446,36 +442,37 @@ pub fn load_repo_branch_summary(
         return Err(GitError::Cancelled);
     }
 
+    let refs_out = refs_res?;
+    let remotes_out = remotes_res?;
+
     let mut local_branches = Vec::new();
     let mut current_branch: Option<String> = None;
     let mut upstream: Option<String> = None;
     let mut ahead = 0usize;
     let mut behind = 0usize;
 
-    if let Ok(out) = refs_res {
-        for line in out.stdout.lines() {
-            if line.trim().is_empty() {
-                continue;
-            }
-            let mut parts = line.splitn(4, '\x1f');
-            let head = parts.next().unwrap_or("").trim();
-            let name = parts.next().unwrap_or("").trim().to_string();
-            if name.is_empty() {
-                continue;
-            }
-            let upstream_raw = parts.next().unwrap_or("").trim();
-            let track_raw = parts.next().unwrap_or("").trim();
-            if head == "*" {
-                current_branch = Some(name.clone());
-                if !upstream_raw.is_empty() {
-                    upstream = Some(upstream_raw.to_string());
-                    let (a, b, _) = parse_upstream_track(track_raw);
-                    ahead = a;
-                    behind = b;
-                }
-            }
-            local_branches.push(name);
+    for line in refs_out.stdout.lines() {
+        if line.trim().is_empty() {
+            continue;
         }
+        let mut parts = line.splitn(4, '\x1f');
+        let head = parts.next().unwrap_or("").trim();
+        let name = parts.next().unwrap_or("").trim().to_string();
+        if name.is_empty() {
+            continue;
+        }
+        let upstream_raw = parts.next().unwrap_or("").trim();
+        let track_raw = parts.next().unwrap_or("").trim();
+        if head == "*" {
+            current_branch = Some(name.clone());
+            if !upstream_raw.is_empty() {
+                upstream = Some(upstream_raw.to_string());
+                let (a, b, _) = parse_upstream_track(track_raw);
+                ahead = a;
+                behind = b;
+            }
+        }
+        local_branches.push(name);
     }
 
     let (display_branch, sync_branch) = if let Some(b) = current_branch {
@@ -499,10 +496,7 @@ pub fn load_repo_branch_summary(
         }
     };
 
-    let remote_entries = remotes_res
-        .ok()
-        .map(|out| parse_remote_v_output(&out.stdout))
-        .unwrap_or_default();
+    let remote_entries = parse_remote_v_output(&remotes_out.stdout);
     let remotes: Vec<String> = remote_entries.iter().map(|r| r.name.clone()).collect();
     let default_remote = if remotes.iter().any(|r| r == "origin") {
         Some("origin".to_string())
