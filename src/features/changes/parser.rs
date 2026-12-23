@@ -1,11 +1,17 @@
 use std::collections::HashMap;
+use std::mem::size_of;
 
 use crate::git::UntrackedFile;
 use crate::i18n::t;
+use crate::syntax::{SyntaxLang, detect_language};
 
-#[derive(Clone, Debug)]
-pub struct DiffSegment {
-    pub text: String,
+pub const NO_LINE: u32 = u32::MAX;
+pub const MAX_INLINE_DIFF_BYTES: usize = 4096;
+pub const MAX_AUTO_DIFF_LINES: usize = 12_000;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiffSegmentRef<'a> {
+    pub text: &'a str,
     pub changed: bool,
 }
 
@@ -18,26 +24,68 @@ pub enum RowType {
     Hunk,
 }
 
-#[derive(Clone, Debug)]
-pub struct SideBySideRow {
-    pub left_num: Option<usize>,
-    pub left_text: String,
-    pub left_type: RowType,
-    pub left_parts: Option<Vec<DiffSegment>>,
-    pub right_num: Option<usize>,
-    pub right_text: String,
-    pub right_type: RowType,
-    pub right_parts: Option<Vec<DiffSegment>>,
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub enum DiffLoadState {
+    #[default]
+    NotLoaded,
+    #[allow(dead_code)]
+    Queued,
+    Loading,
+    Loaded,
+    TooLarge,
+    Binary,
+    Empty,
+    Error(String),
 }
 
 #[derive(Clone, Debug)]
-pub struct UnifiedRow {
+pub struct DiffFileMeta {
+    pub file_path: String,
+    #[allow(dead_code)]
+    pub old_path: Option<String>,
+    pub status: String,
+    pub is_staged: bool,
+    pub is_binary: bool,
+    pub is_untracked: bool,
+    pub is_conflicted: bool,
+    pub additions: usize,
+    pub deletions: usize,
+    pub lang: SyntaxLang,
+    pub estimated_lines: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CanonicalLine {
+    pub old_num: Option<u32>,
+    pub new_num: Option<u32>,
+    pub row_type: RowType,
+    pub start: u32,
+    pub len: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SbsRowRef {
+    pub left_idx: u32,
+    pub right_idx: u32,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct SideBySideRowView<'a> {
+    pub left_num: Option<usize>,
+    pub left_text: &'a str,
+    pub left_type: RowType,
+    pub right_num: Option<usize>,
+    pub right_text: &'a str,
+    pub right_type: RowType,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct UnifiedRowView<'a> {
     pub old_num: Option<usize>,
     pub new_num: Option<usize>,
     pub prefix: char,
-    pub text: String,
+    pub text: &'a str,
     pub row_type: RowType,
-    pub parts: Option<Vec<DiffSegment>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
@@ -51,14 +99,18 @@ pub enum FileDiffKind {
     Error(String),
 }
 
+/// Canonical, zero-duplication representation of a parsed file diff.
+/// Each line's text is stored exactly once in `arena`; context and hunk headers
+/// are shared between side-by-side and unified views via compact `u32` indices.
 #[derive(Clone, Debug)]
 pub struct FileDiff {
     pub file_path: String,
     pub status: String,
     pub is_staged: bool,
     pub kind: FileDiffKind,
-    pub rows: Vec<SideBySideRow>,
-    pub unified_rows: Vec<UnifiedRow>,
+    pub arena: String,
+    pub lines: Vec<CanonicalLine>,
+    pub sbs_rows: Vec<SbsRowRef>,
     pub max_col_chars: usize,
     pub max_unified_chars: usize,
     pub additions: usize,
@@ -66,157 +118,348 @@ pub struct FileDiff {
 }
 
 impl FileDiff {
+    pub fn empty(file_path: String, status: String, is_staged: bool) -> Self {
+        Self {
+            file_path,
+            status,
+            is_staged,
+            kind: FileDiffKind::Text,
+            arena: String::new(),
+            lines: Vec::new(),
+            sbs_rows: Vec::new(),
+            max_col_chars: 0,
+            max_unified_chars: 0,
+            additions: 0,
+            deletions: 0,
+        }
+    }
+
+    pub fn from_single_message(
+        file_path: String,
+        status: String,
+        is_staged: bool,
+        kind: FileDiffKind,
+        message: &str,
+        row_type: RowType,
+        right_num: Option<usize>,
+    ) -> Self {
+        let mut diff = Self::empty(file_path, status, is_staged);
+        diff.kind = kind;
+        let idx = diff.push_line(None, right_num, row_type, message);
+        let row = match row_type {
+            RowType::Hunk | RowType::Ctx => SbsRowRef {
+                left_idx: idx,
+                right_idx: idx,
+            },
+            RowType::Add => SbsRowRef {
+                left_idx: NO_LINE,
+                right_idx: idx,
+            },
+            RowType::Del => SbsRowRef {
+                left_idx: idx,
+                right_idx: NO_LINE,
+            },
+            RowType::Empty => SbsRowRef {
+                left_idx: NO_LINE,
+                right_idx: NO_LINE,
+            },
+        };
+        diff.sbs_rows.push(row);
+        diff.finalize();
+        diff
+    }
+
+    pub fn push_line(
+        &mut self,
+        old_num: Option<usize>,
+        new_num: Option<usize>,
+        row_type: RowType,
+        text: &str,
+    ) -> u32 {
+        let start = self.arena.len();
+        let len = text.len();
+        let idx = self.lines.len();
+        // Saturating guard keeps 32-bit offsets valid even on pathological inputs.
+        if start <= u32::MAX as usize && len <= u32::MAX as usize && idx < NO_LINE as usize {
+            self.arena.push_str(text);
+            self.lines.push(CanonicalLine {
+                old_num: old_num.and_then(|n| u32::try_from(n).ok()),
+                new_num: new_num.and_then(|n| u32::try_from(n).ok()),
+                row_type,
+                start: start as u32,
+                len: len as u32,
+            });
+            idx as u32
+        } else {
+            NO_LINE
+        }
+    }
+
+    pub fn finalize(&mut self) {
+        let mut max_chars = 0usize;
+        let mut additions = 0usize;
+        let mut deletions = 0usize;
+        for line in &self.lines {
+            match line.row_type {
+                RowType::Add => additions += 1,
+                RowType::Del => deletions += 1,
+                RowType::Hunk | RowType::Ctx | RowType::Empty => {}
+            }
+            let txt = self.slice_line(line);
+            max_chars = max_chars.max(txt.chars().count());
+        }
+        self.max_col_chars = max_chars;
+        self.max_unified_chars = max_chars;
+        self.additions = additions;
+        self.deletions = deletions;
+        self.arena.shrink_to_fit();
+        self.lines.shrink_to_fit();
+        self.sbs_rows.shrink_to_fit();
+    }
+
+    #[inline]
+    pub fn slice_line(&self, line: &CanonicalLine) -> &str {
+        let start = line.start as usize;
+        let end = start.saturating_add(line.len as usize);
+        self.arena.get(start..end).unwrap_or("")
+    }
+
+    #[inline]
+    pub fn sbs_len(&self) -> usize {
+        self.sbs_rows.len()
+    }
+
+    #[inline]
+    pub fn unified_len(&self) -> usize {
+        self.lines.len()
+    }
+
+    #[inline]
+    pub fn sbs_row(&self, idx: usize) -> SideBySideRowView<'_> {
+        let r = self.sbs_rows[idx];
+        let (left_num, left_text, left_type) = if r.left_idx == NO_LINE {
+            (None, "", RowType::Empty)
+        } else {
+            let l = &self.lines[r.left_idx as usize];
+            let lnum = if l.row_type == RowType::Hunk {
+                None
+            } else {
+                l.old_num.map(|n| n as usize)
+            };
+            (lnum, self.slice_line(l), l.row_type)
+        };
+        let (right_num, right_text, right_type) = if r.right_idx == NO_LINE {
+            (None, "", RowType::Empty)
+        } else {
+            let l = &self.lines[r.right_idx as usize];
+            let rnum = if l.row_type == RowType::Hunk {
+                None
+            } else {
+                l.new_num.map(|n| n as usize)
+            };
+            (rnum, self.slice_line(l), l.row_type)
+        };
+        SideBySideRowView {
+            left_num,
+            left_text,
+            left_type,
+            right_num,
+            right_text,
+            right_type,
+        }
+    }
+
+    #[inline]
+    pub fn unified_row(&self, idx: usize) -> UnifiedRowView<'_> {
+        let l = &self.lines[idx];
+        let prefix = match l.row_type {
+            RowType::Add => '+',
+            RowType::Del => '-',
+            RowType::Ctx | RowType::Hunk | RowType::Empty => ' ',
+        };
+        UnifiedRowView {
+            old_num: l.old_num.map(|n| n as usize),
+            new_num: l.new_num.map(|n| n as usize),
+            prefix,
+            text: self.slice_line(l),
+            row_type: l.row_type,
+        }
+    }
+
+    pub fn estimated_heap_bytes(&self) -> usize {
+        let err_bytes = match &self.kind {
+            FileDiffKind::Error(s) => s.capacity(),
+            _ => 0,
+        };
+        size_of::<Self>()
+            + self.file_path.capacity()
+            + self.status.capacity()
+            + self.arena.capacity()
+            + self.lines.capacity() * size_of::<CanonicalLine>()
+            + self.sbs_rows.capacity() * size_of::<SbsRowRef>()
+            + err_bytes
+    }
+
     #[cfg(test)]
     pub fn count_text_matches(&self, query_lower: &str) -> usize {
         if query_lower.is_empty() {
             return 0;
         }
-        self.unified_rows
-            .iter()
-            .map(|r| {
-                crate::features::search::engine::count_matches(&r.text, query_lower, false, false)
+        (0..self.unified_len())
+            .map(|i| {
+                let row = self.unified_row(i);
+                crate::features::search::engine::count_matches(row.text, query_lower, false, false)
             })
             .sum()
     }
 }
 
-fn compute_max_col_chars(rows: &[SideBySideRow]) -> usize {
-    rows.iter()
-        .map(|r| {
-            r.left_text
-                .chars()
-                .count()
-                .max(r.right_text.chars().count())
-        })
-        .max()
-        .unwrap_or(0)
-}
+pub fn build_meta_from_working_summary(summary: &crate::git::WorkingSummary) -> Vec<DiffFileMeta> {
+    let mut metas = Vec::with_capacity(summary.files.len() + 8);
+    let mut conflicts = Vec::new();
+    let mut unstaged = Vec::new();
+    let mut staged = Vec::new();
 
-fn build_unified_rows_and_stats(rows: &[SideBySideRow]) -> (Vec<UnifiedRow>, usize, usize, usize) {
-    let mut unified = Vec::with_capacity(rows.len());
-    let mut pending_adds: Vec<UnifiedRow> = Vec::new();
-    let mut additions = 0usize;
-    let mut deletions = 0usize;
-    let mut max_chars = 0usize;
-
-    let flush_adds = |unified: &mut Vec<UnifiedRow>, pending_adds: &mut Vec<UnifiedRow>| {
-        unified.append(pending_adds);
-    };
-
-    for r in rows {
-        if r.left_type == RowType::Hunk {
-            flush_adds(&mut unified, &mut pending_adds);
-            max_chars = max_chars.max(r.left_text.chars().count());
-            unified.push(UnifiedRow {
-                old_num: None,
-                new_num: None,
-                prefix: ' ',
-                text: r.left_text.clone(),
-                row_type: RowType::Hunk,
-                parts: None,
+    for f in &summary.files {
+        let lang = detect_language(&f.path);
+        if f.is_conflicted() {
+            conflicts.push(DiffFileMeta {
+                file_path: f.path.clone(),
+                old_path: f.old_path.clone(),
+                status: f.status.clone(),
+                is_staged: false,
+                is_binary: false,
+                is_untracked: false,
+                is_conflicted: true,
+                additions: 0,
+                deletions: 0,
+                lang,
+                estimated_lines: 1,
             });
             continue;
         }
-
-        if r.left_type == RowType::Ctx {
-            flush_adds(&mut unified, &mut pending_adds);
-            max_chars = max_chars.max(r.left_text.chars().count());
-            unified.push(UnifiedRow {
-                old_num: r.left_num,
-                new_num: r.right_num,
-                prefix: ' ',
-                text: r.left_text.clone(),
-                row_type: RowType::Ctx,
-                parts: None,
+        if f.index_status == '?' && f.worktree_status == '?' {
+            unstaged.push(DiffFileMeta {
+                file_path: f.path.clone(),
+                old_path: None,
+                status: "??".to_string(),
+                is_staged: false,
+                is_binary: false,
+                is_untracked: true,
+                is_conflicted: false,
+                additions: 0,
+                deletions: 0,
+                lang,
+                estimated_lines: 0,
             });
             continue;
         }
-
-        if r.left_type == RowType::Del {
-            deletions += 1;
-            max_chars = max_chars.max(r.left_text.chars().count());
-            unified.push(UnifiedRow {
-                old_num: r.left_num,
-                new_num: None,
-                prefix: '-',
-                text: r.left_text.clone(),
-                row_type: RowType::Del,
-                parts: r.left_parts.clone(),
+        if f.worktree_status != ' ' && f.worktree_status != '!' {
+            let st = summary.unstaged_stats.get(&f.path);
+            let additions = st.and_then(|s| s.additions).unwrap_or(0);
+            let deletions = st.and_then(|s| s.deletions).unwrap_or(0);
+            let is_binary = st.is_some_and(|s| s.is_binary);
+            unstaged.push(DiffFileMeta {
+                file_path: f.path.clone(),
+                old_path: f.old_path.clone(),
+                status: f.unstaged_status_label(),
+                is_staged: false,
+                is_binary,
+                is_untracked: false,
+                is_conflicted: false,
+                additions,
+                deletions,
+                lang,
+                estimated_lines: additions.saturating_add(deletions),
             });
         }
-
-        if r.right_type == RowType::Add {
-            additions += 1;
-            max_chars = max_chars.max(r.right_text.chars().count());
-            pending_adds.push(UnifiedRow {
-                old_num: None,
-                new_num: r.right_num,
-                prefix: '+',
-                text: r.right_text.clone(),
-                row_type: RowType::Add,
-                parts: r.right_parts.clone(),
+        if f.is_staged() {
+            let st = summary.staged_stats.get(&f.path);
+            let additions = st.and_then(|s| s.additions).unwrap_or(0);
+            let deletions = st.and_then(|s| s.deletions).unwrap_or(0);
+            let is_binary = st.is_some_and(|s| s.is_binary);
+            staged.push(DiffFileMeta {
+                file_path: f.path.clone(),
+                old_path: f.old_path.clone(),
+                status: f.staged_status_label(),
+                is_staged: true,
+                is_binary,
+                is_untracked: false,
+                is_conflicted: false,
+                additions,
+                deletions,
+                lang,
+                estimated_lines: additions.saturating_add(deletions),
             });
         }
     }
 
-    flush_adds(&mut unified, &mut pending_adds);
-    (unified, max_chars, additions, deletions)
+    metas.extend(conflicts);
+    metas.extend(unstaged);
+    metas.extend(staged);
+    metas
 }
 
-fn finalize_file_diff(mut diff: FileDiff) -> FileDiff {
-    diff.max_col_chars = compute_max_col_chars(&diff.rows);
-    let (unified_rows, max_unified_chars, additions, deletions) =
-        build_unified_rows_and_stats(&diff.rows);
-    diff.unified_rows = unified_rows;
-    diff.max_unified_chars = max_unified_chars;
-    diff.additions = additions;
-    diff.deletions = deletions;
-    diff
-}
-
-fn tokenize(text: &str) -> Vec<String> {
+/// Zero-copy token slice splitter for on-demand inline diff highlighting.
+fn tokenize_slices(text: &str) -> Vec<&str> {
     let mut tokens = Vec::new();
-    let mut chars = text.chars().peekable();
-
-    while let Some(&c) = chars.peek() {
-        let mut tok = String::new();
+    let mut iter = text.char_indices().peekable();
+    while let Some((start, c)) = iter.next() {
+        let mut end = start + c.len_utf8();
         if c.is_alphanumeric() || c == '_' {
-            while let Some(&nc) = chars.peek() {
+            while let Some(&(ni, nc)) = iter.peek() {
                 if nc.is_alphanumeric() || nc == '_' {
-                    tok.push(nc);
-                    chars.next();
+                    end = ni + nc.len_utf8();
+                    iter.next();
                 } else {
                     break;
                 }
             }
         } else if c.is_whitespace() {
-            while let Some(&nc) = chars.peek() {
+            while let Some(&(ni, nc)) = iter.peek() {
                 if nc.is_whitespace() {
-                    tok.push(nc);
-                    chars.next();
+                    end = ni + nc.len_utf8();
+                    iter.next();
                 } else {
                     break;
                 }
             }
         } else {
-            while let Some(&nc) = chars.peek() {
+            while let Some(&(ni, nc)) = iter.peek() {
                 if !nc.is_alphanumeric() && nc != '_' && !nc.is_whitespace() {
-                    tok.push(nc);
-                    chars.next();
+                    end = ni + nc.len_utf8();
+                    iter.next();
                 } else {
                     break;
                 }
             }
         }
-        tokens.push(tok);
+        tokens.push(&text[start..end]);
     }
-
     tokens
 }
 
-pub fn compute_inline_segments(left: &str, right: &str) -> (Vec<DiffSegment>, Vec<DiffSegment>) {
-    let a = tokenize(left);
-    let b = tokenize(right);
+/// Computes inline changed segments on demand without allocating per-token `String`s.
+/// Skips extreme lines (> `MAX_INLINE_DIFF_BYTES`) safely to keep UI responsive.
+pub fn compute_inline_segments_borrowed<'a>(
+    left: &'a str,
+    right: &'a str,
+) -> (Vec<DiffSegmentRef<'a>>, Vec<DiffSegmentRef<'a>>) {
+    if left.len() > MAX_INLINE_DIFF_BYTES || right.len() > MAX_INLINE_DIFF_BYTES {
+        return (
+            vec![DiffSegmentRef {
+                text: left,
+                changed: false,
+            }],
+            vec![DiffSegmentRef {
+                text: right,
+                changed: false,
+            }],
+        );
+    }
+
+    let a = tokenize_slices(left);
+    let b = tokenize_slices(right);
 
     let mut start = 0usize;
     while start < a.len() && start < b.len() && a[start] == b[start] {
@@ -233,45 +476,44 @@ pub fn compute_inline_segments(left: &str, right: &str) -> (Vec<DiffSegment>, Ve
         end_b -= 1;
     }
 
-    let build_parts = |tokens: &[String], end_idx: isize| -> Vec<DiffSegment> {
-        let mut parts = Vec::new();
-        let end_pos = if end_idx + 1 >= start as isize {
-            (end_idx + 1) as usize
-        } else {
-            start
+    let build_parts =
+        |src: &'a str, tokens: &[&'a str], end_idx: isize| -> Vec<DiffSegmentRef<'a>> {
+            let end_pos = if end_idx + 1 >= start as isize {
+                (end_idx + 1) as usize
+            } else {
+                start
+            };
+            let prefix_len: usize = tokens[..start].iter().map(|s| s.len()).sum();
+            let mid_len: usize = tokens[start..end_pos].iter().map(|s| s.len()).sum();
+            let mut parts = Vec::with_capacity(3);
+            if prefix_len > 0 {
+                parts.push(DiffSegmentRef {
+                    text: &src[..prefix_len],
+                    changed: false,
+                });
+            }
+            if mid_len > 0 {
+                parts.push(DiffSegmentRef {
+                    text: &src[prefix_len..prefix_len + mid_len],
+                    changed: true,
+                });
+            }
+            if prefix_len + mid_len < src.len() {
+                parts.push(DiffSegmentRef {
+                    text: &src[prefix_len + mid_len..],
+                    changed: false,
+                });
+            }
+            if parts.is_empty() {
+                parts.push(DiffSegmentRef {
+                    text: "",
+                    changed: false,
+                });
+            }
+            parts
         };
-        let prefix: String = tokens[..start].concat();
-        let mid: String = tokens[start..end_pos].concat();
-        let suffix: String = tokens[end_pos..].concat();
 
-        if !prefix.is_empty() {
-            parts.push(DiffSegment {
-                text: prefix,
-                changed: false,
-            });
-        }
-        if !mid.is_empty() {
-            parts.push(DiffSegment {
-                text: mid,
-                changed: true,
-            });
-        }
-        if !suffix.is_empty() {
-            parts.push(DiffSegment {
-                text: suffix,
-                changed: false,
-            });
-        }
-        if parts.is_empty() {
-            parts.push(DiffSegment {
-                text: String::new(),
-                changed: false,
-            });
-        }
-        parts
-    };
-
-    (build_parts(&a, end_a), build_parts(&b, end_b))
+    (build_parts(left, &a, end_a), build_parts(right, &b, end_b))
 }
 
 fn parse_diff_git_header_path(rest: &str) -> String {
@@ -300,43 +542,20 @@ pub fn parse_side_by_side_diff(
     let mut current: Option<FileDiff> = None;
     let mut left_line = 0usize;
     let mut right_line = 0usize;
-    let mut pending_dels: Vec<(usize, String)> = Vec::new();
-    let mut pending_adds: Vec<(usize, String)> = Vec::new();
+    let mut pending_del_indices: Vec<u32> = Vec::new();
+    let mut pending_add_indices: Vec<u32> = Vec::new();
 
     let flush_pending = |current: &mut Option<FileDiff>,
-                         pending_dels: &mut Vec<(usize, String)>,
-                         pending_adds: &mut Vec<(usize, String)>| {
+                         pending_dels: &mut Vec<u32>,
+                         pending_adds: &mut Vec<u32>| {
         let Some(cur) = current.as_mut() else {
             return;
         };
         let count = pending_dels.len().max(pending_adds.len());
         for i in 0..count {
-            let del = pending_dels.get(i);
-            let add = pending_adds.get(i);
-            let (left_parts, right_parts) = match (del, add) {
-                (Some((_, dt)), Some((_, at))) => {
-                    let (lp, rp) = compute_inline_segments(dt, at);
-                    (Some(lp), Some(rp))
-                }
-                _ => (None, None),
-            };
-            cur.rows.push(SideBySideRow {
-                left_num: del.map(|(n, _)| *n),
-                left_text: del.map(|(_, t)| t.clone()).unwrap_or_default(),
-                left_type: if del.is_some() {
-                    RowType::Del
-                } else {
-                    RowType::Empty
-                },
-                left_parts,
-                right_num: add.map(|(n, _)| *n),
-                right_text: add.map(|(_, t)| t.clone()).unwrap_or_default(),
-                right_type: if add.is_some() {
-                    RowType::Add
-                } else {
-                    RowType::Empty
-                },
-                right_parts,
+            cur.sbs_rows.push(SbsRowRef {
+                left_idx: pending_dels.get(i).copied().unwrap_or(NO_LINE),
+                right_idx: pending_adds.get(i).copied().unwrap_or(NO_LINE),
             });
         }
         pending_dels.clear();
@@ -345,27 +564,21 @@ pub fn parse_side_by_side_diff(
 
     for line in raw.lines() {
         if let Some(rest) = line.strip_prefix("diff --git ") {
-            flush_pending(&mut current, &mut pending_dels, &mut pending_adds);
-            if let Some(prev) = current.take() {
-                files.push(finalize_file_diff(prev));
+            flush_pending(
+                &mut current,
+                &mut pending_del_indices,
+                &mut pending_add_indices,
+            );
+            if let Some(mut prev) = current.take() {
+                prev.finalize();
+                files.push(prev);
             }
             let file_path = parse_diff_git_header_path(rest);
             let status = status_by_path
                 .get(&file_path)
                 .cloned()
                 .unwrap_or_else(|| "M".to_string());
-            current = Some(FileDiff {
-                file_path,
-                status,
-                is_staged,
-                kind: FileDiffKind::Text,
-                rows: Vec::new(),
-                unified_rows: Vec::new(),
-                max_col_chars: 0,
-                max_unified_chars: 0,
-                additions: 0,
-                deletions: 0,
-            });
+            current = Some(FileDiff::empty(file_path, status, is_staged));
             continue;
         }
 
@@ -377,17 +590,12 @@ pub fn parse_side_by_side_diff(
             || line == "GIT binary patch"
         {
             cur.kind = FileDiffKind::Binary;
-            if cur.rows.is_empty() {
-                let msg = t("[Archivo binario modificado]", "[Binary file changed]").to_string();
-                cur.rows.push(SideBySideRow {
-                    left_num: None,
-                    left_text: msg.clone(),
-                    left_type: RowType::Hunk,
-                    left_parts: None,
-                    right_num: None,
-                    right_text: msg,
-                    right_type: RowType::Hunk,
-                    right_parts: None,
+            if cur.lines.is_empty() {
+                let msg = t("[Archivo binario modificado]", "[Binary file changed]");
+                let idx = cur.push_line(None, None, RowType::Hunk, msg);
+                cur.sbs_rows.push(SbsRowRef {
+                    left_idx: idx,
+                    right_idx: idx,
                 });
             }
             continue;
@@ -429,44 +637,48 @@ pub fn parse_side_by_side_diff(
         }
 
         if line.starts_with("@@") {
-            flush_pending(&mut current, &mut pending_dels, &mut pending_adds);
+            flush_pending(
+                &mut current,
+                &mut pending_del_indices,
+                &mut pending_add_indices,
+            );
             if let Some((l_start, r_start)) = parse_hunk_header(line) {
                 left_line = l_start;
                 right_line = r_start;
             }
             if let Some(cur) = current.as_mut() {
-                cur.rows.push(SideBySideRow {
-                    left_num: None,
-                    left_text: line.to_string(),
-                    left_type: RowType::Hunk,
-                    left_parts: None,
-                    right_num: None,
-                    right_text: line.to_string(),
-                    right_type: RowType::Hunk,
-                    right_parts: None,
+                let idx = cur.push_line(None, None, RowType::Hunk, line);
+                cur.sbs_rows.push(SbsRowRef {
+                    left_idx: idx,
+                    right_idx: idx,
                 });
             }
             continue;
         }
 
         if let Some(stripped) = line.strip_prefix('-') {
-            pending_dels.push((left_line, stripped.to_string()));
+            let idx = cur.push_line(Some(left_line), None, RowType::Del, stripped);
+            if idx != NO_LINE {
+                pending_del_indices.push(idx);
+            }
             left_line += 1;
         } else if let Some(stripped) = line.strip_prefix('+') {
-            pending_adds.push((right_line, stripped.to_string()));
+            let idx = cur.push_line(None, Some(right_line), RowType::Add, stripped);
+            if idx != NO_LINE {
+                pending_add_indices.push(idx);
+            }
             right_line += 1;
         } else if let Some(stripped) = line.strip_prefix(' ') {
-            flush_pending(&mut current, &mut pending_dels, &mut pending_adds);
+            flush_pending(
+                &mut current,
+                &mut pending_del_indices,
+                &mut pending_add_indices,
+            );
             if let Some(cur) = current.as_mut() {
-                cur.rows.push(SideBySideRow {
-                    left_num: Some(left_line),
-                    left_text: stripped.to_string(),
-                    left_type: RowType::Ctx,
-                    left_parts: None,
-                    right_num: Some(right_line),
-                    right_text: stripped.to_string(),
-                    right_type: RowType::Ctx,
-                    right_parts: None,
+                let idx = cur.push_line(Some(left_line), Some(right_line), RowType::Ctx, stripped);
+                cur.sbs_rows.push(SbsRowRef {
+                    left_idx: idx,
+                    right_idx: idx,
                 });
             }
             left_line += 1;
@@ -474,16 +686,20 @@ pub fn parse_side_by_side_diff(
         }
     }
 
-    flush_pending(&mut current, &mut pending_dels, &mut pending_adds);
-    if let Some(last) = current.take() {
-        files.push(finalize_file_diff(last));
+    flush_pending(
+        &mut current,
+        &mut pending_del_indices,
+        &mut pending_add_indices,
+    );
+    if let Some(mut last) = current.take() {
+        last.finalize();
+        files.push(last);
     }
 
     files
 }
 
 fn parse_hunk_header(line: &str) -> Option<(usize, usize)> {
-    // Format: @@ -12,5 +20,8 @@ ...
     let rest = line.strip_prefix("@@ -")?;
     let mut parts = rest.split_whitespace();
     let left_part = parts.next()?;
@@ -493,99 +709,72 @@ fn parse_hunk_header(line: &str) -> Option<(usize, usize)> {
     Some((l_num, r_num))
 }
 
+pub fn untracked_to_file_diff(file: &UntrackedFile) -> FileDiff {
+    if file.read_error.is_some() || file.is_binary || file.too_large || file.skipped_limit {
+        let (kind, msg) = if let Some(err) = &file.read_error {
+            (
+                FileDiffKind::Error(err.clone()),
+                format!(
+                    "[{}]: {err}",
+                    t("Error al leer archivo nuevo", "Error reading new file")
+                ),
+            )
+        } else if file.is_binary {
+            (
+                FileDiffKind::Binary,
+                t("[Archivo binario nuevo]", "[New binary file]").to_string(),
+            )
+        } else if file.skipped_limit {
+            (
+                FileDiffKind::TooLarge,
+                t(
+                    "[Vista previa omitida: límite de archivos sin seguimiento]",
+                    "[Preview skipped: untracked files limit]",
+                )
+                .to_string(),
+            )
+        } else {
+            (
+                FileDiffKind::TooLarge,
+                t(
+                    "[Archivo nuevo demasiado grande para previsualizar (>512 KB)]",
+                    "[New file too large to preview (>512 KB)]",
+                )
+                .to_string(),
+            )
+        };
+        let mut d = FileDiff::from_single_message(
+            file.path.clone(),
+            "??".to_string(),
+            false,
+            kind,
+            &msg,
+            RowType::Add,
+            Some(1),
+        );
+        d.additions = 0;
+        d.deletions = 0;
+        return d;
+    }
+
+    let mut diff = FileDiff::empty(file.path.clone(), "??".to_string(), false);
+    diff.arena.reserve(file.content.len());
+    for (idx, text) in file.content.lines().enumerate() {
+        let line_idx = diff.push_line(None, Some(idx + 1), RowType::Add, text);
+        if line_idx != NO_LINE {
+            diff.sbs_rows.push(SbsRowRef {
+                left_idx: NO_LINE,
+                right_idx: line_idx,
+            });
+        }
+    }
+    diff.finalize();
+    diff
+}
+
+#[cfg(test)]
 pub fn untracked_to_file_diffs(untracked: &[UntrackedFile]) -> Vec<FileDiff> {
-    untracked
-        .iter()
-        .map(|file| {
-            if file.read_error.is_some() || file.is_binary || file.too_large || file.skipped_limit {
-                let (kind, msg) = if let Some(err) = &file.read_error {
-                    (
-                        FileDiffKind::Error(err.clone()),
-                        format!(
-                            "[{}]: {err}",
-                            t("Error al leer archivo nuevo", "Error reading new file")
-                        ),
-                    )
-                } else if file.is_binary {
-                    (
-                        FileDiffKind::Binary,
-                        t("[Archivo binario nuevo]", "[New binary file]").to_string(),
-                    )
-                } else if file.skipped_limit {
-                    (
-                        FileDiffKind::TooLarge,
-                        t(
-                            "[Vista previa omitida: límite de archivos sin seguimiento]",
-                            "[Preview skipped: untracked files limit]",
-                        )
-                        .to_string(),
-                    )
-                } else {
-                    (
-                        FileDiffKind::TooLarge,
-                        t(
-                            "[Archivo nuevo demasiado grande para previsualizar (>512 KB)]",
-                            "[New file too large to preview (>512 KB)]",
-                        )
-                        .to_string(),
-                    )
-                };
-                let rows = vec![SideBySideRow {
-                    left_num: None,
-                    left_text: String::new(),
-                    left_type: RowType::Empty,
-                    left_parts: None,
-                    right_num: Some(1),
-                    right_text: msg,
-                    right_type: RowType::Add,
-                    right_parts: None,
-                }];
-                let max_col_chars = compute_max_col_chars(&rows);
-                let (unified_rows, max_unified_chars, _, _) = build_unified_rows_and_stats(&rows);
-                return FileDiff {
-                    file_path: file.path.clone(),
-                    status: "??".to_string(),
-                    is_staged: false,
-                    kind,
-                    rows,
-                    unified_rows,
-                    max_col_chars,
-                    max_unified_chars,
-                    additions: 0,
-                    deletions: 0,
-                };
-            }
-
-            let rows: Vec<SideBySideRow> = file
-                .content
-                .lines()
-                .enumerate()
-                .map(|(idx, text)| SideBySideRow {
-                    left_num: None,
-                    left_text: String::new(),
-                    left_type: RowType::Empty,
-                    left_parts: None,
-                    right_num: Some(idx + 1),
-                    right_text: text.to_string(),
-                    right_type: RowType::Add,
-                    right_parts: None,
-                })
-                .collect();
-
-            finalize_file_diff(FileDiff {
-                file_path: file.path.clone(),
-                status: "??".to_string(),
-                is_staged: false,
-                kind: FileDiffKind::Text,
-                rows,
-                unified_rows: Vec::new(),
-                max_col_chars: 0,
-                max_unified_chars: 0,
-                additions: 0,
-                deletions: 0,
-            })
-        })
-        .collect()
+    untracked.iter().map(untracked_to_file_diff).collect()
 }
 
 #[cfg(test)]
@@ -593,7 +782,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_side_by_side_with_inline_and_max_col_chars() {
+    fn parses_side_by_side_with_canonical_arena_and_inline_segments() {
         let raw = "\
 diff --git a/src/lib.rs b/src/lib.rs
 index 1111111..2222222 100644
@@ -614,12 +803,13 @@ index 1111111..2222222 100644
         assert_eq!(diffs[0].additions, 1);
         assert_eq!(diffs[0].deletions, 1);
         assert_eq!(diffs[0].max_col_chars, "    let x = 42000;".chars().count());
-        let mod_row = &diffs[0].rows[2];
-        assert!(mod_row.left_parts.is_some());
-        assert!(mod_row.right_parts.is_some());
-        assert_eq!(diffs[0].unified_rows.len(), 4);
-        assert_eq!(diffs[0].unified_rows[2].row_type, RowType::Del);
-        assert_eq!(diffs[0].unified_rows[3].row_type, RowType::Add);
+        let mod_row = diffs[0].sbs_row(2);
+        let (lp, rp) = compute_inline_segments_borrowed(mod_row.left_text, mod_row.right_text);
+        assert!(lp.iter().any(|s| s.changed && s.text == "1"));
+        assert!(rp.iter().any(|s| s.changed && s.text == "42000"));
+        assert_eq!(diffs[0].unified_len(), 4);
+        assert_eq!(diffs[0].unified_row(2).row_type, RowType::Del);
+        assert_eq!(diffs[0].unified_row(3).row_type, RowType::Add);
         assert_eq!(diffs[0].count_text_matches("let x"), 2);
         assert_eq!(diffs[0].count_text_matches("42000"), 1);
     }
@@ -630,7 +820,7 @@ index 1111111..2222222 100644
 diff --git a/a.txt b/a.txt
 index 1111111..2222222 100644
 --- a/a.txt
-+++ b/a.txt
++++ a/a.txt
 @@ -1,3 +1,3 @@
  keep
 -old1
@@ -642,7 +832,9 @@ index 1111111..2222222 100644
         assert_eq!(diffs.len(), 1);
         assert_eq!(diffs[0].additions, 2);
         assert_eq!(diffs[0].deletions, 2);
-        let types: Vec<RowType> = diffs[0].unified_rows.iter().map(|r| r.row_type).collect();
+        let types: Vec<RowType> = (0..diffs[0].unified_len())
+            .map(|i| diffs[0].unified_row(i).row_type)
+            .collect();
         assert_eq!(
             types,
             vec![
@@ -671,7 +863,23 @@ index 1111111..2222222 100644
         assert_eq!(diffs[0].status, "??");
         assert_eq!(diffs[0].additions, 0);
         assert_eq!(diffs[0].deletions, 0);
-        assert!(diffs[0].rows[0].right_text.contains("Vista previa omitida"));
+        assert!(
+            diffs[0]
+                .sbs_row(0)
+                .right_text
+                .contains("Vista previa omitida")
+        );
         assert!(diffs[0].max_col_chars > 0);
+    }
+
+    #[test]
+    fn inline_diff_skips_extreme_lines_safely() {
+        let left = "a".repeat(MAX_INLINE_DIFF_BYTES + 10);
+        let right = "b".repeat(MAX_INLINE_DIFF_BYTES + 10);
+        let (lp, rp) = compute_inline_segments_borrowed(&left, &right);
+        assert_eq!(lp.len(), 1);
+        assert!(!lp[0].changed);
+        assert_eq!(rp.len(), 1);
+        assert!(!rp[0].changed);
     }
 }

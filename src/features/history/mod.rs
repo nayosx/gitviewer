@@ -17,6 +17,9 @@ pub(crate) struct CommitDetailState {
     pub(crate) commit: LogCommit,
     pub(crate) details: Option<CommitDetails>,
     pub(crate) diffs: Vec<FileDiff>,
+    pub(crate) diff_loaded: bool,
+    pub(crate) is_loading_diff: bool,
+    pub(crate) diff_error: Option<String>,
     pub(crate) show_diff_preview: bool,
     pub(crate) collapsed: HashMap<(bool, String), bool>,
     pub(crate) expanded: HashSet<(bool, String)>,
@@ -55,7 +58,13 @@ pub(crate) struct CommitDetailResult {
     pub(crate) project_id: i64,
     pub(crate) full_hash: String,
     pub(crate) details: Result<CommitDetails, String>,
-    pub(crate) diffs: Vec<FileDiff>,
+}
+
+pub(crate) struct CommitDiffResult {
+    pub(crate) request_id: u64,
+    pub(crate) project_id: i64,
+    pub(crate) full_hash: String,
+    pub(crate) diffs: Result<Vec<FileDiff>, String>,
 }
 
 pub(crate) struct StashListResult {
@@ -76,6 +85,9 @@ pub(crate) struct HistoryState {
     pub(crate) tab: HistoryModalTab,
     pub(crate) search: String,
     pub(crate) log_commits: Vec<LogCommit>,
+    pub(crate) log_generation: u64,
+    pub(crate) cached_filter_key: (u64, String),
+    pub(crate) cached_filtered_indices: Vec<usize>,
     pub(crate) log_has_more: bool,
     pub(crate) is_loading_log: bool,
     pub(crate) error: Option<String>,
@@ -101,6 +113,9 @@ pub(crate) struct HistoryState {
     pub(crate) next_detail_req_id: u64,
     pub(crate) active_detail_req_id: Option<u64>,
 
+    pub(crate) detail_diff_tx: Sender<CommitDiffResult>,
+    pub(crate) detail_diff_rx: Receiver<CommitDiffResult>,
+
     pub(crate) stash_tx: Sender<StashListResult>,
     pub(crate) stash_rx: Receiver<StashListResult>,
     pub(crate) next_stash_req_id: u64,
@@ -114,6 +129,7 @@ impl HistoryState {
     pub(crate) fn new() -> Self {
         let (history_tx, history_rx) = mpsc::channel();
         let (detail_tx, detail_rx) = mpsc::channel();
+        let (detail_diff_tx, detail_diff_rx) = mpsc::channel();
         let (stash_tx, stash_rx) = mpsc::channel();
         let (rollback_remote_tx, rollback_remote_rx) = mpsc::channel();
         Self {
@@ -121,6 +137,9 @@ impl HistoryState {
             tab: HistoryModalTab::Log,
             search: String::new(),
             log_commits: Vec::new(),
+            log_generation: 0,
+            cached_filter_key: (u64::MAX, String::new()),
+            cached_filtered_indices: Vec::new(),
             log_has_more: false,
             is_loading_log: false,
             error: None,
@@ -143,6 +162,8 @@ impl HistoryState {
             detail_rx,
             next_detail_req_id: 0,
             active_detail_req_id: None,
+            detail_diff_tx,
+            detail_diff_rx,
             stash_tx,
             stash_rx,
             next_stash_req_id: 0,

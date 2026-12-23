@@ -14,7 +14,6 @@ use crate::git::parsers::{
 use crate::git::remotes::list_remotes;
 use crate::git::runner::{run_git, run_git_c_locale, run_git_network, run_git_network_with_kind};
 use crate::git::stash::stash_working_tree;
-use crate::git::tags::list_tags;
 use crate::i18n::{self, t};
 
 pub fn get_current_branch(repo_path: &str) -> String {
@@ -87,90 +86,118 @@ pub fn validate_branch_name(repo_path: &str, raw_name: &str) -> Result<String, S
 }
 
 pub fn list_branch_catalog(repo_path: &str) -> Result<BranchCatalog, String> {
-    let remote_entries = list_remotes(repo_path);
+    let (refs_res, remotes_res) = std::thread::scope(|scope| {
+        let remotes_h = scope.spawn(|| list_remotes(repo_path));
+        let refs_res = run_git_c_locale(
+            repo_path,
+            &[
+                "for-each-ref",
+                "--sort=-creatordate",
+                "--format=%(refname)%1f%(HEAD)%1f%(refname:short)%1f%(upstream:short)%1f%(upstream:track)%1f%(symref)%1f%(objecttype)%1f%(*objectname:short)%1f%(objectname:short)%1f%(*objectname)%1f%(objectname)%1f%(committerdate:relative)%1f%(creatordate:relative)%1f%(*contents:subject)%1f%(contents:subject)%1e",
+                "refs/heads/",
+                "refs/remotes/",
+                "refs/tags/",
+            ],
+        );
+        let remote_entries = remotes_h.join().unwrap_or_default();
+        (refs_res, remote_entries)
+    });
+
+    let all_raw = refs_res?;
+    let remote_entries = remotes_res;
     let remotes: Vec<String> = remote_entries.iter().map(|r| r.name.clone()).collect();
 
-    let local_raw = run_git_c_locale(
-        repo_path,
-        &[
-            "for-each-ref",
-            "--sort=-committerdate",
-            "--format=%(HEAD)%1f%(refname:short)%1f%(upstream:short)%1f%(upstream:track)%1f%(objectname:short)%1f%(committerdate:relative)%1f%(contents:subject)",
-            "refs/heads/",
-        ],
-    )?;
-
     let mut local = Vec::new();
-    for line in local_raw.lines() {
-        if line.trim().is_empty() {
+    let mut remote = Vec::new();
+    let mut tags = Vec::new();
+
+    for rec in all_raw.split('\x1e') {
+        let line = rec.trim_matches(|c| c == '\r' || c == '\n');
+        if line.is_empty() {
             continue;
         }
-        let mut parts = line.splitn(7, '\x1f');
+        let mut parts = line.splitn(15, '\x1f');
+        let refname = parts.next().unwrap_or("").trim();
         let head = parts.next().unwrap_or("").trim();
-        let name = parts.next().unwrap_or("").trim().to_string();
-        if name.is_empty() {
-            continue;
-        }
+        let short_name = parts.next().unwrap_or("").trim();
         let upstream_raw = parts.next().unwrap_or("").trim();
         let track_raw = parts.next().unwrap_or("").trim();
-        let short_hash = parts.next().unwrap_or("").trim().to_string();
-        let date_relative = parts.next().unwrap_or("").trim().to_string();
-        let subject = parts.next().unwrap_or("").trim().to_string();
-        let (ahead, behind, upstream_gone) = parse_upstream_track(track_raw);
-
-        local.push(LocalBranchInfo {
-            name,
-            is_current: head == "*",
-            upstream: (!upstream_raw.is_empty()).then(|| upstream_raw.to_string()),
-            ahead,
-            behind,
-            upstream_gone,
-            short_hash,
-            subject,
-            date_relative,
-        });
-    }
-    local.sort_by_key(|b| !b.is_current);
-
-    let remote_raw = run_git_c_locale(
-        repo_path,
-        &[
-            "for-each-ref",
-            "--sort=-committerdate",
-            "--format=%(symref)%1f%(refname:short)%1f%(objectname:short)%1f%(committerdate:relative)%1f%(contents:subject)",
-            "refs/remotes/",
-        ],
-    )?;
-
-    let mut remote = Vec::new();
-    for line in remote_raw.lines() {
-        if line.trim().is_empty() {
-            continue;
-        }
-        let mut parts = line.splitn(5, '\x1f');
         let symref = parts.next().unwrap_or("").trim();
-        let full_name = parts.next().unwrap_or("").trim().to_string();
-        if !symref.is_empty() || full_name.is_empty() || full_name.ends_with("/HEAD") {
-            continue;
-        }
-        let Some((remote_name, branch_name)) = parse_upstream_remote(&full_name, &remotes) else {
-            continue;
-        };
-        let short_hash = parts.next().unwrap_or("").trim().to_string();
-        let date_relative = parts.next().unwrap_or("").trim().to_string();
-        let subject = parts.next().unwrap_or("").trim().to_string();
+        let object_type = parts.next().unwrap_or("").trim();
+        let deref_short = parts.next().unwrap_or("").trim();
+        let obj_short = parts.next().unwrap_or("").trim();
+        let deref_full = parts.next().unwrap_or("").trim();
+        let obj_full = parts.next().unwrap_or("").trim();
+        let committer_rel = parts.next().unwrap_or("").trim();
+        let creator_rel = parts.next().unwrap_or("").trim();
+        let deref_subject = parts.next().unwrap_or("").trim();
+        let obj_subject = parts.next().unwrap_or("").trim();
 
-        remote.push(RemoteBranchInfo {
-            full_name,
-            remote: remote_name,
-            branch: branch_name,
-            short_hash,
-            subject,
-            date_relative,
-        });
+        if refname.starts_with("refs/heads/") {
+            if short_name.is_empty() {
+                continue;
+            }
+            let (ahead, behind, upstream_gone) = parse_upstream_track(track_raw);
+            local.push(LocalBranchInfo {
+                name: short_name.to_string(),
+                is_current: head == "*",
+                upstream: (!upstream_raw.is_empty()).then(|| upstream_raw.to_string()),
+                ahead,
+                behind,
+                upstream_gone,
+                short_hash: obj_short.to_string(),
+                subject: obj_subject.to_string(),
+                date_relative: committer_rel.to_string(),
+            });
+        } else if refname.starts_with("refs/remotes/") {
+            if !symref.is_empty() || short_name.is_empty() || short_name.ends_with("/HEAD") {
+                continue;
+            }
+            let Some((remote_name, branch_name)) = parse_upstream_remote(short_name, &remotes)
+            else {
+                continue;
+            };
+            remote.push(RemoteBranchInfo {
+                full_name: short_name.to_string(),
+                remote: remote_name,
+                branch: branch_name,
+                short_hash: obj_short.to_string(),
+                subject: obj_subject.to_string(),
+                date_relative: committer_rel.to_string(),
+            });
+        } else if refname.starts_with("refs/tags/") {
+            if short_name.is_empty() {
+                continue;
+            }
+            let is_annotated = object_type == "tag";
+            let short_hash = if !deref_short.is_empty() {
+                deref_short.to_string()
+            } else {
+                obj_short.to_string()
+            };
+            let full_hash = if !deref_full.is_empty() {
+                deref_full.to_string()
+            } else {
+                obj_full.to_string()
+            };
+            let (subject, annotation) = if is_annotated {
+                (deref_subject.to_string(), obj_subject.to_string())
+            } else {
+                (obj_subject.to_string(), String::new())
+            };
+            tags.push(crate::git::models::TagInfo {
+                name: short_name.to_string(),
+                short_hash,
+                full_hash,
+                subject,
+                date_relative: creator_rel.to_string(),
+                is_annotated,
+                annotation,
+            });
+        }
     }
 
-    let tags = list_tags(repo_path)?;
+    local.sort_by_key(|b| !b.is_current);
 
     Ok(BranchCatalog {
         local,
@@ -314,8 +341,70 @@ pub fn fetch_remote_prune(
     })
 }
 
+/// Loads local branch names and remote entries in parallel for fast repo open
+/// (when `status --porcelain=v2 --branch` already provided current branch & ahead/behind).
+pub fn load_repo_branches_and_remotes_fast(
+    repo_path: &str,
+    cancel: Option<&CancelToken>,
+) -> Result<(Vec<String>, Vec<crate::git::models::RemoteEntry>), GitError> {
+    if cancel.is_some_and(CancelToken::is_cancelled) {
+        return Err(GitError::Cancelled);
+    }
+
+    let (refs_res, remotes_res) = std::thread::scope(|scope| {
+        let remotes_handle = scope.spawn(|| {
+            let spec = GitCommandSpec::new(GitOpKind::Read)
+                .in_repo(repo_path)
+                .args(["remote", "-v"]);
+            GitExecutor.run_cancellable(&spec, cancel)
+        });
+        let refs_spec = GitCommandSpec::new(GitOpKind::Read)
+            .in_repo(repo_path)
+            .args([
+                "for-each-ref",
+                "--sort=-committerdate",
+                "--format=%(refname:short)",
+                "refs/heads/",
+            ]);
+        let refs_res = GitExecutor.run_cancellable(&refs_spec, cancel);
+        let remotes_res = remotes_handle.join().unwrap_or_else(|_| {
+            Err(GitError::Execution {
+                exit_code: None,
+                message: "remote worker thread panicked".to_string(),
+            })
+        });
+        (refs_res, remotes_res)
+    });
+
+    if matches!(refs_res, Err(GitError::Cancelled))
+        || matches!(remotes_res, Err(GitError::Cancelled))
+        || cancel.is_some_and(CancelToken::is_cancelled)
+    {
+        return Err(GitError::Cancelled);
+    }
+
+    let local_branches = refs_res
+        .ok()
+        .map(|out| {
+            out.stdout
+                .lines()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    let remote_entries = remotes_res
+        .ok()
+        .map(|out| parse_remote_v_output(&out.stdout))
+        .unwrap_or_default();
+
+    Ok((local_branches, remote_entries))
+}
+
 /// Loads active branch, local branches, and remote sync metadata using two parallel,
 /// cancellable read-only Git commands (`for-each-ref` + `remote -v`).
+#[cfg(test)]
 pub fn load_repo_branch_summary(
     repo_path: &str,
     cancel: Option<&CancelToken>,

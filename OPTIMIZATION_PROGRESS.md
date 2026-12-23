@@ -280,3 +280,41 @@ Base: resultado verificado de la Etapa 1 (`89 passed, 1 ignored`, binario releas
 - Limpiar los 47 avisos preexistentes de `clippy` en un lote independiente de mantenimiento.
 - Verificar compilación y pruebas en Windows (`x86_64-pc-windows-gnu`) y Linux mediante CI.
 
+---
+
+# Etapa 3: Optimización avanzada de rendimiento, memoria y procesamiento bajo demanda
+
+Estado de la etapa: **Completada y verificada**  
+Toolchain: `rustc 1.100.1` / `cargo 1.100.1`, `git 2.50.1`, Apple M2 (8 núcleos, 16 GB RAM, macOS `26.5.2`).  
+Documentación detallada y metodología reproducible en [PERFORMANCE.md](PERFORMANCE.md).
+
+## Fases completadas
+
+| Fase | Descripción | Estado |
+|---|---|---|
+| 3.1 | Instrumentación opcional `perf-metrics` + `stage3_benchmark_suite` (`git fast-import`) y línea base | Completada |
+| 3.2 | Carga diferida de diffs (`porcelain=v2`, `--numstat -z`, `DiffLoadState`, estrategia híbrida + lotes por viewport, cancelación por `CancelToken`) | Completada |
+| 3.3 | `ByteLruCache` O(1) con presupuesto en bytes (`src/cache.rs`), `FileDiff` canónico (`arena: String` + índices `u32` + inline diff bajo demanda), caché de diffs (32 MB) y previews (8 MB) | Completada |
+| 3.4 | Virtualización de `render_files_modal`, `HistoryModalTab::Log` (con caché de filtros), `word_wrap` variable con fast-path ASCII, evitando `lines.join("\n")` en bloques grandes de conflictos | Completada |
+| 3.5 | Reducción de procesos Git (`resolve_head_hash_checked`, `for-each-ref` unificado en catálogo de ramas, metadata de commit en paralelo + `git show` diferido) y búsqueda `DiffOnly` en streaming | Completada |
+| 3.6 | `detect_language` sin heap, `LexerState` multilínea + tope `4,096 B` + caché LRU de tokens de sintaxis (4 MB, independiente del tema), paginación incremental del grafo (`GraphLayoutCursor`) + `hash_to_idx` O(1) | Completada |
+| 3.7 | Arranque con apertura única de SQLite, `load_startup_custom_theme` (0 I/O para temas built-in), carga diferida de shortcuts y comparativa de perfil release (`opt-level = "s"` vs `2` vs `3`) | Completada |
+| 3.8 | Suite `src/stage3_tests.rs`, validaciones finales (`fmt`, `check`, `clippy`, `test`, `build`, `build --release`), benchmarks con `/usr/bin/time -l`, `PERFORMANCE.md`, `AGENTS.md` | Completada |
+
+## Resumen comparativo (antes vs. después, release)
+
+| Métrica | Antes | Después | Δ |
+|---|---:|---:|---:|
+| `PERF_BASELINE` `full_repo_load_median_ms` | 112.57 ms | **108.18 ms** | -3.9% |
+| `medium` apertura de repo (lazy vs eager) | 431.08 ms | **75.66 ms** | **-82.4%** |
+| `extreme` apertura de repo (lazy vs eager) | 147.72 ms | **65.40 ms** | **-55.7%** |
+| `extreme` parseo de diff | 29.03 ms | **1.18 ms** | **-95.9% (24.6×)** |
+| `small` / `medium` / `large` heap `FileDiff` | 23 / 604 / 2,434 KB | **6 / 158 / 642 KB** | **-73.6% a -73.9%** |
+| `extreme` heap `FileDiff` | 13,919 KB | **2,220 KB** | **-84.0% (6.3×)** |
+| `graph_load_ms` (`small`..`extreme`, spawns) | 3 spawns | **2 spawns** (1 en `LoadMore`) | **-16.5% a -36.8%** |
+| Peak RSS del runner (`stage3_benchmark_suite`) | No medido | **93.7 MB** (`footprint`: **70.3 MB**) | Incluye fixtures 25k/50k |
+| Binario release (`opt-level = "s"`) | 7.7 MB | **7.8 MB** | +0.1 MB (vs 8.3M en `-O2`, 8.8M en `-O3`) |
+| Pruebas automatizadas | 95 passed, 1 ignored | **105 passed, 2 ignored** | +10 pruebas nuevas |
+| `cargo check --offline --locked` | 0 errores, 0 warnings | **0 errores, 0 warnings** | Limpio |
+| `cargo clippy --offline --all-targets -- -D warnings` (bin) | 47 preexistentes | **47 preexistentes** | 0 nuevos |
+

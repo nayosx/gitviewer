@@ -15,6 +15,10 @@ use crate::jobs::ReadSlot;
 
 impl GitDiffApp {
     pub(crate) fn spawn_graph_load(&mut self, ctx: &egui::Context) {
+        self.spawn_graph_load_mode(ctx, false);
+    }
+
+    pub(crate) fn spawn_graph_load_mode(&mut self, ctx: &egui::Context, append: bool) {
         let Some((project_id, repo_path)) = self
             .selected_project()
             .map(|p| (p.record.id, p.record.path.clone()))
@@ -29,7 +33,18 @@ impl GitDiffApp {
         self.graph.error = None;
 
         let scope = self.graph.scope;
-        let limit = self.graph.limit.clamp(40, 1000);
+        let can_append = append && !self.graph.commits.is_empty() && self.graph.head_hash.is_some();
+        let skip = if can_append {
+            self.graph.commits.len()
+        } else {
+            0
+        };
+        let known_head = can_append.then(|| self.graph.head_hash.clone()).flatten();
+        let page_limit = if can_append {
+            120
+        } else {
+            self.graph.limit.clamp(40, 1000)
+        };
         let tx = self.graph.tx.clone();
         let ctx_clone = ctx.clone();
         let gate = self.task_coord.read_gate();
@@ -39,23 +54,49 @@ impl GitDiffApp {
             if cancel.is_cancelled() {
                 return;
             }
-            let res = match git::get_commit_graph_log(&repo_path, scope, limit) {
-                Ok((commits, has_more)) => {
-                    let layout = layout::compute_graph_layout(&commits);
-                    GraphLoadResult {
-                        request_id,
-                        project_id,
-                        commits,
-                        layout,
-                        has_more,
-                        error: None,
+            let res = match git::get_commit_graph_log_page(
+                &repo_path,
+                scope,
+                skip,
+                page_limit,
+                known_head.as_deref(),
+            ) {
+                Ok((commits, has_more, head_hash)) => {
+                    if can_append {
+                        GraphLoadResult {
+                            request_id,
+                            project_id,
+                            append: true,
+                            head_hash,
+                            commits,
+                            layout: None,
+                            cursor: None,
+                            has_more,
+                            error: None,
+                        }
+                    } else {
+                        let (layout, cursor) = layout::compute_graph_layout_with_cursor(&commits);
+                        GraphLoadResult {
+                            request_id,
+                            project_id,
+                            append: false,
+                            head_hash,
+                            commits,
+                            layout: Some(layout),
+                            cursor: Some(cursor),
+                            has_more,
+                            error: None,
+                        }
                     }
                 }
                 Err(e) => GraphLoadResult {
                     request_id,
                     project_id,
+                    append: false,
+                    head_hash: None,
                     commits: Vec::new(),
-                    layout: GraphLayout::default(),
+                    layout: Some(GraphLayout::default()),
+                    cursor: None,
                     has_more: false,
                     error: Some(e),
                 },
@@ -83,14 +124,39 @@ impl GitDiffApp {
             self.graph.is_loading = false;
             self.graph.error = res.error;
             if self.graph.error.is_none() {
-                self.graph.commits = res.commits;
-                self.graph.layout = res.layout;
-                self.graph.has_more = res.has_more;
+                if res.append {
+                    let base = self.graph.commits.len();
+                    layout::extend_graph_layout(
+                        &mut self.graph.layout,
+                        &mut self.graph.cursor,
+                        &res.commits,
+                    );
+                    for (offset, c) in res.commits.iter().enumerate() {
+                        self.graph
+                            .hash_to_idx
+                            .insert(c.full_hash.clone(), base + offset);
+                    }
+                    self.graph.commits.extend(res.commits);
+                    self.graph.has_more = res.has_more;
+                    self.graph.generation = self.graph.generation.wrapping_add(1);
+                } else {
+                    self.graph.head_hash = res.head_hash;
+                    self.graph.commits = res.commits;
+                    self.graph.layout = res.layout.unwrap_or_default();
+                    self.graph.cursor = res.cursor.unwrap_or_default();
+                    self.graph.hash_to_idx.clear();
+                    self.graph.hash_to_idx.reserve(self.graph.commits.len());
+                    for (idx, c) in self.graph.commits.iter().enumerate() {
+                        self.graph.hash_to_idx.insert(c.full_hash.clone(), idx);
+                    }
+                    self.graph.has_more = res.has_more;
+                    self.graph.generation = self.graph.generation.wrapping_add(1);
+                }
                 if self
                     .graph
                     .selected_hash
                     .as_deref()
-                    .is_none_or(|h| !self.graph.commits.iter().any(|c| c.full_hash == h))
+                    .is_none_or(|h| !self.graph.hash_to_idx.contains_key(h))
                 {
                     self.graph.selected_hash = self
                         .graph
@@ -123,7 +189,7 @@ impl GitDiffApp {
             }
             GraphViewAction::LoadMore => {
                 self.graph.limit = (self.graph.limit + 120).min(1000);
-                self.spawn_graph_load(ctx);
+                self.spawn_graph_load_mode(ctx, true);
             }
             GraphViewAction::OpenCommitDetail(commit) => {
                 self.open_commit_detail(ctx, commit);

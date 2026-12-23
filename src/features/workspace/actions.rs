@@ -109,7 +109,7 @@ impl GitDiffApp {
         self.staging.commit_amend = false;
         self.changes.local_branches.clear();
         self.changes.working_files.clear();
-        self.changes.working_file_diffs.clear();
+        self.changes.clear_diff_data();
         self.staging.selected_files.clear();
         self.staging.selection_pending = false;
         self.changes.collapsed_files.clear();
@@ -242,7 +242,7 @@ impl GitDiffApp {
         self.staging.commit_amend = false;
         self.changes.local_branches.clear();
         self.changes.working_files.clear();
-        self.changes.working_file_diffs.clear();
+        self.changes.clear_diff_data();
         self.changes.pending_scroll_to_file = None;
         self.changes.diff_generation = self.changes.diff_generation.wrapping_add(1);
         self.search.results = TextSearchResults::default();

@@ -7,7 +7,7 @@ use crate::features::branches::BranchActionResult;
 use crate::features::changes::GitActionResult;
 use crate::features::changes::parser::parse_side_by_side_diff;
 use crate::features::history::{
-    CommitDetailResult, CommitDetailState, HistoryLoadResult, StashListResult,
+    CommitDetailResult, CommitDetailState, CommitDiffResult, HistoryLoadResult, StashListResult,
 };
 use crate::git::{self, CherryPickOutcome, LogCommit, ResetMode};
 use crate::i18n;
@@ -18,6 +18,8 @@ impl GitDiffApp {
         self.history.show_modal = false;
         self.history.search.clear();
         self.history.log_commits.clear();
+        self.history.log_generation = self.history.log_generation.wrapping_add(1);
+        self.history.cached_filtered_indices.clear();
         self.history.log_has_more = false;
         self.history.is_loading_log = false;
         self.history.error = None;
@@ -203,6 +205,9 @@ impl GitDiffApp {
             commit: commit.clone(),
             details: None,
             diffs: Vec::new(),
+            diff_loaded: false,
+            is_loading_diff: false,
+            diff_error: None,
             show_diff_preview: false,
             collapsed: HashMap::new(),
             expanded: HashSet::new(),
@@ -220,23 +225,69 @@ impl GitDiffApp {
             if cancel.is_cancelled() {
                 return;
             }
-            let res = git::get_commit_details(&repo_path, &hash_for_thread);
-            let (details, diffs) = match res {
-                Ok(d) => {
-                    let mut status_map = HashMap::with_capacity(d.files.len());
-                    for f in &d.files {
-                        status_map.insert(f.path.clone(), f.status.clone());
-                    }
-                    let parsed = parse_side_by_side_diff(&d.diff_raw, &status_map, false);
-                    (Ok(d), parsed)
-                }
-                Err(e) => (Err(e), Vec::new()),
-            };
+            let details = git::get_commit_metadata(&repo_path, &hash_for_thread);
+            if cancel.is_cancelled() {
+                return;
+            }
             let _ = tx.send(CommitDetailResult {
                 request_id,
                 project_id,
                 full_hash,
                 details,
+            });
+            ctx_clone.request_repaint();
+        });
+    }
+
+    pub(crate) fn spawn_commit_diff_load(&mut self, ctx: &egui::Context, full_hash: String) {
+        let Some((project_id, repo_path)) = self
+            .selected_project()
+            .map(|p| (p.record.id, p.record.path.clone()))
+        else {
+            return;
+        };
+        let status_map: HashMap<String, String> = self
+            .history
+            .selected_commit_detail
+            .as_ref()
+            .and_then(|s| s.details.as_ref())
+            .map(|d| {
+                d.files
+                    .iter()
+                    .map(|f| (f.path.clone(), f.status.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        if let Some(state) = self.history.selected_commit_detail.as_mut()
+            && state.commit.full_hash == full_hash
+        {
+            state.is_loading_diff = true;
+            state.diff_error = None;
+        }
+
+        let (request_id, cancel) = self
+            .task_coord
+            .begin_read(ReadSlot::CommitDiffLoad, project_id);
+        let tx = self.history.detail_diff_tx.clone();
+        let ctx_clone = ctx.clone();
+        let gate = self.task_coord.read_gate();
+        let hash_for_thread = full_hash.clone();
+
+        std::thread::spawn(move || {
+            let _permit = gate.acquire();
+            if cancel.is_cancelled() {
+                return;
+            }
+            let diffs = git::get_commit_diff_raw(&repo_path, &hash_for_thread)
+                .map(|raw| parse_side_by_side_diff(&raw, &status_map, false));
+            if cancel.is_cancelled() {
+                return;
+            }
+            let _ = tx.send(CommitDiffResult {
+                request_id,
+                project_id,
+                full_hash,
                 diffs,
             });
             ctx_clone.request_repaint();
@@ -474,6 +525,7 @@ impl GitDiffApp {
             } else {
                 self.history.log_commits = res.commits;
             }
+            self.history.log_generation = self.history.log_generation.wrapping_add(1);
         }
     }
 
@@ -497,11 +549,40 @@ impl GitDiffApp {
                 match res.details {
                     Ok(d) => {
                         state.details = Some(d);
-                        state.diffs = res.diffs;
                         state.error = None;
                     }
                     Err(e) => {
                         state.error = Some(e);
+                    }
+                }
+            }
+        }
+    }
+
+    pub(crate) fn drain_commit_diffs(&mut self) {
+        while let Ok(res) = self.history.detail_diff_rx.try_recv() {
+            if !self.task_coord.is_read_current(
+                ReadSlot::CommitDiffLoad,
+                res.request_id,
+                self.workspace.selected_project_id,
+                res.project_id,
+            ) {
+                continue;
+            }
+            self.task_coord
+                .complete_read(ReadSlot::CommitDiffLoad, res.request_id);
+            if let Some(state) = self.history.selected_commit_detail.as_mut()
+                && state.commit.full_hash == res.full_hash
+            {
+                state.is_loading_diff = false;
+                match res.diffs {
+                    Ok(diffs) => {
+                        state.diffs = diffs;
+                        state.diff_loaded = true;
+                        state.diff_error = None;
+                    }
+                    Err(e) => {
+                        state.diff_error = Some(e);
                     }
                 }
             }

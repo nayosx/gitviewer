@@ -4,7 +4,9 @@ use std::io::Read;
 use std::ops::ControlFlow;
 use std::time::{Duration, Instant};
 
-use crate::features::changes::parser::{FileDiff, RowType};
+#[cfg(test)]
+use crate::features::changes::parser::FileDiff;
+use crate::features::changes::parser::RowType;
 use crate::git::executor::{
     CancelToken, DEFAULT_MAX_STREAM_LINE_BYTES, GitCommandSpec, GitError, GitExecutor, GitOpKind,
 };
@@ -32,6 +34,21 @@ pub struct FilePreviewData {
     pub repo_path: String,
     pub rel_path: String,
     pub content: FilePreviewContent,
+}
+
+impl FilePreviewData {
+    pub fn estimated_heap_bytes(&self) -> usize {
+        use std::mem::size_of;
+        let content_bytes = match &self.content {
+            FilePreviewContent::Lines { lines, .. } => {
+                lines.capacity() * size_of::<String>()
+                    + lines.iter().map(|s| s.capacity()).sum::<usize>()
+            }
+            FilePreviewContent::Binary { .. } | FilePreviewContent::Missing => 0,
+            FilePreviewContent::Error(e) => e.capacity(),
+        };
+        size_of::<Self>() + self.repo_path.capacity() + self.rel_path.capacity() + content_bytes
+    }
 }
 
 /// Safely loads a read-only file preview up to `MAX_PREVIEW_BYTES`, preventing path traversal and binary dumps.
@@ -662,6 +679,7 @@ pub fn build_centered_snippet(
 
 /// Searches inside the already-parsed in-memory `FileDiff` list.
 /// Returns both the grouped results (capped at `MAX_SEARCH_RESULTS`) and per-file total match counts.
+#[cfg(test)]
 pub fn search_in_diffs(
     diffs: &[FileDiff],
     query: &str,
@@ -688,7 +706,8 @@ pub fn search_in_diffs(
         let mut file_total = 0usize;
         let mut group_matches = Vec::new();
 
-        for row in &file.unified_rows {
+        for idx in 0..file.unified_len() {
+            let row = file.unified_row(idx);
             if matches!(row.row_type, RowType::Hunk | RowType::Empty) {
                 continue;
             }
@@ -700,7 +719,7 @@ pub fn search_in_diffs(
             }
 
             let ranges = find_match_ranges(
-                &row.text,
+                row.text,
                 trimmed_query,
                 options.case_sensitive,
                 options.whole_word,
@@ -733,7 +752,7 @@ pub fn search_in_diffs(
                 line_number,
                 column: Some(first_col),
                 origin,
-                line_text: row.text.clone(),
+                line_text: row.text.to_string(),
             });
             results.total_matches += 1;
         }
@@ -748,6 +767,339 @@ pub fn search_in_diffs(
                 in_diff: true,
                 matches: group_matches,
             });
+        }
+    }
+
+    results.total_files = results.groups.len();
+    results.elapsed_ms = started.elapsed().as_millis() as u64;
+    (results, per_file_counts)
+}
+
+fn parse_diff_hunk_start(line: &str) -> Option<(usize, usize)> {
+    let rest = line.strip_prefix("@@ -")?;
+    let mut parts = rest.split_whitespace();
+    let left_part = parts.next()?;
+    let right_part = parts.next()?.strip_prefix('+')?;
+    let l_num = left_part.split(',').next()?.parse::<usize>().ok()?;
+    let r_num = right_part.split(',').next()?.parse::<usize>().ok()?;
+    Some((l_num, r_num))
+}
+
+fn parse_diff_header_target(rest: &str) -> String {
+    if let Some(after_a) = rest.strip_prefix("a/")
+        && let Some((_old, new_path)) = after_a.rsplit_once(" b/")
+        && !new_path.is_empty()
+    {
+        return new_path.to_string();
+    }
+    rest.rsplit_once(" b/")
+        .map(|(_, s)| s.to_string())
+        .unwrap_or_else(|| rest.to_string())
+}
+
+/// Streams `git diff` (unstaged), `git diff --cached` (staged), and untracked files
+/// line-by-line so `DiffOnly` search covers 100% of working changes even when diffs
+/// are unloaded or evicted from the cache.
+pub fn search_in_working_diffs_streaming(
+    repo_path: &str,
+    working_files: &[crate::git::WorkingFile],
+    ignore_whitespace: bool,
+    query: &str,
+    options: &SearchOptions,
+    cancel: Option<&CancelToken>,
+) -> (TextSearchResults, HashMap<(bool, String), usize>) {
+    let started = Instant::now();
+    let trimmed_query = query.trim();
+    let exclude = ExcludeMatcher::from_options(options);
+    let mut per_file_counts: HashMap<(bool, String), usize> = HashMap::new();
+    let mut results = TextSearchResults {
+        query: trimmed_query.to_string(),
+        options: options.clone(),
+        ..Default::default()
+    };
+
+    if trimmed_query.is_empty() {
+        return (results, per_file_counts);
+    }
+
+    let mut has_unstaged_tracked = false;
+    let mut has_staged = false;
+    let mut untracked_paths = Vec::new();
+    for f in working_files {
+        if f.index_status == '?' && f.worktree_status == '?' {
+            if !exclude.is_excluded(&f.path) {
+                untracked_paths.push(f.path.clone());
+            }
+            continue;
+        }
+        if f.worktree_status != ' ' && f.worktree_status != '!' {
+            has_unstaged_tracked = true;
+        }
+        if f.is_staged() {
+            has_staged = true;
+        }
+    }
+
+    let mut stream_one = |staged: bool| -> Result<(), GitError> {
+        let mut args = vec!["-c", "core.quotepath=false", "diff"];
+        if staged {
+            args.push("--cached");
+        }
+        if ignore_whitespace {
+            args.push("-w");
+        }
+        let spec = GitCommandSpec::new(GitOpKind::Read)
+            .in_repo(repo_path)
+            .args(args)
+            .timeout(Duration::from_secs(30));
+
+        let mut cur_file = String::new();
+        let mut cur_excluded = true;
+        let mut cur_binary = false;
+        let mut left_line = 0usize;
+        let mut right_line = 0usize;
+        let mut group_idx: Option<usize> = None;
+
+        GitExecutor.run_streaming_lines(
+            &spec,
+            cancel,
+            DEFAULT_MAX_STREAM_LINE_BYTES,
+            |line_bytes| {
+                let raw = String::from_utf8_lossy(line_bytes);
+                let line = raw.trim_end_matches(['\r', '\n']);
+
+                if let Some(rest) = line.strip_prefix("diff --git ") {
+                    cur_file = parse_diff_header_target(rest);
+                    cur_excluded = exclude.is_excluded(&cur_file);
+                    cur_binary = false;
+                    group_idx = None;
+                    left_line = 0;
+                    right_line = 0;
+                    return ControlFlow::Continue(());
+                }
+                if cur_file.is_empty() || cur_excluded || cur_binary {
+                    return ControlFlow::Continue(());
+                }
+                if (line.starts_with("Binary files ") && line.ends_with(" differ"))
+                    || line == "GIT binary patch"
+                {
+                    cur_binary = true;
+                    return ControlFlow::Continue(());
+                }
+                if let Some(plus_path) = line.strip_prefix("+++ b/") {
+                    if !plus_path.is_empty() && plus_path != cur_file {
+                        cur_file = plus_path.to_string();
+                        cur_excluded = exclude.is_excluded(&cur_file);
+                        group_idx = None;
+                    }
+                    return ControlFlow::Continue(());
+                }
+                if line.starts_with("@@") {
+                    if let Some((l, r)) = parse_diff_hunk_start(line) {
+                        left_line = l;
+                        right_line = r;
+                    }
+                    return ControlFlow::Continue(());
+                }
+                if line.starts_with("index ")
+                    || line.starts_with("--- ")
+                    || line.starts_with("+++ ")
+                    || line.starts_with("new file mode")
+                    || line.starts_with("deleted file mode")
+                    || line.starts_with("rename ")
+                    || line.starts_with("similarity ")
+                    || line.starts_with("old mode")
+                    || line.starts_with("new mode")
+                {
+                    return ControlFlow::Continue(());
+                }
+
+                let (row_type, text, line_num) = if let Some(stripped) = line.strip_prefix('-') {
+                    let n = left_line;
+                    left_line += 1;
+                    (RowType::Del, stripped, Some(n))
+                } else if let Some(stripped) = line.strip_prefix('+') {
+                    let n = right_line;
+                    right_line += 1;
+                    (RowType::Add, stripped, Some(n))
+                } else if let Some(stripped) = line.strip_prefix(' ') {
+                    let n = right_line;
+                    left_line += 1;
+                    right_line += 1;
+                    (RowType::Ctx, stripped, Some(n))
+                } else {
+                    return ControlFlow::Continue(());
+                };
+
+                match options.diff_line_filter {
+                    DiffLineFilter::All => {}
+                    DiffLineFilter::AddedOnly if row_type != RowType::Add => {
+                        return ControlFlow::Continue(());
+                    }
+                    DiffLineFilter::DeletedOnly if row_type != RowType::Del => {
+                        return ControlFlow::Continue(());
+                    }
+                    _ => {}
+                }
+
+                let ranges = find_match_ranges(
+                    text,
+                    trimmed_query,
+                    options.case_sensitive,
+                    options.whole_word,
+                );
+                if ranges.is_empty() {
+                    return ControlFlow::Continue(());
+                }
+
+                *per_file_counts
+                    .entry((staged, cur_file.clone()))
+                    .or_insert(0) += ranges.len();
+
+                if results.total_matches >= MAX_SEARCH_RESULTS {
+                    results.truncated = true;
+                    return ControlFlow::Continue(());
+                }
+
+                let origin = match row_type {
+                    RowType::Add => MatchOrigin::DiffAdd,
+                    RowType::Del => MatchOrigin::DiffDel,
+                    _ => MatchOrigin::DiffCtx,
+                };
+                let first_col = text[..ranges[0].0].chars().count() + 1;
+                let item = TextSearchMatch {
+                    file_path: cur_file.clone(),
+                    is_staged: staged,
+                    in_diff: true,
+                    line_number: line_num,
+                    column: Some(first_col),
+                    origin,
+                    line_text: text.to_string(),
+                };
+                if let Some(idx) = group_idx {
+                    results.groups[idx].matches.push(item);
+                } else {
+                    let idx = results.groups.len();
+                    group_idx = Some(idx);
+                    results.groups.push(FileSearchGroup {
+                        file_path: cur_file.clone(),
+                        is_staged: staged,
+                        in_diff: true,
+                        matches: vec![item],
+                    });
+                }
+                results.total_matches += 1;
+                ControlFlow::Continue(())
+            },
+        )?;
+        Ok(())
+    };
+
+    if has_unstaged_tracked {
+        match stream_one(false) {
+            Ok(()) => {}
+            Err(GitError::Cancelled) => {
+                results.groups.clear();
+                results.total_matches = 0;
+                results.truncated = false;
+                per_file_counts.clear();
+                results.elapsed_ms = started.elapsed().as_millis() as u64;
+                return (results, per_file_counts);
+            }
+            Err(e) => results.error = Some(e.to_string()),
+        }
+    }
+    if has_staged {
+        match stream_one(true) {
+            Ok(()) => {}
+            Err(GitError::Cancelled) => {
+                results.groups.clear();
+                results.total_matches = 0;
+                results.truncated = false;
+                per_file_counts.clear();
+                results.elapsed_ms = started.elapsed().as_millis() as u64;
+                return (results, per_file_counts);
+            }
+            Err(e) => {
+                if results.error.is_none() {
+                    results.error = Some(e.to_string());
+                }
+            }
+        }
+    }
+
+    if options.diff_line_filter != DiffLineFilter::DeletedOnly && !untracked_paths.is_empty() {
+        let canon_root = crate::git::paths::canonicalize_repo_root(repo_path).ok();
+        if let Some(root) = canon_root {
+            for rel_path in untracked_paths {
+                if cancel.is_some_and(CancelToken::is_cancelled) {
+                    results.groups.clear();
+                    results.total_matches = 0;
+                    results.truncated = false;
+                    per_file_counts.clear();
+                    break;
+                }
+                let Ok(full) =
+                    crate::git::paths::resolve_existing_repo_file_with_root(&root, &rel_path)
+                else {
+                    continue;
+                };
+                let Ok(file) = File::open(&full) else {
+                    continue;
+                };
+                let mut buf = Vec::new();
+                if file.take(512 * 1024 + 1).read_to_end(&mut buf).is_err() {
+                    continue;
+                }
+                if buf.len() > 512 * 1024 || buf[..buf.len().min(BINARY_SNIFF_BYTES)].contains(&0u8)
+                {
+                    continue;
+                }
+                let text = String::from_utf8_lossy(&buf);
+                let mut group_idx: Option<usize> = None;
+                for (i, line) in text.lines().enumerate() {
+                    let line = line.trim_end_matches('\r');
+                    let ranges = find_match_ranges(
+                        line,
+                        trimmed_query,
+                        options.case_sensitive,
+                        options.whole_word,
+                    );
+                    if ranges.is_empty() {
+                        continue;
+                    }
+                    *per_file_counts
+                        .entry((false, rel_path.clone()))
+                        .or_insert(0) += ranges.len();
+                    if results.total_matches >= MAX_SEARCH_RESULTS {
+                        results.truncated = true;
+                        continue;
+                    }
+                    let first_col = line[..ranges[0].0].chars().count() + 1;
+                    let item = TextSearchMatch {
+                        file_path: rel_path.clone(),
+                        is_staged: false,
+                        in_diff: true,
+                        line_number: Some(i + 1),
+                        column: Some(first_col),
+                        origin: MatchOrigin::DiffAdd,
+                        line_text: line.to_string(),
+                    };
+                    if let Some(idx) = group_idx {
+                        results.groups[idx].matches.push(item);
+                    } else {
+                        let idx = results.groups.len();
+                        group_idx = Some(idx);
+                        results.groups.push(FileSearchGroup {
+                            file_path: rel_path.clone(),
+                            is_staged: false,
+                            in_diff: true,
+                            matches: vec![item],
+                        });
+                    }
+                    results.total_matches += 1;
+                }
+            }
         }
     }
 

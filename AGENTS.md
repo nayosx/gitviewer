@@ -13,7 +13,8 @@ Aplicación de escritorio en **Rust** (`edition = "2024"`) que funciona como **v
 - [src/jobs/mod.rs](src/jobs/mod.rs): `TaskCoordinator`, `ReadSlot` y `ConcurrencyGate` (cancelación de lecturas obsoletas sin cancelar escrituras, coalescing de `RepoLoad` y seguimiento de acciones por proyecto).
 - [src/persistence/](src/persistence/mod.rs): capa SQLite dividida en `paths.rs`, `settings.rs`, `projects.rs`, `shortcuts.rs`, `migration.rs` y `tests.rs` (esquema `settings`, `projects`, `git_shortcuts` y migración legacy).
 - [src/platform/](src/platform/mod.rs): integraciones de SO aisladas (`dialogs.rs` con `rfd`, `launcher.rs` para editor/explorador y `terminal.rs` para lanzamiento multiplataforma de terminal y `apply_macos_path`).
-- [src/syntax.rs](src/syntax.rs), [src/theme.rs](src/theme.rs), [src/i18n.rs](src/i18n.rs), [src/icons.rs](src/icons.rs) y [src/ui/](src/ui/): tokenizador de sintaxis sin dependencias, temas Dark/Light + JSON Loader (`themes/`), i18n `es`/`en` (`AppLanguage::{Auto, Es, En}`), fuente Codicon embebida ([assets/codicon.ttf](assets/codicon.ttf)) y componentes reutilizables de egui.
+- [src/syntax.rs](src/syntax.rs), [src/theme.rs](src/theme.rs), [src/i18n.rs](src/i18n.rs), [src/icons.rs](src/icons.rs) y [src/ui/](src/ui/): tokenizador de sintaxis sin dependencias (con `LexerState` multilínea y caché LRU de 4 MB independiente del tema), temas Dark/Light + JSON Loader (`themes/`), i18n `es`/`en` (`AppLanguage::{Auto, Es, En}`), fuente Codicon embebida ([assets/codicon.ttf](assets/codicon.ttf)) y componentes reutilizables de egui.
+- [src/cache.rs](src/cache.rs): `ByteLruCache<K, V>` seguro (sin `unsafe`), O(1), con presupuesto estricto en bytes para cachés de diffs (32 MB), vista previa (8 MB) y tokens de sintaxis (4 MB).
 
 ### Mapa de funcionalidades para agentes de IA
 
@@ -71,7 +72,15 @@ Aplicación de escritorio en **Rust** (`edition = "2024"`) que funciona como **v
 - Expresa las dimensiones en puntos lógicos de egui. El sidebar pasa a una lista desplegable por debajo de 520 puntos de ancho. Stage y Commit pasa a una ventana interna por debajo de 650 puntos. Permite que los grupos de controles se distribuyan en varias líneas cuando sea necesario.
 - Conserva la altura densa y la virtualización de las filas de código, grafo, resultados de búsqueda y archivos preparados. Ejecuta animaciones durante interacción o trabajo activo. Mantén las operaciones de Git, el esquema de SQLite y la resolución de `ToolbarDensity` en sus módulos actuales.
 
-## 6. Comandos de verificación
+## 6. Convenciones de rendimiento (Etapa 3)
+
+- **Carga diferida obligatoria**: al abrir/recargar un repositorio usar `get_working_summary_with_cancel` (`status --porcelain=v2 --branch -uall -z` + `--numstat -z`) y `DiffFileMeta`. No cargar cuerpos completos de todos los diffs ni leer archivos untracked al abrir; usar `spawn_diff_batch_load` por lotes bajo demanda según el viewport (`DiffLoadState::{NotLoaded, Queued, Loading, Loaded, TooLarge, Binary, Empty, Error}`).
+- **Representación canónica**: mantener `FileDiff` con buffer `arena: String` único, `CanonicalLine` y `SbsRowRef` (sin duplicar texto entre side-by-side y unificado). Calcular segmentos inline solo bajo demanda con `compute_inline_segments_borrowed` (omitir líneas `> 4,096 B` sin truncar contenido).
+- **Cachés con presupuesto en bytes**: usar `ByteLruCache` (`src/cache.rs`) para datos costosos, incluyendo `(project_id, generation, ...)` en la clave e invalidando de forma conservadora ante mutaciones Git o cambios de `-w`.
+- **Búsqueda `DiffOnly` completa**: `search_in_working_diffs_streaming` debe examinar todos los cambios mediante `GitExecutor::run_streaming_lines` y lectura segura de untracked, nunca limitarse a los diffs cacheados.
+- **Instrumentación opcional**: las métricas de procesos Git viven tras `#[cfg(any(test, feature = "perf-metrics"))]` (`Cargo.toml`); mantenerlas desactivadas por defecto en releases normales. Ver [PERFORMANCE.md](PERFORMANCE.md).
+
+## 7. Comandos de verificación
 
 ```bash
 cargo fmt --all -- --check

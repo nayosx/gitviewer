@@ -47,11 +47,23 @@ fn lane_x(origin_x: f32, col: usize) -> f32 {
     origin_x + LANE_LEFT_PAD + (col as f32) * LANE_SPACING
 }
 
+fn contains_ignore_case(haystack: &str, needle_lower: &str) -> bool {
+    if haystack.is_ascii() && needle_lower.is_ascii() {
+        let hb = haystack.as_bytes();
+        let nb = needle_lower.as_bytes();
+        if nb.len() > hb.len() {
+            return false;
+        }
+        return hb.windows(nb.len()).any(|w| w.eq_ignore_ascii_case(nb));
+    }
+    haystack.to_lowercase().contains(needle_lower)
+}
+
 fn commit_matches_query(c: &LogCommit, row: Option<&GraphRow>, q_lower: &str) -> bool {
-    if c.subject.to_lowercase().contains(q_lower)
-        || c.short_hash.to_lowercase().contains(q_lower)
-        || c.full_hash.to_lowercase().contains(q_lower)
-        || c.author_name.to_lowercase().contains(q_lower)
+    if contains_ignore_case(&c.subject, q_lower)
+        || contains_ignore_case(&c.short_hash, q_lower)
+        || contains_ignore_case(&c.full_hash, q_lower)
+        || contains_ignore_case(&c.author_name, q_lower)
     {
         return true;
     }
@@ -64,7 +76,7 @@ fn commit_matches_query(c: &LogCommit, row: Option<&GraphRow>, q_lower: &str) ->
                 | ParsedRef::Tag(n) => n.as_str(),
                 ParsedRef::DetachedHead => "HEAD",
             };
-            if name.to_lowercase().contains(q_lower) {
+            if contains_ignore_case(name, q_lower) {
                 return true;
             }
         }
@@ -77,6 +89,10 @@ pub fn render_branch_graph(
     ui: &mut egui::Ui,
     commits: &[LogCommit],
     layout: &GraphLayout,
+    hash_to_idx: &std::collections::HashMap<String, usize>,
+    generation: u64,
+    cached_filter_key: &mut (u64, String),
+    cached_filtered_indices: &mut Vec<usize>,
     scope: &mut GraphBranchScope,
     search_query: &mut String,
     show_remote_bookmarks: &mut bool,
@@ -211,7 +227,7 @@ pub fn render_branch_graph(
     // Reserve bottom space if an inspector bar will be rendered
     let selected_commit_idx = selected_hash
         .as_deref()
-        .and_then(|h| commits.iter().position(|c| c.full_hash == h));
+        .and_then(|h| hash_to_idx.get(h).copied());
     let reserve_header = 26.0;
     let reserve_pager = if has_more && !is_loading {
         tokens::BUTTON_HEIGHT + tokens::SM
@@ -226,21 +242,25 @@ pub fn render_branch_graph(
     let scroll_max_h = (ui.available_height() - reserve_header - reserve_pager - reserve_inspector)
         .max(ROW_HEIGHT * 2.0);
 
-    let q_trimmed = search_query.trim().to_lowercase();
-    let is_filtered = !q_trimmed.is_empty();
-    let visible_indices: Vec<usize> = if is_filtered {
-        commits
-            .iter()
-            .enumerate()
-            .filter_map(|(idx, c)| {
-                commit_matches_query(c, layout.rows.get(idx), &q_trimmed).then_some(idx)
-            })
-            .collect()
+    let q_raw = search_query.trim();
+    let is_filtered = !q_raw.is_empty();
+    if is_filtered && (cached_filter_key.0 != generation || cached_filter_key.1 != q_raw) {
+        let q_lower = q_raw.to_lowercase();
+        cached_filtered_indices.clear();
+        for (idx, c) in commits.iter().enumerate() {
+            if commit_matches_query(c, layout.rows.get(idx), &q_lower) {
+                cached_filtered_indices.push(idx);
+            }
+        }
+        *cached_filter_key = (generation, q_raw.to_string());
+    }
+    let visible_count = if is_filtered {
+        cached_filtered_indices.len()
     } else {
-        (0..commits.len()).collect()
+        commits.len()
     };
 
-    if visible_indices.is_empty() {
+    if visible_count == 0 {
         ui.add_space(12.0);
         ui.label(
             RichText::new(t(
@@ -256,9 +276,13 @@ pub fn render_branch_graph(
             .auto_shrink([false, false]);
 
         if let Some(target_hash) = pending_scroll_hash.take()
-            && let Some(vis_pos) = visible_indices
-                .iter()
-                .position(|&idx| commits[idx].full_hash == target_hash)
+            && let Some(vis_pos) = if is_filtered {
+                cached_filtered_indices
+                    .iter()
+                    .position(|&idx| commits[idx].full_hash == target_hash)
+            } else {
+                hash_to_idx.get(&target_hash).copied()
+            }
         {
             let target_y = ((vis_pos as f32) * ROW_HEIGHT - scroll_max_h * 0.35).max(0.0);
             scroll_area = scroll_area.vertical_scroll_offset(target_y);
@@ -284,10 +308,14 @@ pub fn render_branch_graph(
 
                 render_graph_column_header(ui, graph_col_w, show_author, pal, frame_border);
 
-                scroll_area.show_rows(ui, ROW_HEIGHT, visible_indices.len(), |ui, row_range| {
+                scroll_area.show_rows(ui, ROW_HEIGHT, visible_count, |ui, row_range| {
                     ui.set_min_width(ui.available_width());
                     for vis_idx in row_range {
-                        let commit_idx = visible_indices[vis_idx];
+                        let commit_idx = if is_filtered {
+                            cached_filtered_indices[vis_idx]
+                        } else {
+                            vis_idx
+                        };
                         let commit = &commits[commit_idx];
                         let row_layout = layout.rows.get(commit_idx);
                         let is_selected =

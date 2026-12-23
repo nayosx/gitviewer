@@ -40,11 +40,13 @@ impl eframe::App for GitDiffApp {
             ctx.request_repaint();
         }
         self.drain_repo_loads(ctx);
+        self.drain_diff_batches(ctx);
         self.drain_git_actions(ctx);
         self.drain_conflict_saves(ctx);
         self.drain_conflict_loads();
         self.drain_history_loads();
         self.drain_commit_details();
+        self.drain_commit_diffs();
         self.drain_stash_lists();
         self.drain_branch_lists();
         self.drain_branch_actions(ctx);
@@ -496,6 +498,10 @@ impl GitDiffApp {
                         ui,
                         &self.graph.commits,
                         &self.graph.layout,
+                        &self.graph.hash_to_idx,
+                        self.graph.generation,
+                        &mut self.graph.cached_filter_key,
+                        &mut self.graph.cached_filtered_indices,
                         &mut self.graph.scope,
                         &mut self.graph.search,
                         &mut self.graph.show_remote_bookmarks,
@@ -519,7 +525,7 @@ impl GitDiffApp {
                     return;
                 }
 
-                self.ensure_diff_match_counts();
+                self.ensure_diff_match_counts(Some(ctx));
                 let mut filtered_indices = Some(self.filtered_diff_indices());
                 if ui.available_height() < 200.0 {
                     egui::CollapsingHeader::new(t("Filtros y vista", "Filters and view"))

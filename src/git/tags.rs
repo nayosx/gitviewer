@@ -1,10 +1,14 @@
 use crate::git::executor::lock_repo_write;
-use crate::git::models::{RemoteActionError, TagInfo};
+use crate::git::models::RemoteActionError;
+#[cfg(test)]
+use crate::git::models::TagInfo;
 use crate::git::parsers::{
     build_push_all_tags_command, build_push_tag_command, build_remote_delete_tag_command,
     parse_semver_tag,
 };
-use crate::git::runner::{run_git, run_git_c_locale, run_git_network};
+#[cfg(test)]
+use crate::git::runner::run_git_c_locale;
+use crate::git::runner::{run_git, run_git_network};
 use crate::i18n::{self, t};
 
 pub fn validate_tag_name(
@@ -41,6 +45,7 @@ pub fn validate_tag_name(
     Ok(name.to_string())
 }
 
+#[cfg(test)]
 pub fn list_tags(repo_path: &str) -> Result<Vec<TagInfo>, String> {
     let out = run_git_c_locale(
         repo_path,

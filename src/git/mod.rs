@@ -14,30 +14,34 @@ pub(crate) mod tags;
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+pub(crate) use branches::load_repo_branch_summary;
 pub(crate) use branches::{
     create_local_branch, delete_local_and_remote_branch, delete_local_branch, delete_remote_branch,
-    fetch_remote_prune, list_branch_catalog, load_repo_branch_summary, pull_current_branch,
-    push_current_branch_with_options, rename_branch_with_remote, rename_local_branch,
-    rename_remote_branch_only, switch_branch,
+    fetch_remote_prune, list_branch_catalog, load_repo_branches_and_remotes_fast,
+    pull_current_branch, push_current_branch_with_options, rename_branch_with_remote,
+    rename_local_branch, rename_remote_branch_only, switch_branch,
 };
 #[cfg(test)]
 pub(crate) use branches::{get_branch_sync_status, get_current_branch, list_local_branches};
-#[cfg(test)]
-pub(crate) use commits::commit_staged;
 pub(crate) use commits::{
-    cherry_pick_commit, commit_staged_with_options, get_commit_details, get_commit_graph_log,
-    get_commit_log, get_last_commit_message, remote_branches_containing_commit, revert_commit,
-    rollback_to_commit,
+    cherry_pick_commit, commit_staged_with_options, get_commit_diff_raw, get_commit_graph_log_page,
+    get_commit_log, get_commit_metadata, get_last_commit_message,
+    remote_branches_containing_commit, revert_commit, rollback_to_commit,
 };
+#[cfg(test)]
+pub(crate) use commits::{commit_staged, get_commit_details, get_commit_graph_log};
 pub(crate) use merge::{
     abort_merge_operation, continue_merge_operation, get_repo_merge_state, merge_branch,
     resolve_delete_modify_conflict, resolve_file_write_and_stage_checked,
 };
+#[cfg(test)]
+pub(crate) use models::WorkingDiff;
 pub(crate) use models::{
     BranchCatalog, BranchSyncStatus, CherryPickOutcome, CommitDetails, ConflictResolveError,
     DeleteModifyResolution, GraphBranchScope, LogCommit, MergeOperationKind, MergeOutcome,
     PullOutcome, RemoteActionError, RemoteEntry, RepoMergeState, ResetMode, StashEntry,
-    UntrackedFile, WorkingDiff, WorkingFile,
+    UntrackedFile, WorkingFile, WorkingSummary,
 };
 pub(crate) use parsers::{
     build_fetch_prune_command, build_pull_command, build_push_all_tags_command,
@@ -56,8 +60,9 @@ pub(crate) use staging::{
 };
 pub(crate) use stash::{apply_stash, create_manual_stash, drop_stash, list_stashes};
 #[cfg(test)]
-pub(crate) use status_diff::get_file_diff;
-#[cfg(test)]
-pub(crate) use status_diff::get_working_diff;
-pub(crate) use status_diff::{get_working_diff_with_cancel, validate_single_repo};
+pub(crate) use status_diff::{get_file_diff, get_working_diff, get_working_diff_with_cancel};
+pub(crate) use status_diff::{
+    get_files_diff_batch_with_cancel, get_working_summary_with_cancel, read_untracked_file_single,
+    validate_single_repo,
+};
 pub(crate) use tags::{create_tag, delete_local_tag, delete_remote_tag, push_all_tags, push_tag};

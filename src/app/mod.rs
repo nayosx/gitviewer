@@ -91,28 +91,19 @@ pub(crate) struct GitDiffApp {
 }
 
 impl GitDiffApp {
-    pub(crate) fn new(cc: &eframe::CreationContext<'_>) -> Self {
+    pub(crate) fn new_with_db(
+        cc: &eframe::CreationContext<'_>,
+        db: Database,
+        settings: AppSettings,
+        startup_error: Option<String>,
+    ) -> Self {
         icons::install_fonts(&cc.egui_ctx);
         ui::install(&cc.egui_ctx);
 
-        let (db, startup_error) = match Database::open() {
-            Ok(db) => (db, None),
-            Err(err) => (
-                Database::open_in_memory().expect("No se pudo abrir SQLite en memoria"),
-                Some(err),
-            ),
-        };
-        let settings = db.load_settings();
         i18n::set_current_lang(settings.language.resolve());
-        let available_custom_themes = theme::load_all_themes(&themes_dir());
-        let initial_custom = if !settings.custom_theme_id.trim().is_empty() {
-            available_custom_themes
-                .iter()
-                .find(|c| c.id == settings.custom_theme_id.trim())
-                .cloned()
-        } else {
-            None
-        };
+        let initial_custom =
+            theme::load_startup_custom_theme(&themes_dir(), &settings.custom_theme_id);
+        let available_custom_themes = initial_custom.clone().into_iter().collect();
         let effective_startup_theme = initial_custom
             .as_ref()
             .map(|c| c.base)
@@ -135,7 +126,7 @@ impl GitDiffApp {
             exclude_enabled: settings.search_exclude_enabled,
             ..Default::default()
         };
-        let git_shortcuts = db.list_git_shortcuts();
+        // Shortcuts are loaded lazily from SQLite when the Shortcuts modal opens.
         let splash_icon = load_splash_icon_texture(&cc.egui_ctx);
 
         let (load_tx, load_rx) = mpsc::channel();
@@ -154,7 +145,7 @@ impl GitDiffApp {
             settings_ui,
             history: HistoryState::new(),
             branches: BranchState::new(),
-            shortcuts: ShortcutsState::new(git_shortcuts),
+            shortcuts: ShortcutsState::new(Vec::new()),
             copied_path: String::new(),
             copied_until: None,
             toast_message: None,

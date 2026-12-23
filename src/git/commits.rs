@@ -6,9 +6,7 @@ use crate::git::models::{
     CherryPickOutcome, CommitDetails, CommitFileChange, GraphBranchScope, LogCommit,
     MergeOperationKind, ResetMode,
 };
-use crate::git::parsers::{
-    parse_commit_log_output, parse_commit_log_output_with_head, parse_porcelain_z,
-};
+use crate::git::parsers::{parse_commit_log_output_with_head, parse_porcelain_z};
 use crate::git::runner::run_git;
 use crate::git::stash::stash_working_tree;
 use crate::git::status_diff::has_head_checked;
@@ -64,14 +62,42 @@ pub fn commit_staged_with_options(
     Ok(summary)
 }
 
+/// Resolves HEAD hash in a single Git call.
+/// Returns `Ok(None)` for unborn repositories (0 commits), `Err` for corrupt repos.
+pub(crate) fn resolve_head_hash_checked(repo_path: &str) -> Result<Option<String>, String> {
+    match crate::git::runner::run_git_c_locale(repo_path, &["rev-parse", "--verify", "HEAD"]) {
+        Ok(out) => {
+            let h = out.trim();
+            Ok((!h.is_empty()).then(|| h.to_string()))
+        }
+        Err(err) => {
+            let low = err.to_ascii_lowercase();
+            let looks_unborn = low.contains("needed a single revision")
+                || low.contains("unknown revision")
+                || low.contains("not a valid object name");
+            if looks_unborn
+                && crate::git::runner::run_git_c_locale(
+                    repo_path,
+                    &["rev-parse", "--is-inside-work-tree"],
+                )
+                .is_ok()
+            {
+                Ok(None)
+            } else {
+                Err(err)
+            }
+        }
+    }
+}
+
 pub fn get_commit_log(
     repo_path: &str,
     skip: usize,
     limit: usize,
 ) -> Result<(Vec<LogCommit>, bool), String> {
-    if !has_head_checked(repo_path)? {
+    let Some(head_hash) = resolve_head_hash_checked(repo_path)? else {
         return Ok((Vec::new(), false));
-    }
+    };
 
     let limit = limit.clamp(1, 200);
     let skip_arg = format!("--skip={skip}");
@@ -88,25 +114,46 @@ pub fn get_commit_log(
         ],
     )?;
 
-    Ok(parse_commit_log_output(&out, skip, limit))
+    Ok(parse_commit_log_output_with_head(
+        &out,
+        skip,
+        limit,
+        Some(&head_hash),
+        true,
+    ))
 }
 
+#[cfg(test)]
 pub fn get_commit_graph_log(
     repo_path: &str,
     scope: GraphBranchScope,
     limit: usize,
 ) -> Result<(Vec<LogCommit>, bool), String> {
-    if !has_head_checked(repo_path)? {
-        return Ok((Vec::new(), false));
-    }
+    let (commits, has_more, _head_hash) =
+        get_commit_graph_log_page(repo_path, scope, 0, limit, None)?;
+    Ok((commits, has_more))
+}
 
-    let head_hash = run_git(repo_path, &["rev-parse", "HEAD"])
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
+/// Loads a page of graph commits using a single `rev-parse --verify HEAD` check (or reusing
+/// `known_head_hash` on incremental pagination, cutting graph fetches down to 1 Git process).
+pub fn get_commit_graph_log_page(
+    repo_path: &str,
+    scope: GraphBranchScope,
+    skip: usize,
+    limit: usize,
+    known_head_hash: Option<&str>,
+) -> Result<(Vec<LogCommit>, bool, Option<String>), String> {
+    let head_hash = match known_head_hash {
+        Some(h) => Some(h.to_string()),
+        None => resolve_head_hash_checked(repo_path)?,
+    };
+    let Some(head_str) = head_hash.as_deref() else {
+        return Ok((Vec::new(), false, None));
+    };
 
     let limit = limit.clamp(1, 1000);
     let limit_arg = format!("{}", limit + 1);
+    let skip_arg = format!("--skip={skip}");
     let mut args: Vec<&str> = vec!["log", "--topo-order", "--decorate=full"];
     match scope {
         GraphBranchScope::All => args.push("--all"),
@@ -116,6 +163,9 @@ pub fn get_commit_graph_log(
         }
         GraphBranchScope::CurrentOnly => {}
     }
+    if skip > 0 {
+        args.push(&skip_arg);
+    }
     args.extend([
         "-n",
         &limit_arg,
@@ -124,47 +174,61 @@ pub fn get_commit_graph_log(
     ]);
 
     let out = run_git(repo_path, &args)?;
-    Ok(parse_commit_log_output_with_head(
-        &out,
-        0,
-        limit,
-        head_hash.as_deref(),
-        false,
-    ))
+    let (commits, has_more) =
+        parse_commit_log_output_with_head(&out, skip, limit, Some(head_str), false);
+    Ok((commits, has_more, head_hash))
 }
 
-pub fn get_commit_details(repo_path: &str, full_hash: &str) -> Result<CommitDetails, String> {
-    let name_status_out = run_git(
-        repo_path,
-        &[
-            "-c",
-            "core.quotepath=false",
-            "diff-tree",
-            "--no-commit-id",
-            "--name-status",
-            "-r",
-            "--root",
-            "--first-parent",
-            "-m",
-            full_hash,
-        ],
-    )?;
+/// Loads commit metadata (`diff-tree --name-status`, `diff-tree --numstat`, and
+/// `branch -r --contains`) in parallel without fetching the full diff body.
+pub fn get_commit_metadata(repo_path: &str, full_hash: &str) -> Result<CommitDetails, String> {
+    let (ns_res, num_res, rem_res) = std::thread::scope(|scope| {
+        let ns_h = scope.spawn(|| {
+            run_git(
+                repo_path,
+                &[
+                    "-c",
+                    "core.quotepath=false",
+                    "diff-tree",
+                    "--no-commit-id",
+                    "--name-status",
+                    "-r",
+                    "--root",
+                    "--first-parent",
+                    "-m",
+                    full_hash,
+                ],
+            )
+        });
+        let num_h = scope.spawn(|| {
+            run_git(
+                repo_path,
+                &[
+                    "-c",
+                    "core.quotepath=false",
+                    "diff-tree",
+                    "--no-commit-id",
+                    "--numstat",
+                    "-r",
+                    "--root",
+                    "--first-parent",
+                    "-m",
+                    full_hash,
+                ],
+            )
+        });
+        let rem_res = try_remote_branches_containing_commit(repo_path, full_hash);
+        let ns_res = ns_h
+            .join()
+            .unwrap_or_else(|_| Err("diff-tree name-status panicked".to_string()));
+        let num_res = num_h
+            .join()
+            .unwrap_or_else(|_| Err("diff-tree numstat panicked".to_string()));
+        (ns_res, num_res, rem_res)
+    });
 
-    let numstat_out = run_git(
-        repo_path,
-        &[
-            "-c",
-            "core.quotepath=false",
-            "diff-tree",
-            "--no-commit-id",
-            "--numstat",
-            "-r",
-            "--root",
-            "--first-parent",
-            "-m",
-            full_hash,
-        ],
-    )?;
+    let name_status_out = ns_res?;
+    let numstat_out = num_res?;
 
     let mut stats_by_path: HashMap<String, (Option<usize>, Option<usize>)> = HashMap::new();
     for line in numstat_out.lines() {
@@ -214,7 +278,22 @@ pub fn get_commit_details(repo_path: &str, full_hash: &str) -> Result<CommitDeta
         });
     }
 
-    let diff_raw = run_git(
+    let (on_remote_branches, remote_check_error) = match rem_res {
+        Ok(list) => (list, None),
+        Err(e) => (Vec::new(), Some(e)),
+    };
+
+    Ok(CommitDetails {
+        files,
+        diff_raw: String::new(),
+        on_remote_branches,
+        remote_check_error,
+    })
+}
+
+/// Fetches the raw unified diff body for a single commit (deferred until preview is expanded).
+pub fn get_commit_diff_raw(repo_path: &str, full_hash: &str) -> Result<String, String> {
+    run_git(
         repo_path,
         &[
             "-c",
@@ -225,20 +304,14 @@ pub fn get_commit_details(repo_path: &str, full_hash: &str) -> Result<CommitDeta
             "-m",
             full_hash,
         ],
-    )?;
+    )
+}
 
-    let (on_remote_branches, remote_check_error) =
-        match try_remote_branches_containing_commit(repo_path, full_hash) {
-            Ok(list) => (list, None),
-            Err(e) => (Vec::new(), Some(e)),
-        };
-
-    Ok(CommitDetails {
-        files,
-        diff_raw,
-        on_remote_branches,
-        remote_check_error,
-    })
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn get_commit_details(repo_path: &str, full_hash: &str) -> Result<CommitDetails, String> {
+    let mut details = get_commit_metadata(repo_path, full_hash)?;
+    details.diff_raw = get_commit_diff_raw(repo_path, full_hash)?;
+    Ok(details)
 }
 
 pub fn try_remote_branches_containing_commit(

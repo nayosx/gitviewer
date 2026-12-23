@@ -4,8 +4,8 @@ use eframe::egui::{self, Color32, RichText, ScrollArea, Stroke};
 
 use crate::app::{GitDiffApp, MainWorkspaceView};
 use crate::features::changes::StageFilter;
-use crate::features::changes::diff_view::{self, DiffCardAction, DiffRenderOptions};
-use crate::features::changes::parser::FileDiff;
+use crate::features::changes::diff_view::{self, DiffCardAction, DiffRenderOptions, LazyCardItem};
+use crate::features::changes::parser::{DiffLoadState, FileDiff};
 use crate::features::search::SearchScope;
 use crate::git::{self, WorkingFile};
 use crate::i18n::{self, t};
@@ -406,9 +406,9 @@ impl GitDiffApp {
             }
         }
 
-        self.ensure_diff_match_counts();
+        self.ensure_diff_match_counts(Some(ctx));
 
-        if self.is_loading_repo && self.changes.working_file_diffs.is_empty() {
+        if self.is_loading_repo && self.changes.working_file_metas.is_empty() {
             ui.vertical_centered(|ui| {
                 ui.add_space(40.0);
                 ui.add(egui::Spinner::new().size(24.0));
@@ -429,9 +429,34 @@ impl GitDiffApp {
 
         let total_filtered = filtered_indices.len();
         let visible_slice_len = self.changes.visible_working_count.min(total_filtered);
-        let visible: Vec<&FileDiff> = filtered_indices[..visible_slice_len]
+        let project_id = self.workspace.selected_project_id;
+        let cached_diffs: Vec<Option<std::sync::Arc<FileDiff>>> = filtered_indices
+            [..visible_slice_len]
             .iter()
-            .map(|&idx| &self.changes.working_file_diffs[idx])
+            .map(|&idx| {
+                let (is_staged, path) = {
+                    let meta = &self.changes.working_file_metas[idx];
+                    (meta.is_staged, meta.file_path.clone())
+                };
+                project_id.and_then(|pid| self.changes.get_cached_diff(pid, is_staged, &path))
+            })
+            .collect();
+        let visible_items: Vec<LazyCardItem<'_>> = filtered_indices[..visible_slice_len]
+            .iter()
+            .zip(cached_diffs.iter())
+            .map(|(&idx, diff_opt)| {
+                let meta = &self.changes.working_file_metas[idx];
+                let state = self
+                    .changes
+                    .diff_load_states
+                    .get(&(meta.is_staged, meta.file_path.clone()))
+                    .unwrap_or(&DiffLoadState::NotLoaded);
+                LazyCardItem {
+                    meta,
+                    state,
+                    diff: diff_opt.as_deref(),
+                }
+            })
             .collect();
 
         let empty_hint = if self.is_loading_repo {
@@ -445,6 +470,7 @@ impl GitDiffApp {
         let compact_cards = self.settings.toolbar_density.resolve_compact_cards(avail_w);
 
         let mut action = None;
+        let mut requested_loads = Vec::new();
         let search_counts_ref = if self.search.query.trim().is_empty() {
             None
         } else {
@@ -473,11 +499,12 @@ impl GitDiffApp {
                 copied_path: &self.copied_path,
                 empty_hint,
             };
-            action = diff_view::render_file_cards(
+            action = diff_view::render_lazy_file_cards(
                 ui,
-                &visible,
+                &visible_items,
                 &mut self.changes.collapsed_files,
                 &mut self.changes.expanded_large_files,
+                &mut requested_loads,
                 &pal,
                 &opts,
             );
@@ -494,6 +521,9 @@ impl GitDiffApp {
             }
         });
 
+        if !requested_loads.is_empty() {
+            self.spawn_diff_batch_load(ctx, requested_loads);
+        }
         if let Some(act) = action {
             self.handle_card_action(ctx, act);
         }
@@ -878,36 +908,41 @@ impl GitDiffApp {
                     .color(pal.text_muted),
                 );
                 ui.add_space(4.0);
-                ScrollArea::vertical().max_height(scroll_h).show(ui, |ui| {
-                    for f in &self.changes.working_files {
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(&f.status).monospace().strong());
-                            if ui
-                                .selectable_label(false, &f.path)
-                                .on_hover_text(t(
-                                    "Ir al diff de este archivo",
-                                    "Go to this file's diff",
-                                ))
-                                .clicked()
-                            {
-                                jump_to_file = Some(f.path.clone());
-                            }
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if ui
-                                        .small_button(icons::COPY)
-                                        .on_hover_text(t("Copiar ruta", "Copy path"))
-                                        .clicked()
-                                    {
-                                        copy_req = Some(f.path.clone());
-                                    }
-                                },
-                            );
-                        });
-                        ui.separator();
-                    }
-                });
+                ScrollArea::vertical().max_height(scroll_h).show_rows(
+                    ui,
+                    ui::tokens::COMPACT_HEIGHT + 4.0,
+                    self.changes.working_files.len(),
+                    |ui, range| {
+                        for f in &self.changes.working_files[range] {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(&f.status).monospace().strong());
+                                if ui
+                                    .selectable_label(false, &f.path)
+                                    .on_hover_text(t(
+                                        "Ir al diff de este archivo",
+                                        "Go to this file's diff",
+                                    ))
+                                    .clicked()
+                                {
+                                    jump_to_file = Some(f.path.clone());
+                                }
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if ui
+                                            .small_button(icons::COPY)
+                                            .on_hover_text(t("Copiar ruta", "Copy path"))
+                                            .clicked()
+                                        {
+                                            copy_req = Some(f.path.clone());
+                                        }
+                                    },
+                                );
+                            });
+                            ui.separator();
+                        }
+                    },
+                );
             });
         self.changes.show_files_dialog = open;
         if let Some(p) = copy_req {
@@ -923,13 +958,13 @@ impl GitDiffApp {
 
             if let Some(idx) = self
                 .changes
-                .working_file_diffs
+                .working_file_metas
                 .iter()
                 .position(|d| d.file_path == target_path)
             {
                 let key = (
-                    self.changes.working_file_diffs[idx].is_staged,
-                    self.changes.working_file_diffs[idx].file_path.clone(),
+                    self.changes.working_file_metas[idx].is_staged,
+                    self.changes.working_file_metas[idx].file_path.clone(),
                 );
                 self.changes.collapsed_files.insert(key.clone(), false);
                 if idx >= self.changes.visible_working_count {

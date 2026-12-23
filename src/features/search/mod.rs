@@ -3,16 +3,21 @@ pub(crate) mod engine;
 pub(crate) mod view;
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Instant;
 
+use crate::cache::ByteLruCache;
 pub(crate) use engine::{
     DiffLineFilter, FilePreviewData, SearchOptions, SearchScope, TextSearchResults,
 };
 
+pub(crate) const DEFAULT_PREVIEW_CACHE_BYTES: usize = 8 * 1024 * 1024;
+
 pub(crate) struct FilePreviewResult {
     pub(crate) request_id: u64,
     pub(crate) project_id: i64,
+    pub(crate) diff_generation: u64,
     pub(crate) data: FilePreviewData,
     pub(crate) scroll_to_line: Option<usize>,
 }
@@ -20,7 +25,10 @@ pub(crate) struct FilePreviewResult {
 pub(crate) struct RepoSearchMessage {
     pub(crate) request_id: u64,
     pub(crate) project_id: i64,
-    pub(crate) results: TextSearchResults,
+    pub(crate) diff_generation: u64,
+    pub(crate) counts_key: (u64, String, bool, bool, DiffLineFilter, bool, String),
+    pub(crate) results: Option<TextSearchResults>,
+    pub(crate) diff_per_file_counts: Option<HashMap<(bool, String), usize>>,
 }
 
 pub(crate) struct SearchState {
@@ -29,7 +37,7 @@ pub(crate) struct SearchState {
     pub(crate) filter_diff_cards: bool,
     pub(crate) show_preview: bool,
     pub(crate) split_ratio: f32,
-    pub(crate) preview_cache: Option<FilePreviewData>,
+    pub(crate) preview_cache: ByteLruCache<(i64, u64, String), Arc<FilePreviewData>>,
     pub(crate) pending_scroll_preview_line: Option<usize>,
     pub(crate) pending_focus: bool,
     pub(crate) pending_at: Option<Instant>,
@@ -41,6 +49,7 @@ pub(crate) struct SearchState {
     pub(crate) rx: Receiver<RepoSearchMessage>,
     pub(crate) results: TextSearchResults,
     pub(crate) diff_per_file_counts: HashMap<(bool, String), usize>,
+    pub(crate) diff_counts_gen: u64,
     pub(crate) cached_diff_counts_key:
         Option<(u64, String, bool, bool, DiffLineFilter, bool, String)>,
     pub(crate) cached_exclude_rule_count: (String, usize),
@@ -62,7 +71,7 @@ impl SearchState {
             filter_diff_cards: false,
             show_preview,
             split_ratio: 0.42,
-            preview_cache: None,
+            preview_cache: ByteLruCache::new(DEFAULT_PREVIEW_CACHE_BYTES),
             pending_scroll_preview_line: None,
             pending_focus: false,
             pending_at: None,
@@ -74,6 +83,7 @@ impl SearchState {
             rx,
             results: TextSearchResults::default(),
             diff_per_file_counts: HashMap::new(),
+            diff_counts_gen: 0,
             cached_diff_counts_key: None,
             cached_exclude_rule_count: (String::new(), 0),
             collapsed_groups: HashSet::new(),

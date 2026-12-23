@@ -1,11 +1,19 @@
+use std::sync::{Arc, Mutex, OnceLock};
+
 use eframe::egui::text::LayoutJob;
 use eframe::egui::{Color32, FontId, TextFormat};
 
+use crate::cache::ByteLruCache;
+#[cfg(test)]
+use crate::cache::CacheStats;
 use crate::features::changes::diff_view::SearchHighlight;
 use crate::features::search::engine::find_match_ranges;
 use crate::theme::ThemePalette;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub const MAX_SYNTAX_HIGHLIGHT_LINE_BYTES: usize = 4096;
+pub const SYNTAX_TOKEN_CACHE_BYTES: usize = 4 * 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SyntaxLang {
     Rust,
     JavaScript,
@@ -22,7 +30,26 @@ pub enum SyntaxLang {
     Plain,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct SyntaxToken {
+    pub start: u32,
+    pub end: u32,
+    pub kind: SyntaxTokenKind,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum LexerState {
+    #[default]
+    Normal,
+    BlockComment,
+    MarkupComment,
+    TripleDoubleQuote,
+    TripleSingleQuote,
+    #[allow(dead_code)]
+    BacktickString,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SyntaxTokenKind {
     Normal,
     Keyword,
@@ -49,50 +76,113 @@ impl SyntaxTokenKind {
     }
 }
 
+/// Zero-allocation language detection from a repository-relative path.
 pub fn detect_language(rel_path: &str) -> SyntaxLang {
-    let normalized = rel_path.trim().replace('\\', "/");
-    let file_name = normalized
-        .rsplit('/')
-        .next()
-        .unwrap_or(normalized.as_str())
-        .to_ascii_lowercase();
+    let trimmed = rel_path.trim();
+    let file_name = trimmed.rsplit(['/', '\\']).next().unwrap_or(trimmed);
 
-    match file_name.as_str() {
-        "dockerfile" | "makefile" | "gnumakefile" | "justfile" | ".bashrc" | ".zshrc" => {
-            return SyntaxLang::Shell;
-        }
-        "cargo.lock" | "go.mod" | "go.sum" | ".gitignore" | ".gitattributes" | ".editorconfig" => {
-            return SyntaxLang::Config;
-        }
-        _ => {}
+    if file_name.eq_ignore_ascii_case("dockerfile")
+        || file_name.eq_ignore_ascii_case("makefile")
+        || file_name.eq_ignore_ascii_case("gnumakefile")
+        || file_name.eq_ignore_ascii_case("justfile")
+        || file_name.eq_ignore_ascii_case(".bashrc")
+        || file_name.eq_ignore_ascii_case(".zshrc")
+    {
+        return SyntaxLang::Shell;
     }
-    if file_name.starts_with(".env") {
+    if file_name.eq_ignore_ascii_case("cargo.lock")
+        || file_name.eq_ignore_ascii_case("go.mod")
+        || file_name.eq_ignore_ascii_case("go.sum")
+        || file_name.eq_ignore_ascii_case(".gitignore")
+        || file_name.eq_ignore_ascii_case(".gitattributes")
+        || file_name.eq_ignore_ascii_case(".editorconfig")
+        || (file_name.len() >= 4 && file_name[..4].eq_ignore_ascii_case(".env"))
+    {
         return SyntaxLang::Config;
     }
 
     let ext = file_name.rsplit_once('.').map(|(_, e)| e).unwrap_or("");
+    let eq = |s: &str| ext.eq_ignore_ascii_case(s);
 
-    match ext {
-        "rs" => SyntaxLang::Rust,
-        "js" | "jsx" | "ts" | "tsx" | "mjs" | "cjs" | "mts" | "cts" => SyntaxLang::JavaScript,
-        "py" | "pyi" | "pyw" => SyntaxLang::Python,
-        "go" => SyntaxLang::Go,
-        "c" | "h" | "cpp" | "cc" | "cxx" | "hpp" | "hh" | "hxx" | "java" | "kt" | "kts" | "cs"
-        | "swift" | "dart" | "php" | "scala" | "m" | "mm" => SyntaxLang::CStyle,
-        "json" | "jsonc" | "json5" | "arb" => SyntaxLang::Json,
-        "html" | "htm" | "xml" | "svg" | "vue" | "svelte" | "xhtml" | "csproj" | "plist" => {
-            SyntaxLang::Markup
-        }
-        "css" | "scss" | "sass" | "less" => SyntaxLang::Css,
-        "toml" | "yaml" | "yml" | "ini" | "env" | "cfg" | "conf" | "properties" | "lock" => {
-            SyntaxLang::Config
-        }
-        "sh" | "bash" | "zsh" | "fish" | "ps1" | "psm1" | "psd1" | "bat" | "cmd" => {
-            SyntaxLang::Shell
-        }
-        "sql" => SyntaxLang::Sql,
-        "md" | "markdown" | "mdx" => SyntaxLang::Markdown,
-        _ => SyntaxLang::Plain,
+    if eq("rs") {
+        SyntaxLang::Rust
+    } else if eq("js")
+        || eq("jsx")
+        || eq("ts")
+        || eq("tsx")
+        || eq("mjs")
+        || eq("cjs")
+        || eq("mts")
+        || eq("cts")
+    {
+        SyntaxLang::JavaScript
+    } else if eq("py") || eq("pyi") || eq("pyw") {
+        SyntaxLang::Python
+    } else if eq("go") {
+        SyntaxLang::Go
+    } else if eq("c")
+        || eq("h")
+        || eq("cpp")
+        || eq("cc")
+        || eq("cxx")
+        || eq("hpp")
+        || eq("hh")
+        || eq("hxx")
+        || eq("java")
+        || eq("kt")
+        || eq("kts")
+        || eq("cs")
+        || eq("swift")
+        || eq("dart")
+        || eq("php")
+        || eq("scala")
+        || eq("m")
+        || eq("mm")
+    {
+        SyntaxLang::CStyle
+    } else if eq("json") || eq("jsonc") || eq("json5") || eq("arb") {
+        SyntaxLang::Json
+    } else if eq("html")
+        || eq("htm")
+        || eq("xml")
+        || eq("svg")
+        || eq("vue")
+        || eq("svelte")
+        || eq("xhtml")
+        || eq("csproj")
+        || eq("plist")
+    {
+        SyntaxLang::Markup
+    } else if eq("css") || eq("scss") || eq("sass") || eq("less") {
+        SyntaxLang::Css
+    } else if eq("toml")
+        || eq("yaml")
+        || eq("yml")
+        || eq("ini")
+        || eq("env")
+        || eq("cfg")
+        || eq("conf")
+        || eq("properties")
+        || eq("lock")
+    {
+        SyntaxLang::Config
+    } else if eq("sh")
+        || eq("bash")
+        || eq("zsh")
+        || eq("fish")
+        || eq("ps1")
+        || eq("psm1")
+        || eq("psd1")
+        || eq("bat")
+        || eq("cmd")
+    {
+        SyntaxLang::Shell
+    } else if eq("sql") {
+        SyntaxLang::Sql
+    } else if eq("md") || eq("markdown") || eq("mdx") {
+        SyntaxLang::Markdown
+    } else {
+        SyntaxLang::Plain
     }
 }
 
@@ -723,48 +813,161 @@ fn scan_number(bytes: &[u8], start: usize) -> usize {
     i
 }
 
+#[cfg(test)]
 pub fn tokenize_line(line: &str, lang: SyntaxLang) -> Vec<(usize, usize, SyntaxTokenKind)> {
-    let len = line.len();
-    if len == 0 {
+    if line.is_empty() {
         return Vec::new();
     }
     if lang == SyntaxLang::Plain {
-        return vec![(0, len, SyntaxTokenKind::Normal)];
+        return vec![(0, line.len(), SyntaxTokenKind::Normal)];
+    }
+    tokenize_line_inner(line, lang, LexerState::Normal).0
+}
+
+/// Tokenizes one line preserving multi-line block comment and string context via `LexerState`.
+/// Lines exceeding `MAX_SYNTAX_HIGHLIGHT_LINE_BYTES` emit a single `Normal` token without
+/// truncating any text.
+pub fn tokenize_line_with_state(
+    line: &str,
+    lang: SyntaxLang,
+    in_state: LexerState,
+) -> (Vec<SyntaxToken>, LexerState) {
+    let len = line.len();
+    if len == 0 {
+        return (Vec::new(), in_state);
+    }
+    if lang == SyntaxLang::Plain || len > MAX_SYNTAX_HIGHLIGHT_LINE_BYTES {
+        let kind = match in_state {
+            LexerState::BlockComment | LexerState::MarkupComment => SyntaxTokenKind::Comment,
+            LexerState::TripleDoubleQuote
+            | LexerState::TripleSingleQuote
+            | LexerState::BacktickString => SyntaxTokenKind::String,
+            LexerState::Normal => SyntaxTokenKind::Normal,
+        };
+        let end = u32::try_from(len).unwrap_or(u32::MAX);
+        return (
+            vec![SyntaxToken {
+                start: 0,
+                end,
+                kind,
+            }],
+            in_state,
+        );
+    }
+
+    let (raw, out_state) = tokenize_line_inner(line, lang, in_state);
+    let tokens = raw
+        .into_iter()
+        .map(|(s, e, kind)| SyntaxToken {
+            start: s as u32,
+            end: e as u32,
+            kind,
+        })
+        .collect();
+    (tokens, out_state)
+}
+
+fn tokenize_line_inner(
+    line: &str,
+    lang: SyntaxLang,
+    in_state: LexerState,
+) -> (Vec<(usize, usize, SyntaxTokenKind)>, LexerState) {
+    let len = line.len();
+    if len == 0 {
+        return (Vec::new(), in_state);
+    }
+    if lang == SyntaxLang::Plain {
+        return (vec![(0, len, SyntaxTokenKind::Normal)], LexerState::Normal);
     }
 
     let bytes = line.as_bytes();
     let mut spans = Vec::with_capacity(16);
+    let mut i = 0usize;
+    let mut out_state = LexerState::Normal;
 
-    if lang == SyntaxLang::Markdown {
+    match in_state {
+        LexerState::BlockComment => {
+            if let Some(rel) = line.find("*/") {
+                let end = rel + 2;
+                push_span(&mut spans, 0, end, SyntaxTokenKind::Comment);
+                i = end;
+            } else {
+                push_span(&mut spans, 0, len, SyntaxTokenKind::Comment);
+                return (spans, LexerState::BlockComment);
+            }
+        }
+        LexerState::MarkupComment => {
+            if let Some(rel) = line.find("-->") {
+                let end = rel + 3;
+                push_span(&mut spans, 0, end, SyntaxTokenKind::Comment);
+                i = end;
+            } else {
+                push_span(&mut spans, 0, len, SyntaxTokenKind::Comment);
+                return (spans, LexerState::MarkupComment);
+            }
+        }
+        LexerState::TripleDoubleQuote => {
+            if let Some(rel) = line.find("\"\"\"") {
+                let end = rel + 3;
+                push_span(&mut spans, 0, end, SyntaxTokenKind::String);
+                i = end;
+            } else {
+                push_span(&mut spans, 0, len, SyntaxTokenKind::String);
+                return (spans, LexerState::TripleDoubleQuote);
+            }
+        }
+        LexerState::TripleSingleQuote => {
+            if let Some(rel) = line.find("'''") {
+                let end = rel + 3;
+                push_span(&mut spans, 0, end, SyntaxTokenKind::String);
+                i = end;
+            } else {
+                push_span(&mut spans, 0, len, SyntaxTokenKind::String);
+                return (spans, LexerState::TripleSingleQuote);
+            }
+        }
+        LexerState::BacktickString => {
+            if let Some(rel) = line.find('`') {
+                let end = rel + 1;
+                push_span(&mut spans, 0, end, SyntaxTokenKind::String);
+                i = end;
+            } else {
+                push_span(&mut spans, 0, len, SyntaxTokenKind::String);
+                return (spans, LexerState::BacktickString);
+            }
+        }
+        LexerState::Normal => {}
+    }
+
+    if i == 0 && lang == SyntaxLang::Markdown {
         let trimmed = line.trim_start();
         let indent = line.len() - trimmed.len();
         if trimmed.starts_with('#') {
             push_span(&mut spans, 0, indent, SyntaxTokenKind::Normal);
             push_span(&mut spans, indent, len, SyntaxTokenKind::Keyword);
-            return spans;
+            return (spans, LexerState::Normal);
         }
         if trimmed.starts_with("```") {
             push_span(&mut spans, 0, len, SyntaxTokenKind::Comment);
-            return spans;
+            return (spans, LexerState::Normal);
         }
         if trimmed.starts_with('>') {
             push_span(&mut spans, 0, indent, SyntaxTokenKind::Normal);
             push_span(&mut spans, indent, len, SyntaxTokenKind::Comment);
-            return spans;
+            return (spans, LexerState::Normal);
         }
     }
 
-    if lang == SyntaxLang::Config {
+    if i == 0 && lang == SyntaxLang::Config {
         let trimmed = line.trim_start();
         let indent = line.len() - trimmed.len();
         if trimmed.starts_with('[') && trimmed.ends_with(']') {
             push_span(&mut spans, 0, indent, SyntaxTokenKind::Normal);
             push_span(&mut spans, indent, len, SyntaxTokenKind::Type);
-            return spans;
+            return (spans, LexerState::Normal);
         }
     }
 
-    let mut i = 0usize;
     let mut after_lt = false;
 
     while i < len {
@@ -772,11 +975,16 @@ pub fn tokenize_line(line: &str, lang: SyntaxLang) -> Vec<(usize, usize, SyntaxT
 
         // Comments
         if lang == SyntaxLang::Markup && bytes[i..].starts_with(b"<!--") {
-            let end = line[i + 4..].find("-->").map_or(len, |rel| i + 4 + rel + 3);
-            push_span(&mut spans, i, end, SyntaxTokenKind::Comment);
-            i = end;
-            after_lt = false;
-            continue;
+            if let Some(rel) = line[i + 4..].find("-->") {
+                let end = i + 4 + rel + 3;
+                push_span(&mut spans, i, end, SyntaxTokenKind::Comment);
+                i = end;
+                after_lt = false;
+                continue;
+            }
+            push_span(&mut spans, i, len, SyntaxTokenKind::Comment);
+            out_state = LexerState::MarkupComment;
+            break;
         }
         if matches!(
             lang,
@@ -788,11 +996,38 @@ pub fn tokenize_line(line: &str, lang: SyntaxLang) -> Vec<(usize, usize, SyntaxT
                 | SyntaxLang::Sql
         ) && bytes[i..].starts_with(b"/*")
         {
-            let end = line[i + 2..].find("*/").map_or(len, |rel| i + 2 + rel + 2);
-            push_span(&mut spans, i, end, SyntaxTokenKind::Comment);
-            i = end;
-            after_lt = false;
-            continue;
+            if let Some(rel) = line[i + 2..].find("*/") {
+                let end = i + 2 + rel + 2;
+                push_span(&mut spans, i, end, SyntaxTokenKind::Comment);
+                i = end;
+                after_lt = false;
+                continue;
+            }
+            push_span(&mut spans, i, len, SyntaxTokenKind::Comment);
+            out_state = LexerState::BlockComment;
+            break;
+        }
+        if lang == SyntaxLang::Python && bytes[i..].starts_with(b"\"\"\"") {
+            if let Some(rel) = line[i + 3..].find("\"\"\"") {
+                let end = i + 3 + rel + 3;
+                push_span(&mut spans, i, end, SyntaxTokenKind::String);
+                i = end;
+                continue;
+            }
+            push_span(&mut spans, i, len, SyntaxTokenKind::String);
+            out_state = LexerState::TripleDoubleQuote;
+            break;
+        }
+        if lang == SyntaxLang::Python && bytes[i..].starts_with(b"'''") {
+            if let Some(rel) = line[i + 3..].find("'''") {
+                let end = i + 3 + rel + 3;
+                push_span(&mut spans, i, end, SyntaxTokenKind::String);
+                i = end;
+                continue;
+            }
+            push_span(&mut spans, i, len, SyntaxTokenKind::String);
+            out_state = LexerState::TripleSingleQuote;
+            break;
         }
         if is_single_line_comment_at(bytes, i, lang) {
             // Rust attributes #[...] or #![...] are not comments, handled below.
@@ -1033,7 +1268,49 @@ pub fn tokenize_line(line: &str, lang: SyntaxLang) -> Vec<(usize, usize, SyntaxT
         after_lt = false;
     }
 
-    spans
+    (spans, out_state)
+}
+
+type SyntaxCacheKey = (SyntaxLang, LexerState, String);
+
+fn syntax_cache() -> &'static Mutex<ByteLruCache<SyntaxCacheKey, Arc<[SyntaxToken]>>> {
+    static CACHE: OnceLock<Mutex<ByteLruCache<SyntaxCacheKey, Arc<[SyntaxToken]>>>> =
+        OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(ByteLruCache::new(SYNTAX_TOKEN_CACHE_BYTES)))
+}
+
+#[cfg(test)]
+pub fn syntax_cache_stats() -> CacheStats {
+    syntax_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .stats()
+}
+
+/// Returns theme-independent cached tokens for `(lang, in_state, line)`.
+/// Entries > `MAX_SYNTAX_HIGHLIGHT_LINE_BYTES` bypass caching cleanly.
+pub fn tokenize_line_cached(
+    line: &str,
+    lang: SyntaxLang,
+    in_state: LexerState,
+) -> Arc<[SyntaxToken]> {
+    if line.is_empty() || lang == SyntaxLang::Plain || line.len() > MAX_SYNTAX_HIGHLIGHT_LINE_BYTES
+    {
+        return tokenize_line_with_state(line, lang, in_state).0.into();
+    }
+    let key = (lang, in_state, line.to_string());
+    {
+        let mut cache = syntax_cache().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(hit) = cache.get(&key) {
+            return hit.clone();
+        }
+    }
+    let (tokens, _) = tokenize_line_with_state(line, lang, in_state);
+    let arc: Arc<[SyntaxToken]> = tokens.into();
+    let approx_bytes = key.2.capacity() + arc.len() * std::mem::size_of::<SyntaxToken>() + 64;
+    let mut cache = syntax_cache().lock().unwrap_or_else(|e| e.into_inner());
+    cache.insert(key, arc.clone(), approx_bytes);
+    arc
 }
 
 fn push_fmt_segment(job: &mut LayoutJob, text: &str, font: &FontId, fg: Color32, bg: Color32) {
@@ -1052,10 +1329,10 @@ fn push_fmt_segment(job: &mut LayoutJob, text: &str, font: &FontId, fg: Color32,
     );
 }
 
-pub fn append_syntax_highlighted_line(
+pub fn append_tokens_to_layout_job(
     job: &mut LayoutJob,
     line: &str,
-    lang: SyntaxLang,
+    tokens: &[SyntaxToken],
     font: &FontId,
     hl: SearchHighlight<'_>,
     pal: &ThemePalette,
@@ -1063,25 +1340,29 @@ pub fn append_syntax_highlighted_line(
     if line.is_empty() {
         return;
     }
-    let tokens = tokenize_line(line, lang);
     let matches = find_match_ranges(line, hl.query, hl.case_sensitive, hl.whole_word);
 
     if matches.is_empty() {
-        for (start, end, kind) in tokens {
-            push_fmt_segment(
-                job,
-                &line[start..end],
-                font,
-                kind.color(pal),
-                Color32::TRANSPARENT,
-            );
+        for tok in tokens {
+            let s = (tok.start as usize).min(line.len());
+            let e = (tok.end as usize).min(line.len());
+            if s < e {
+                push_fmt_segment(
+                    job,
+                    &line[s..e],
+                    font,
+                    tok.kind.color(pal),
+                    Color32::TRANSPARENT,
+                );
+            }
         }
         return;
     }
 
     let mut m_idx = 0usize;
-    for (tok_start, tok_end, kind) in tokens {
-        let mut cursor = tok_start;
+    for tok in tokens {
+        let mut cursor = (tok.start as usize).min(line.len());
+        let tok_end = (tok.end as usize).min(line.len());
         while cursor < tok_end {
             while m_idx < matches.len() && matches[m_idx].1 <= cursor {
                 m_idx += 1;
@@ -1091,7 +1372,7 @@ pub fn append_syntax_highlighted_line(
                     job,
                     &line[cursor..tok_end],
                     font,
-                    kind.color(pal),
+                    tok.kind.color(pal),
                     Color32::TRANSPARENT,
                 );
                 break;
@@ -1101,7 +1382,7 @@ pub fn append_syntax_highlighted_line(
                     job,
                     &line[cursor..tok_end],
                     font,
-                    kind.color(pal),
+                    tok.kind.color(pal),
                     Color32::TRANSPARENT,
                 );
                 break;
@@ -1111,7 +1392,7 @@ pub fn append_syntax_highlighted_line(
                     job,
                     &line[cursor..ms],
                     font,
-                    kind.color(pal),
+                    tok.kind.color(pal),
                     Color32::TRANSPARENT,
                 );
                 cursor = ms;
@@ -1127,6 +1408,21 @@ pub fn append_syntax_highlighted_line(
             cursor = hl_end;
         }
     }
+}
+
+pub fn append_syntax_highlighted_line(
+    job: &mut LayoutJob,
+    line: &str,
+    lang: SyntaxLang,
+    font: &FontId,
+    hl: SearchHighlight<'_>,
+    pal: &ThemePalette,
+) {
+    if line.is_empty() {
+        return;
+    }
+    let tokens = tokenize_line_cached(line, lang, LexerState::Normal);
+    append_tokens_to_layout_job(job, line, &tokens, font, hl, pal);
 }
 
 #[cfg(test)]

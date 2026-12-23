@@ -3,8 +3,10 @@ use std::io::ErrorKind;
 use std::path::Path;
 
 use crate::git::executor::{CancelToken, GitCommandSpec, GitError, GitExecutor, GitOpKind};
-use crate::git::models::{UntrackedFile, WorkingDiff};
-use crate::git::parsers::{detect_diff_needs, parse_porcelain_z};
+use crate::git::models::{UntrackedFile, WorkingDiff, WorkingSummary};
+use crate::git::parsers::{
+    detect_diff_needs, parse_numstat_z, parse_porcelain_v2_z, parse_porcelain_z,
+};
 use crate::git::paths::{
     PathSecurityError, canonicalize_repo_root, resolve_existing_repo_file_with_root,
     validate_relative_path,
@@ -14,6 +16,8 @@ use crate::i18n::t;
 
 const MAX_UNTRACKED_BYTES: u64 = 512 * 1024;
 const MAX_AUTO_UNTRACKED_FILES: usize = 60;
+const DIFF_BATCH_MAX_PATHS: usize = 32;
+const DIFF_BATCH_MAX_ARG_BYTES: usize = 16 * 1024;
 
 pub fn validate_single_repo(dir_str: &str) -> Result<(String, String), String> {
     let norm = crate::persistence::normalize_path(dir_str);
@@ -257,6 +261,224 @@ pub fn get_working_diff_with_cancel(
         staged_diff,
         untracked_files,
     })
+}
+
+/// Fetches only working-tree metadata (branch, upstream, ahead/behind, file list, and
+/// `--numstat` counts) without loading full diff contents or reading untracked files.
+pub fn get_working_summary_with_cancel(
+    repo_path: &str,
+    ignore_whitespace: bool,
+    cancel: Option<&CancelToken>,
+) -> Result<WorkingSummary, GitError> {
+    let status_spec = GitCommandSpec::new(GitOpKind::Read)
+        .in_repo(repo_path)
+        .args([
+            "-c",
+            "core.quotepath=false",
+            "status",
+            "--porcelain=v2",
+            "--branch",
+            "-uall",
+            "-z",
+        ]);
+    let status_out = GitExecutor.run_cancellable(&status_spec, cancel)?.stdout;
+    let (branch, upstream, ahead, behind, files) = parse_porcelain_v2_z(&status_out);
+    let (has_unstaged_tracked, has_staged) = detect_diff_needs(&files);
+
+    let (unstaged_stats, staged_stats) = match (has_unstaged_tracked, has_staged) {
+        (true, true) => {
+            let u_args: &[&str] = if ignore_whitespace {
+                &[
+                    "-c",
+                    "core.quotepath=false",
+                    "diff",
+                    "--numstat",
+                    "-z",
+                    "-w",
+                ]
+            } else {
+                &["-c", "core.quotepath=false", "diff", "--numstat", "-z"]
+            };
+            let s_args: &[&str] = if ignore_whitespace {
+                &[
+                    "-c",
+                    "core.quotepath=false",
+                    "diff",
+                    "--cached",
+                    "--numstat",
+                    "-z",
+                    "-w",
+                ]
+            } else {
+                &[
+                    "-c",
+                    "core.quotepath=false",
+                    "diff",
+                    "--cached",
+                    "--numstat",
+                    "-z",
+                ]
+            };
+            let (u_res, s_res) = std::thread::scope(|scope| {
+                let u_handle = scope.spawn(|| {
+                    let spec = GitCommandSpec::new(GitOpKind::Read)
+                        .in_repo(repo_path)
+                        .args(u_args.iter().copied());
+                    GitExecutor.run_cancellable(&spec, cancel)
+                });
+                let s_spec = GitCommandSpec::new(GitOpKind::Read)
+                    .in_repo(repo_path)
+                    .args(s_args.iter().copied());
+                let s_res = GitExecutor.run_cancellable(&s_spec, cancel);
+                let u_res = u_handle.join().unwrap_or_else(|_| {
+                    Err(GitError::Execution {
+                        exit_code: None,
+                        message: "numstat worker thread panicked".to_string(),
+                    })
+                });
+                (u_res, s_res)
+            });
+            (
+                parse_numstat_z(&u_res?.stdout),
+                parse_numstat_z(&s_res?.stdout),
+            )
+        }
+        (true, false) => {
+            let u_args: &[&str] = if ignore_whitespace {
+                &[
+                    "-c",
+                    "core.quotepath=false",
+                    "diff",
+                    "--numstat",
+                    "-z",
+                    "-w",
+                ]
+            } else {
+                &["-c", "core.quotepath=false", "diff", "--numstat", "-z"]
+            };
+            let spec = GitCommandSpec::new(GitOpKind::Read)
+                .in_repo(repo_path)
+                .args(u_args.iter().copied());
+            (
+                parse_numstat_z(&GitExecutor.run_cancellable(&spec, cancel)?.stdout),
+                std::collections::HashMap::new(),
+            )
+        }
+        (false, true) => {
+            let s_args: &[&str] = if ignore_whitespace {
+                &[
+                    "-c",
+                    "core.quotepath=false",
+                    "diff",
+                    "--cached",
+                    "--numstat",
+                    "-z",
+                    "-w",
+                ]
+            } else {
+                &[
+                    "-c",
+                    "core.quotepath=false",
+                    "diff",
+                    "--cached",
+                    "--numstat",
+                    "-z",
+                ]
+            };
+            let spec = GitCommandSpec::new(GitOpKind::Read)
+                .in_repo(repo_path)
+                .args(s_args.iter().copied());
+            (
+                std::collections::HashMap::new(),
+                parse_numstat_z(&GitExecutor.run_cancellable(&spec, cancel)?.stdout),
+            )
+        }
+        (false, false) => (
+            std::collections::HashMap::new(),
+            std::collections::HashMap::new(),
+        ),
+    };
+
+    Ok(WorkingSummary {
+        files,
+        branch,
+        upstream,
+        ahead,
+        behind,
+        unstaged_stats,
+        staged_stats,
+    })
+}
+
+/// Fetches unified diffs for a batch of repository-relative paths using literal pathspecs.
+/// Automatically chunks requests to keep command-line lengths safe across Windows/macOS/Linux.
+pub fn get_files_diff_batch_with_cancel(
+    repo_path: &str,
+    paths: &[String],
+    staged: bool,
+    ignore_whitespace: bool,
+    cancel: Option<&CancelToken>,
+) -> Result<String, GitError> {
+    if paths.is_empty() {
+        return Ok(String::new());
+    }
+    for p in paths {
+        validate_relative_path(p).map_err(|e| GitError::Execution {
+            exit_code: None,
+            message: e.to_string(),
+        })?;
+    }
+
+    let mut combined = String::new();
+    let mut start = 0usize;
+    while start < paths.len() {
+        if cancel.is_some_and(CancelToken::is_cancelled) {
+            return Err(GitError::Cancelled);
+        }
+        let mut end = start;
+        let mut arg_bytes = 0usize;
+        while end < paths.len() && (end - start) < DIFF_BATCH_MAX_PATHS {
+            let next_bytes = paths[end].len() + 1;
+            if end > start && arg_bytes + next_bytes > DIFF_BATCH_MAX_ARG_BYTES {
+                break;
+            }
+            arg_bytes += next_bytes;
+            end += 1;
+        }
+
+        let mut args: Vec<&str> = vec!["-c", "core.quotepath=false", "diff"];
+        if staged {
+            args.push("--cached");
+        }
+        if ignore_whitespace {
+            args.push("-w");
+        }
+        args.push("--");
+        for p in &paths[start..end] {
+            args.push(p.as_str());
+        }
+
+        let spec = GitCommandSpec::new(GitOpKind::Read)
+            .in_repo(repo_path)
+            .literal_pathspecs(true)
+            .args(args);
+        let chunk_out = GitExecutor.run_cancellable(&spec, cancel)?.stdout;
+        if !chunk_out.is_empty() {
+            if !combined.is_empty() && !combined.ends_with('\n') {
+                combined.push('\n');
+            }
+            combined.push_str(&chunk_out);
+        }
+        start = end;
+    }
+
+    Ok(combined)
+}
+
+/// Reads a single untracked file safely with symlink containment, binary sniffing, and size cap.
+pub fn read_untracked_file_single(repo_path: &str, rel_path: &str) -> Option<UntrackedFile> {
+    let root = canonicalize_repo_root(repo_path).ok()?;
+    read_untracked_file(&root, rel_path)
 }
 
 /// Fetches the diff for a single file using literal pathspecs so wildcards or magic strings

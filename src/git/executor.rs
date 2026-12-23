@@ -4,6 +4,8 @@ use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(any(test, feature = "perf-metrics"))]
+use std::sync::atomic::{AtomicU64, AtomicUsize};
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
@@ -20,6 +22,78 @@ pub const DEFAULT_MAX_STDERR_BYTES: usize = 256 * 1024;
 pub const DEFAULT_MAX_STREAM_LINE_BYTES: usize = 64 * 1024;
 const MAX_REPO_LOCK_CACHE_ENTRIES: usize = 256;
 const PIPE_JOIN_GRACE_MS: u64 = 150;
+
+#[cfg(any(test, feature = "perf-metrics"))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GitMetricsSnapshot {
+    pub spawns: u64,
+    pub active: usize,
+    pub max_concurrent: usize,
+    pub total_exec_ns: u64,
+}
+
+#[cfg(any(test, feature = "perf-metrics"))]
+static GIT_SPAWNS: AtomicU64 = AtomicU64::new(0);
+#[cfg(any(test, feature = "perf-metrics"))]
+static GIT_ACTIVE: AtomicUsize = AtomicUsize::new(0);
+#[cfg(any(test, feature = "perf-metrics"))]
+static GIT_MAX_CONCURRENT: AtomicUsize = AtomicUsize::new(0);
+#[cfg(any(test, feature = "perf-metrics"))]
+static GIT_EXEC_NS: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(any(test, feature = "perf-metrics"))]
+pub(crate) fn reset_git_metrics() {
+    GIT_SPAWNS.store(0, Ordering::Relaxed);
+    GIT_MAX_CONCURRENT.store(GIT_ACTIVE.load(Ordering::Relaxed), Ordering::Relaxed);
+    GIT_EXEC_NS.store(0, Ordering::Relaxed);
+}
+
+#[cfg(any(test, feature = "perf-metrics"))]
+pub(crate) fn snapshot_git_metrics() -> GitMetricsSnapshot {
+    GitMetricsSnapshot {
+        spawns: GIT_SPAWNS.load(Ordering::Relaxed),
+        active: GIT_ACTIVE.load(Ordering::Relaxed),
+        max_concurrent: GIT_MAX_CONCURRENT.load(Ordering::Relaxed),
+        total_exec_ns: GIT_EXEC_NS.load(Ordering::Relaxed),
+    }
+}
+
+#[cfg(any(test, feature = "perf-metrics"))]
+struct GitMetricGuard {
+    started: Instant,
+}
+
+#[cfg(any(test, feature = "perf-metrics"))]
+impl GitMetricGuard {
+    fn enter() -> Self {
+        GIT_SPAWNS.fetch_add(1, Ordering::Relaxed);
+        let active = GIT_ACTIVE.fetch_add(1, Ordering::Relaxed) + 1;
+        let mut prev = GIT_MAX_CONCURRENT.load(Ordering::Relaxed);
+        while active > prev {
+            match GIT_MAX_CONCURRENT.compare_exchange_weak(
+                prev,
+                active,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => break,
+                Err(actual) => prev = actual,
+            }
+        }
+        Self {
+            started: Instant::now(),
+        }
+    }
+}
+
+#[cfg(any(test, feature = "perf-metrics"))]
+impl Drop for GitMetricGuard {
+    fn drop(&mut self) {
+        GIT_ACTIVE.fetch_sub(1, Ordering::Relaxed);
+        let elapsed = self.started.elapsed().as_nanos().min(u64::MAX as u128) as u64;
+        GIT_EXEC_NS.fetch_add(elapsed, Ordering::Relaxed);
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GitError {
@@ -421,6 +495,8 @@ impl GitExecutor {
         }
 
         let mut cmd = build_command(spec);
+        #[cfg(any(test, feature = "perf-metrics"))]
+        let _metric_guard = GitMetricGuard::enter();
         let mut child = cmd.spawn().map_err(|e| {
             if e.kind() == ErrorKind::NotFound {
                 GitError::GitNotAvailable(
@@ -626,6 +702,8 @@ impl GitExecutor {
         }
 
         let mut cmd = build_command(spec);
+        #[cfg(any(test, feature = "perf-metrics"))]
+        let _metric_guard = GitMetricGuard::enter();
         let mut child = cmd.spawn().map_err(|e| {
             if e.kind() == ErrorKind::NotFound {
                 GitError::GitNotAvailable(

@@ -73,122 +73,172 @@ impl GitDiffApp {
                             ui::notice::error(ui, err, &pal);
                         }
 
-                        let q = self.history.search.trim().to_lowercase();
-                        ScrollArea::vertical().max_height(history_scroll_h).show(ui, |ui| {
-                            let mut shown = 0usize;
-                            for c in &self.history.log_commits {
-                                if !q.is_empty()
-                                    && !c.short_hash.to_lowercase().contains(&q)
-                                    && !c.full_hash.to_lowercase().contains(&q)
-                                    && !c.subject.to_lowercase().contains(&q)
-                                    && !c.author_name.to_lowercase().contains(&q)
-                                {
-                                    continue;
-                                }
-                                shown += 1;
-
-                                egui::Frame::NONE
-                                    .fill(if c.is_head { pal.card_selected_bg } else { pal.card_bg })
-                                    .corner_radius(ui::tokens::CARD_RADIUS)
-                                    .inner_margin(egui::Margin::symmetric(10, 7))
-                                    .show(ui, |ui| {
-                                        ui.set_min_width(ui.available_width());
-                                        ui.horizontal_wrapped(|ui| {
-                                            ui.label(
-                                                RichText::new(&c.short_hash)
-                                                    .monospace()
-                                                    .strong()
-                                                    .color(pal.accent_blue),
-                                            );
-                                            if c.is_head {
-                                                ui::badge(ui, "HEAD", pal.badge_local_bg, pal.badge_local_fg);
-                                            }
-                                            if c.is_merge {
-                                                ui::badge(ui, "Merge", pal.ref_remote_bg, pal.ref_fg);
-                                            }
-                                            for r in &c.refs {
-                                                if r == "HEAD" || r.starts_with("HEAD -> ") {
-                                                    continue;
-                                                }
-                                                let bg = if r.contains('/') {
-                                                    pal.ref_remote_bg
-                                                } else {
-                                                    pal.ref_local_bg
-                                                };
+                        let trimmed_q = self.history.search.trim().to_string();
+                        if self.history.cached_filter_key.0 != self.history.log_generation
+                            || self.history.cached_filter_key.1 != trimmed_q
+                        {
+                            let q_low = trimmed_q.to_lowercase();
+                            self.history.cached_filtered_indices = self
+                                .history
+                                .log_commits
+                                .iter()
+                                .enumerate()
+                                .filter_map(|(idx, c)| {
+                                    if q_low.is_empty()
+                                        || c.short_hash.to_lowercase().contains(&q_low)
+                                        || c.full_hash.to_lowercase().contains(&q_low)
+                                        || c.subject.to_lowercase().contains(&q_low)
+                                        || c.author_name.to_lowercase().contains(&q_low)
+                                    {
+                                        Some(idx)
+                                    } else {
+                                        None
+                                    }
+                                })
+                                .collect();
+                            self.history.cached_filter_key =
+                                (self.history.log_generation, trimmed_q);
+                        }
+                        let shown = self.history.cached_filtered_indices.len();
+                        let row_h = 68.0_f32;
+                        let list_h = (history_scroll_h - 32.0).max(80.0);
+                        ScrollArea::vertical().max_height(list_h).show_rows(
+                            ui,
+                            row_h,
+                            shown,
+                            |ui, range| {
+                                for pos in range {
+                                    let c = &self.history.log_commits
+                                        [self.history.cached_filtered_indices[pos]];
+                                    egui::Frame::NONE
+                                        .fill(if c.is_head {
+                                            pal.card_selected_bg
+                                        } else {
+                                            pal.card_bg
+                                        })
+                                        .corner_radius(ui::tokens::CARD_RADIUS)
+                                        .inner_margin(egui::Margin::symmetric(10, 6))
+                                        .show(ui, |ui| {
+                                            ui.set_min_width(ui.available_width());
+                                            ui.set_height(row_h - 16.0);
+                                            ui.horizontal_wrapped(|ui| {
                                                 ui.label(
-                                                    RichText::new(r)
-                                                        .small()
-                                                        .color(pal.ref_fg)
-                                                        .background_color(bg),
+                                                    RichText::new(&c.short_hash)
+                                                        .monospace()
+                                                        .strong()
+                                                        .color(pal.accent_blue),
                                                 );
-                                            }
-                                            ui.with_layout(
-                                                egui::Layout::right_to_left(egui::Align::Center),
-                                                |ui| {
-                                                    if ui
-                                                        .small_button(t("Ver detalle", "View details"))
-                                                        .clicked()
-                                                    {
-                                                        to_open_detail = Some(c.clone());
+                                                if c.is_head {
+                                                    ui::badge(
+                                                        ui,
+                                                        "HEAD",
+                                                        pal.badge_local_bg,
+                                                        pal.badge_local_fg,
+                                                    );
+                                                }
+                                                if c.is_merge {
+                                                    ui::badge(
+                                                        ui,
+                                                        "Merge",
+                                                        pal.ref_remote_bg,
+                                                        pal.ref_fg,
+                                                    );
+                                                }
+                                                for r in &c.refs {
+                                                    if r == "HEAD" || r.starts_with("HEAD -> ") {
+                                                        continue;
                                                     }
-                                                },
+                                                    let bg = if r.contains('/') {
+                                                        pal.ref_remote_bg
+                                                    } else {
+                                                        pal.ref_local_bg
+                                                    };
+                                                    ui.label(
+                                                        RichText::new(r)
+                                                            .small()
+                                                            .color(pal.ref_fg)
+                                                            .background_color(bg),
+                                                    );
+                                                }
+                                                ui.with_layout(
+                                                    egui::Layout::right_to_left(
+                                                        egui::Align::Center,
+                                                    ),
+                                                    |ui| {
+                                                        if ui
+                                                            .small_button(t(
+                                                                "Ver detalle",
+                                                                "View details",
+                                                            ))
+                                                            .clicked()
+                                                        {
+                                                            to_open_detail = Some(c.clone());
+                                                        }
+                                                    },
+                                                );
+                                            });
+
+                                            if ui
+                                                .add(
+                                                    ui::Button::new(
+                                                        ui::typography::section(&c.subject),
+                                                        ui::Variant::Ghost,
+                                                    )
+                                                    .compact(),
+                                                )
+                                                .clicked()
+                                            {
+                                                to_open_detail = Some(c.clone());
+                                            }
+
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "{} · {} ({})",
+                                                    c.author_name, c.date_relative, c.date_iso
+                                                ))
+                                                .small()
+                                                .color(pal.text_muted),
                                             );
                                         });
-
-                                        if ui
-                                            .add(ui::Button::new(ui::typography::section(&c.subject), ui::Variant::Ghost).compact())
-                                            .clicked()
-                                        {
-                                            to_open_detail = Some(c.clone());
-                                        }
-
-                                        ui.label(
-                                            RichText::new(format!(
-                                                "{} · {} ({})",
-                                                c.author_name, c.date_relative, c.date_iso
-                                            ))
-                                            .small()
-                                            .color(pal.text_muted),
-                                        );
-                                    });
-                                ui.add_space(4.0);
-                            }
-
-                            if self.history.is_loading_log {
-                                ui.horizontal(|ui| {
-                                    ui.spinner();
-                                    ui.label(t("Cargando historial...", "Loading history..."));
-                                });
-                            } else if self.history.log_commits.is_empty() {
-                                ui.label(
-                                    RichText::new(t(
-                                        "Aún no hay commits en este repositorio.",
-                                        "No commits in this repository yet.",
-                                    ))
-                                        .color(pal.text_muted),
-                                );
-                            } else if shown == 0 {
-                                ui.label(
-                                    RichText::new(t(
-                                        "Ningún commit cargado coincide con el filtro.",
-                                        "No loaded commit matches the filter.",
-                                    ))
-                                    .color(pal.text_muted),
-                                );
-                            }
-
-                            if self.history.log_has_more && !self.history.is_loading_log {
-                                ui.add_space(4.0);
-                                let more_commits_lbl = if i18n::is_es() {
-                                    format!("Cargar más (+{})", self.settings.log_page_size)
-                                } else {
-                                    format!("Load more (+{})", self.settings.log_page_size)
-                                };
-                                if ui.button(more_commits_lbl).clicked() {
-                                    to_load_more = true;
+                                    ui.add_space(4.0);
                                 }
+                            },
+                        );
+
+                        if self.history.is_loading_log {
+                            ui.horizontal(|ui| {
+                                ui.spinner();
+                                ui.label(t("Cargando historial...", "Loading history..."));
+                            });
+                        } else if self.history.log_commits.is_empty() {
+                            ui.label(
+                                RichText::new(t(
+                                    "Aún no hay commits en este repositorio.",
+                                    "No commits in this repository yet.",
+                                ))
+                                .color(pal.text_muted),
+                            );
+                        } else if shown == 0 {
+                            ui.label(
+                                RichText::new(t(
+                                    "Ningún commit cargado coincide con el filtro.",
+                                    "No loaded commit matches the filter.",
+                                ))
+                                .color(pal.text_muted),
+                            );
+                        }
+
+                        if self.history.log_has_more && !self.history.is_loading_log {
+                            ui.add_space(4.0);
+                            let more_commits_lbl = if i18n::is_es() {
+                                format!("Cargar más (+{})", self.settings.log_page_size)
+                            } else {
+                                format!("Load more (+{})", self.settings.log_page_size)
+                            };
+                            if ui.button(more_commits_lbl).clicked() {
+                                to_load_more = true;
                             }
-                        });
+                        }
                     }
                     HistoryModalTab::Stashes => {
                         ui.label(
@@ -492,7 +542,7 @@ impl GitDiffApp {
                             format!("Affected files ({})", details.files.len())
                         };
                         ui.strong(affected_lbl);
-                        if !state.diffs.is_empty() {
+                        if !details.files.is_empty() {
                             let toggle_label = if state.show_diff_preview {
                                 format!(
                                     "{} {}",
@@ -504,7 +554,7 @@ impl GitDiffApp {
                                     "{} {} ({})",
                                     icons::DIFF,
                                     t("Ver diff del commit", "View commit diff"),
-                                    state.diffs.len()
+                                    details.files.len()
                                 )
                             };
                             if ui.small_button(toggle_label).clicked() {
@@ -567,49 +617,61 @@ impl GitDiffApp {
                             }
                         }
 
-                        if state.show_diff_preview && !state.diffs.is_empty() {
+                        if state.show_diff_preview {
                             ui.add_space(8.0);
                             ui.separator();
-                            let refs: Vec<&FileDiff> = state.diffs.iter().collect();
-                            let avail_w = ui.available_width();
-                            let unified = self
-                                .settings
-                                .diff_view_mode
-                                .resolve_unified(avail_w);
-                            let compact_cards = self
-                                .settings
-                                .toolbar_density
-                                .resolve_compact_cards(avail_w);
-                            let opts = DiffRenderOptions {
-                                word_wrap: self.settings.word_wrap,
-                                unified_mode: unified,
-                                default_collapsed: false,
-                                compact_buttons: compact_cards,
-                                inline_header_actions: false,
-                                git_action_busy: true,
-                                show_stage_actions: false,
-                                selected_stage_files: &HashSet::new(),
-                                allow_discard: false,
-                                editor_label: None,
-                                search_query: "",
-                                search_case_sensitive: false,
-                                search_whole_word: false,
-                                search_match_counts: None,
-                                scroll_to_card: None,
-                                scroll_salt_prefix: "commit_hscroll",
-                                left_title: t("Antes", "Before"),
-                                right_title: t("En este commit", "In this commit"),
-                                copied_path: &self.copied_path,
-                                empty_hint: t("Sin diff disponible.", "No diff available."),
-                            };
-                            card_action = diff_view::render_file_cards(
-                                ui,
-                                &refs,
-                                &mut state.collapsed,
-                                &mut state.expanded,
-                                &pal,
-                                &opts,
-                            );
+                            if state.is_loading_diff {
+                                ui.horizontal(|ui| {
+                                    ui.spinner();
+                                    ui.label(t(
+                                        "Cargando diff del commit...",
+                                        "Loading commit diff...",
+                                    ));
+                                });
+                            } else if let Some(err) = &state.diff_error {
+                                ui.colored_label(pal.error_fg, format!("Error: {err}"));
+                            } else if !state.diffs.is_empty() {
+                                let refs: Vec<&FileDiff> = state.diffs.iter().collect();
+                                let avail_w = ui.available_width();
+                                let unified = self
+                                    .settings
+                                    .diff_view_mode
+                                    .resolve_unified(avail_w);
+                                let compact_cards = self
+                                    .settings
+                                    .toolbar_density
+                                    .resolve_compact_cards(avail_w);
+                                let opts = DiffRenderOptions {
+                                    word_wrap: self.settings.word_wrap,
+                                    unified_mode: unified,
+                                    default_collapsed: false,
+                                    compact_buttons: compact_cards,
+                                    inline_header_actions: false,
+                                    git_action_busy: true,
+                                    show_stage_actions: false,
+                                    selected_stage_files: &HashSet::new(),
+                                    allow_discard: false,
+                                    editor_label: None,
+                                    search_query: "",
+                                    search_case_sensitive: false,
+                                    search_whole_word: false,
+                                    search_match_counts: None,
+                                    scroll_to_card: None,
+                                    scroll_salt_prefix: "commit_hscroll",
+                                    left_title: t("Antes", "Before"),
+                                    right_title: t("En este commit", "In this commit"),
+                                    copied_path: &self.copied_path,
+                                    empty_hint: t("Sin diff disponible.", "No diff available."),
+                                };
+                                card_action = diff_view::render_file_cards(
+                                    ui,
+                                    &refs,
+                                    &mut state.collapsed,
+                                    &mut state.expanded,
+                                    &pal,
+                                    &opts,
+                                );
+                            }
                         }
                     });
                 }
@@ -687,8 +749,18 @@ impl GitDiffApp {
                 });
             });
 
+        let lazy_diff_hash = (open
+            && !close_clicked
+            && state.show_diff_preview
+            && !state.diff_loaded
+            && !state.is_loading_diff
+            && state.diff_error.is_none())
+        .then(|| state.commit.full_hash.clone());
         if open && !close_clicked {
             self.history.selected_commit_detail = Some(state);
+        }
+        if let Some(hash) = lazy_diff_hash {
+            self.spawn_commit_diff_load(ctx, hash);
         }
         if let Some(hash) = copy_hash {
             ctx.copy_text(hash);

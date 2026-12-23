@@ -1567,6 +1567,33 @@ pub fn load_all_themes(dir: &Path) -> Vec<CustomThemeDef> {
     all
 }
 
+/// Resolves only the active custom theme for startup.
+/// Performs zero disk I/O when built-in Dark/Light or a built-in creator theme is active.
+pub fn load_startup_custom_theme(dir: &Path, custom_theme_id: &str) -> Option<CustomThemeDef> {
+    let trimmed = custom_theme_id.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(builtin) = builtin_custom_themes()
+        .into_iter()
+        .find(|c| c.id == trimmed)
+    {
+        return Some(builtin);
+    }
+    if let Some(file_name) = trimmed.strip_prefix("file:") {
+        let single_path = dir.join(file_name);
+        if single_path.is_file()
+            && let Ok(raw) = read_theme_file_bounded(&single_path)
+            && let Ok(parsed) = parse_theme_json(trimmed, &raw, Some(single_path))
+        {
+            return Some(parsed);
+        }
+    }
+    load_themes_from_dir(dir)
+        .into_iter()
+        .find(|c| c.id == trimmed)
+}
+
 fn sanitize_theme_slug(name: &str) -> String {
     let mut slug = String::new();
     let mut prev_dash = false;

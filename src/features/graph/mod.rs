@@ -2,18 +2,22 @@ pub(crate) mod actions;
 pub(crate) mod layout;
 pub(crate) mod view;
 
+use std::collections::HashMap;
 use std::sync::mpsc::{self, Receiver, Sender};
 
 use crate::git::{GraphBranchScope, LogCommit};
 
-pub(crate) use layout::GraphLayout;
+pub(crate) use layout::{GraphLayout, GraphLayoutCursor};
 pub(crate) use view::GraphViewAction;
 
 pub(crate) struct GraphLoadResult {
     pub(crate) request_id: u64,
     pub(crate) project_id: i64,
+    pub(crate) append: bool,
+    pub(crate) head_hash: Option<String>,
     pub(crate) commits: Vec<LogCommit>,
-    pub(crate) layout: GraphLayout,
+    pub(crate) layout: Option<GraphLayout>,
+    pub(crate) cursor: Option<GraphLayoutCursor>,
     pub(crate) has_more: bool,
     pub(crate) error: Option<String>,
 }
@@ -27,7 +31,13 @@ pub(crate) struct GraphState {
     pub(crate) search: String,
     pub(crate) show_remote_bookmarks: bool,
     pub(crate) commits: Vec<LogCommit>,
+    pub(crate) head_hash: Option<String>,
     pub(crate) layout: GraphLayout,
+    pub(crate) cursor: GraphLayoutCursor,
+    pub(crate) generation: u64,
+    pub(crate) hash_to_idx: HashMap<String, usize>,
+    pub(crate) cached_filter_key: (u64, String),
+    pub(crate) cached_filtered_indices: Vec<usize>,
     pub(crate) limit: usize,
     pub(crate) has_more: bool,
     pub(crate) is_loading: bool,
@@ -48,7 +58,13 @@ impl GraphState {
             search: String::new(),
             show_remote_bookmarks: false,
             commits: Vec::new(),
+            head_hash: None,
             layout: GraphLayout::default(),
+            cursor: GraphLayoutCursor::default(),
+            generation: 0,
+            hash_to_idx: HashMap::new(),
+            cached_filter_key: (u64::MAX, String::new()),
+            cached_filtered_indices: Vec::new(),
             limit: 120,
             has_more: false,
             is_loading: false,
@@ -60,7 +76,12 @@ impl GraphState {
 
     pub(crate) fn clear(&mut self) {
         self.commits.clear();
+        self.head_hash = None;
         self.layout = GraphLayout::default();
+        self.cursor = GraphLayoutCursor::default();
+        self.generation = self.generation.wrapping_add(1);
+        self.hash_to_idx.clear();
+        self.cached_filtered_indices.clear();
         self.limit = 120;
         self.has_more = false;
         self.is_loading = false;

@@ -1522,13 +1522,37 @@ fn render_plain_code_lines(
     fg: Color32,
     word_wrap: bool,
 ) {
-    let joined = lines.join("\n");
-    let rt = RichText::new(joined)
-        .font(FontId::monospace(typography::CODE))
-        .color(fg);
+    let font = FontId::monospace(typography::CODE);
     if word_wrap {
-        ui.add(egui::Label::new(rt).wrap());
+        if lines.len() > 80 {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for line in lines {
+                ui.add(
+                    egui::Label::new(RichText::new(line.as_str()).font(font.clone()).color(fg))
+                        .wrap(),
+                );
+            }
+        } else {
+            let joined = lines.join("\n");
+            let rt = RichText::new(joined).font(font).color(fg);
+            ui.add(egui::Label::new(rt).wrap());
+        }
+    } else if lines.len() > 80 {
+        let row_h = 18.0_f32;
+        ScrollArea::horizontal().id_salt(scroll_salt).show_rows(
+            ui,
+            row_h,
+            lines.len(),
+            |ui, range| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                for line in &lines[range] {
+                    ui.label(RichText::new(line.as_str()).font(font.clone()).color(fg));
+                }
+            },
+        );
     } else {
+        let joined = lines.join("\n");
+        let rt = RichText::new(joined).font(font).color(fg);
         ScrollArea::horizontal()
             .id_salt(scroll_salt)
             .show(ui, |ui| {

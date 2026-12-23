@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use crate::git::models::{LogCommit, RemoteEntry, SemVerTag, TagInfo, WorkingFile};
+use crate::git::models::{DiffFileStat, LogCommit, RemoteEntry, SemVerTag, TagInfo, WorkingFile};
 use crate::i18n::t;
 
 pub fn shell_quote_arg(arg: &str) -> String {
@@ -210,6 +210,189 @@ pub(super) fn parse_porcelain_z(raw: &str) -> Vec<WorkingFile> {
     }
 
     files
+}
+
+/// Parses `git status --porcelain=v2 --branch -uall -z` output into branch sync metadata
+/// and `WorkingFile` entries matching porcelain v1 semantics (`.` mapped to `' '`).
+pub(super) fn parse_porcelain_v2_z(
+    raw: &str,
+) -> (String, Option<String>, usize, usize, Vec<WorkingFile>) {
+    let mut branch = String::new();
+    let mut upstream: Option<String> = None;
+    let mut ahead = 0usize;
+    let mut behind = 0usize;
+    let mut files = Vec::new();
+
+    let map_xy = |ch: u8| -> char { if ch == b'.' { ' ' } else { ch as char } };
+    let make_status = |x: char, y: char| -> String {
+        let mut s = String::with_capacity(2);
+        if x != ' ' {
+            s.push(x);
+        }
+        if y != ' ' {
+            s.push(y);
+        }
+        if s.is_empty() { "M".to_string() } else { s }
+    };
+
+    let mut entries = raw.split('\0');
+    while let Some(entry) = entries.next() {
+        if entry.is_empty() {
+            continue;
+        }
+        if let Some(rest) = entry.strip_prefix("# branch.head ") {
+            let b = rest.trim();
+            if b == "(detached)" {
+                branch = "HEAD".to_string();
+            } else if !b.is_empty() {
+                branch = b.to_string();
+            }
+            continue;
+        }
+        if let Some(rest) = entry.strip_prefix("# branch.upstream ") {
+            let up = rest.trim();
+            if !up.is_empty() {
+                upstream = Some(up.to_string());
+            }
+            continue;
+        }
+        if let Some(rest) = entry.strip_prefix("# branch.ab ") {
+            for part in rest.split_whitespace() {
+                if let Some(n) = part.strip_prefix('+') {
+                    ahead = n.parse::<usize>().unwrap_or(0);
+                } else if let Some(n) = part.strip_prefix('-') {
+                    behind = n.parse::<usize>().unwrap_or(0);
+                }
+            }
+            continue;
+        }
+        if entry.starts_with("# ") {
+            continue;
+        }
+
+        if entry.starts_with("1 ") {
+            // 1 <XY> <sub> <mH> <mI> <mW> <hH> <hI> <path>
+            let mut parts = entry.splitn(9, ' ');
+            let _tag = parts.next();
+            let xy = parts.next().unwrap_or("..");
+            let x = map_xy(xy.as_bytes().first().copied().unwrap_or(b'.'));
+            let y = map_xy(xy.as_bytes().get(1).copied().unwrap_or(b'.'));
+            for _ in 0..6 {
+                let _ = parts.next();
+            }
+            if let Some(path) = parts.next()
+                && !path.is_empty()
+            {
+                files.push(WorkingFile {
+                    status: make_status(x, y),
+                    path: path.to_string(),
+                    old_path: None,
+                    index_status: x,
+                    worktree_status: y,
+                });
+            }
+        } else if entry.starts_with("2 ") {
+            // 2 <XY> <sub> <mH> <mI> <mW> <hH> <hI> <X><score> <path>\0<origPath>
+            let mut parts = entry.splitn(10, ' ');
+            let _tag = parts.next();
+            let xy = parts.next().unwrap_or("..");
+            let x = map_xy(xy.as_bytes().first().copied().unwrap_or(b'.'));
+            let y = map_xy(xy.as_bytes().get(1).copied().unwrap_or(b'.'));
+            for _ in 0..7 {
+                let _ = parts.next();
+            }
+            let path = parts.next().unwrap_or("");
+            let orig_path = entries.next().filter(|s| !s.is_empty()).map(str::to_string);
+            if !path.is_empty() {
+                files.push(WorkingFile {
+                    status: make_status(x, y),
+                    path: path.to_string(),
+                    old_path: orig_path,
+                    index_status: x,
+                    worktree_status: y,
+                });
+            }
+        } else if entry.starts_with("u ") {
+            // u <XY> <sub> <m1> <m2> <m3> <mW> <h1> <h2> <h3> <path>
+            let mut parts = entry.splitn(11, ' ');
+            let _tag = parts.next();
+            let xy = parts.next().unwrap_or("UU");
+            let x = map_xy(xy.as_bytes().first().copied().unwrap_or(b'U'));
+            let y = map_xy(xy.as_bytes().get(1).copied().unwrap_or(b'U'));
+            for _ in 0..8 {
+                let _ = parts.next();
+            }
+            if let Some(path) = parts.next()
+                && !path.is_empty()
+            {
+                files.push(WorkingFile {
+                    status: make_status(x, y),
+                    path: path.to_string(),
+                    old_path: None,
+                    index_status: x,
+                    worktree_status: y,
+                });
+            }
+        } else if let Some(path) = entry.strip_prefix("? ")
+            && !path.is_empty()
+        {
+            files.push(WorkingFile {
+                status: "??".to_string(),
+                path: path.to_string(),
+                old_path: None,
+                index_status: '?',
+                worktree_status: '?',
+            });
+        }
+    }
+
+    if branch.is_empty() {
+        branch = "HEAD".to_string();
+    }
+    (branch, upstream, ahead, behind, files)
+}
+
+/// Parses `git diff --numstat -z` output, supporting binary entries (`-\t-\t`) and renames.
+pub(super) fn parse_numstat_z(raw: &str) -> HashMap<String, DiffFileStat> {
+    let mut stats = HashMap::new();
+    let mut entries = raw.split('\0');
+    while let Some(entry) = entries.next() {
+        if entry.is_empty() {
+            continue;
+        }
+        let mut parts = entry.splitn(3, '\t');
+        let Some(add_s) = parts.next() else {
+            continue;
+        };
+        let Some(del_s) = parts.next() else {
+            continue;
+        };
+        let Some(path_part) = parts.next() else {
+            continue;
+        };
+        let is_binary = add_s == "-" && del_s == "-";
+        let additions = (!is_binary).then(|| add_s.parse::<usize>().ok()).flatten();
+        let deletions = (!is_binary).then(|| del_s.parse::<usize>().ok()).flatten();
+
+        let path = if path_part.is_empty() {
+            // Rename/copy format: `<adds>\t<dels>\t\0<old>\0<new>\0`
+            let _old = entries.next();
+            entries.next().unwrap_or("")
+        } else {
+            path_part
+        };
+        if !path.is_empty() {
+            stats.insert(
+                path.to_string(),
+                DiffFileStat {
+                    additions,
+                    deletions,
+                    is_binary,
+                },
+            );
+        }
+    }
+    stats
 }
 
 pub(super) fn detect_diff_needs(files: &[WorkingFile]) -> (bool, bool) {
@@ -430,6 +613,7 @@ pub fn parse_remote_v_output(raw: &str) -> Vec<RemoteEntry> {
     entries
 }
 
+#[cfg(test)]
 pub(super) fn parse_commit_log_output(
     raw: &str,
     skip: usize,

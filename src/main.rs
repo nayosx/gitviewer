@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod cache;
 mod features;
 mod git;
 mod i18n;
@@ -12,6 +13,8 @@ mod persistence;
 mod platform;
 #[cfg(test)]
 mod stage1_tests;
+#[cfg(test)]
+mod stage3_tests;
 mod syntax;
 mod theme;
 mod ui;
@@ -19,22 +22,26 @@ mod ui;
 use eframe::egui;
 
 use app::{APP_NAME, GitDiffApp, load_app_icon};
-use persistence::{AppLanguage, Database};
+use persistence::{AppSettings, Database};
 
 fn main() -> eframe::Result<()> {
-    let (init_lang, init_size) = Database::open()
-        .ok()
-        .map(|db| {
-            let s = db.load_settings();
-            let size = match (s.window_width, s.window_height) {
-                (Some(w), Some(h)) => [w as f32, h as f32],
-                _ => [1360.0, 880.0],
-            };
-            (s.language, size)
-        })
-        .unwrap_or((AppLanguage::Auto, [1360.0, 880.0]));
+    let (db, settings, startup_error) = match Database::open() {
+        Ok(db) => {
+            let settings = db.load_settings();
+            (db, settings, None)
+        }
+        Err(err) => (
+            Database::open_in_memory().expect("No se pudo abrir SQLite en memoria"),
+            AppSettings::default(),
+            Some(err),
+        ),
+    };
+    let init_size = match (settings.window_width, settings.window_height) {
+        (Some(w), Some(h)) => [w as f32, h as f32],
+        _ => [1360.0, 880.0],
+    };
 
-    i18n::set_current_lang(init_lang.resolve());
+    i18n::set_current_lang(settings.language.resolve());
 
     if let Err(details) = git::check_git_installed() {
         platform::show_missing_git_dialog(&details);
@@ -56,7 +63,14 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         APP_NAME,
         options,
-        Box::new(|cc| Ok(Box::new(GitDiffApp::new(cc)))),
+        Box::new(move |cc| {
+            Ok(Box::new(GitDiffApp::new_with_db(
+                cc,
+                db,
+                settings,
+                startup_error,
+            )))
+        }),
     )
 }
 

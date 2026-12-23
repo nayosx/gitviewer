@@ -123,6 +123,25 @@ pub struct UntrackedFile {
     pub read_error: Option<String>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DiffFileStat {
+    pub additions: Option<usize>,
+    pub deletions: Option<usize>,
+    pub is_binary: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct WorkingSummary {
+    pub files: Vec<WorkingFile>,
+    pub branch: String,
+    pub upstream: Option<String>,
+    pub ahead: usize,
+    pub behind: usize,
+    pub unstaged_stats: std::collections::HashMap<String, DiffFileStat>,
+    pub staged_stats: std::collections::HashMap<String, DiffFileStat>,
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Clone, Debug, Default)]
 pub struct WorkingDiff {
     pub files: Vec<WorkingFile>,

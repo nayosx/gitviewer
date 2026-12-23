@@ -363,13 +363,14 @@ impl GitDiffApp {
                     return;
                 };
 
-                let total_lines_opt =
-                    self.search.preview_cache
-                        .as_ref()
-                        .and_then(|c| match &c.content {
-                            engine::FilePreviewContent::Lines { lines, .. } => Some(lines.len()),
-                            _ => None,
-                        });
+                let preview_arc = self.workspace.selected_project_id.and_then(|pid| {
+                    let key = (pid, self.changes.diff_generation, file_path.clone());
+                    self.search.preview_cache.peek(&key).cloned()
+                });
+                let total_lines_opt = preview_arc.as_ref().and_then(|c| match &c.content {
+                    engine::FilePreviewContent::Lines { lines, .. } => Some(lines.len()),
+                    _ => None,
+                });
 
                 // Preview header bar
                 egui::Frame::NONE
@@ -490,7 +491,7 @@ impl GitDiffApp {
                         });
                     });
 
-                let Some(preview) = &self.search.preview_cache else {
+                let Some(preview) = preview_arc.as_deref() else {
                     return;
                 };
 
@@ -564,7 +565,12 @@ impl GitDiffApp {
                                     } else {
                                         Color32::TRANSPARENT
                                     };
-                                    let line_text = lines[idx].replace('\t', "    ");
+                                    let line_text: std::borrow::Cow<'_, str> =
+                                        if lines[idx].contains('\t') {
+                                            std::borrow::Cow::Owned(lines[idx].replace('\t', "    "))
+                                        } else {
+                                            std::borrow::Cow::Borrowed(&lines[idx])
+                                        };
 
                                     egui::Frame::NONE
                                         .fill(row_bg)
@@ -733,7 +739,7 @@ impl GitDiffApp {
                     ))
                     .changed()
                 {
-                    self.ensure_diff_match_counts();
+                    self.ensure_diff_match_counts(Some(ctx));
                 }
             }
 

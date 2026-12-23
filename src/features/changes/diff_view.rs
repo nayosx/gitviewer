@@ -4,13 +4,18 @@ use eframe::egui;
 use eframe::egui::text::LayoutJob;
 use eframe::egui::{Color32, FontId, Rect, RichText, Stroke, TextFormat};
 
-use crate::features::changes::parser::{DiffSegment, FileDiff, RowType, UnifiedRow};
+use crate::features::changes::parser::{
+    DiffFileMeta, DiffLoadState, DiffSegmentRef, FileDiff, RowType, UnifiedRowView,
+    compute_inline_segments_borrowed,
+};
 use crate::i18n::{self, t};
 use crate::icons;
+use crate::syntax::{SyntaxLang, detect_language};
 use crate::theme::ThemePalette;
 use crate::ui::{self, Button, Variant, tokens, typography};
 
 const ROW_HEIGHT: f32 = 18.0;
+const LAZY_LOOKAHEAD_PX: f32 = 400.0;
 const MAX_WRAPPED_FILE_ROWS: usize = 250;
 
 pub enum DiffCardAction {
@@ -22,6 +27,14 @@ pub enum DiffCardAction {
     UnstageFile(String),
     DiscardFile { path: String, is_untracked: bool },
     ResolveConflict(String),
+    LoadFullDiff { is_staged: bool, path: String },
+    RetryLoadDiff { is_staged: bool, path: String },
+}
+
+pub struct LazyCardItem<'a> {
+    pub meta: &'a DiffFileMeta,
+    pub state: &'a DiffLoadState,
+    pub diff: Option<&'a FileDiff>,
 }
 
 fn is_conflicted_status(status: &str) -> bool {
@@ -92,9 +105,6 @@ fn row_colors(row_type: RowType, pal: &ThemePalette) -> (Color32, Color32, Color
     }
 }
 
-/// Finds non-overlapping byte ranges `[start, end)` in `text` matching `needle_lower`
-/// case-insensitively on Unicode character boundaries.
-#[cfg_attr(not(test), allow(dead_code))]
 fn paint_change_marker(painter: &egui::Painter, rect: Rect, kind: RowType, pal: &ThemePalette) {
     let color = match kind {
         RowType::Add => pal.status_added,
@@ -178,10 +188,10 @@ pub fn append_with_search_highlights(
 fn build_cell_job(
     text: &str,
     row_type: RowType,
-    lang: crate::syntax::SyntaxLang,
+    lang: SyntaxLang,
     fg: Color32,
     inline_bg: Color32,
-    parts: Option<&[DiffSegment]>,
+    parts: Option<&[DiffSegmentRef<'_>]>,
     search: SearchHighlight<'_>,
     pal: &ThemePalette,
 ) -> LayoutJob {
@@ -194,9 +204,9 @@ fn build_cell_job(
             } else {
                 Color32::TRANSPARENT
             };
-            append_with_search_highlights(&mut job, &seg.text, &font_id, fg, bg, search, pal);
+            append_with_search_highlights(&mut job, seg.text, &font_id, fg, bg, search, pal);
         }
-    } else if row_type == RowType::Ctx && lang != crate::syntax::SyntaxLang::Plain {
+    } else if row_type == RowType::Ctx && lang != SyntaxLang::Plain {
         crate::syntax::append_syntax_highlighted_line(&mut job, text, lang, &font_id, search, pal);
     } else {
         append_with_search_highlights(
@@ -233,7 +243,11 @@ enum HeaderItem {
 }
 
 struct FileHeader<'a, 'options> {
-    file: &'a FileDiff,
+    file_path: &'a str,
+    status: &'a str,
+    is_staged: bool,
+    additions: usize,
+    deletions: usize,
     opts: &'a DiffRenderOptions<'options>,
     pal: &'a ThemePalette,
     is_conflicted: bool,
@@ -251,7 +265,6 @@ impl FileHeader<'_, '_> {
         let right_to_left = egui::Layout::right_to_left(egui::Align::Center);
         let compact = self.opts.compact_buttons;
         let width = ui.available_width();
-        // Keep enough room for the path when full labels, badges, or an editor are present.
         let minimum_width = if compact { 340.0 } else { 480.0 }
             + if self.opts.editor_label.is_some() {
                 if compact { 36.0 } else { 96.0 }
@@ -259,7 +272,7 @@ impl FileHeader<'_, '_> {
                 0.0
             }
             + if self.search_matches > 0 { 76.0 } else { 0.0 }
-            + if self.opts.show_stage_actions && self.file.is_staged {
+            + if self.opts.show_stage_actions && self.is_staged {
                 58.0
             } else {
                 0.0
@@ -285,18 +298,15 @@ impl FileHeader<'_, '_> {
                     .compact(),
                 )
                 .clicked();
-            if self.opts.show_stage_actions && !self.file.is_staged {
-                let mut selected = self
-                    .opts
-                    .selected_stage_files
-                    .contains(&self.file.file_path);
+            if self.opts.show_stage_actions && !self.is_staged {
+                let mut selected = self.opts.selected_stage_files.contains(self.file_path);
                 let response = ui.add_enabled(
                     !self.opts.git_action_busy,
                     egui::Checkbox::without_text(&mut selected),
                 );
                 if response.changed() {
                     selection_action = Some(DiffCardAction::ToggleStageSelection(
-                        self.file.file_path.clone(),
+                        self.file_path.to_string(),
                     ));
                 }
                 response.on_hover_text(t(
@@ -315,11 +325,11 @@ impl FileHeader<'_, '_> {
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     toggled |= ui
                         .add(
-                            egui::Label::new(RichText::new(&self.file.file_path).strong())
+                            egui::Label::new(RichText::new(self.file_path).strong())
                                 .truncate()
                                 .sense(egui::Sense::click()),
                         )
-                        .on_hover_text(&self.file.file_path)
+                        .on_hover_text(self.file_path)
                         .clicked();
                 });
             });
@@ -354,7 +364,7 @@ impl FileHeader<'_, '_> {
         let stage_action = if self.is_conflicted {
             Some(HeaderAction::Resolve)
         } else if self.opts.show_stage_actions {
-            Some(if self.file.is_staged {
+            Some(if self.is_staged {
                 HeaderAction::Unstage
             } else {
                 HeaderAction::Stage
@@ -366,14 +376,13 @@ impl FileHeader<'_, '_> {
             right_aligned.then_some(Additions),
             right_aligned.then_some(Deletions),
             Some(Status),
-            (self.opts.show_stage_actions && self.file.is_staged && !self.is_conflicted)
+            (self.opts.show_stage_actions && self.is_staged && !self.is_conflicted)
                 .then_some(Staged),
             (self.search_matches > 0).then_some(Matches),
             Some(Action(HeaderAction::Copy)),
             Some(Action(HeaderAction::Explorer)),
             self.opts.editor_label.map(|_| Action(HeaderAction::Editor)),
-            (self.opts.allow_discard && !self.file.is_staged)
-                .then_some(Action(HeaderAction::Discard)),
+            (self.opts.allow_discard && !self.is_staged).then_some(Action(HeaderAction::Discard)),
             stage_action.map(Action),
         ];
         if right_aligned {
@@ -386,7 +395,7 @@ impl FileHeader<'_, '_> {
                 Additions => self.render_count(ui, true),
                 Deletions => self.render_count(ui, false),
                 Status => {
-                    ui::file_status(ui, &self.file.status, self.pal);
+                    ui::file_status(ui, self.status, self.pal);
                 }
                 Staged => {
                     ui::badge(
@@ -416,9 +425,9 @@ impl FileHeader<'_, '_> {
 
     fn render_count(&self, ui: &mut egui::Ui, added: bool) {
         let (count, prefix, color) = if added {
-            (self.file.additions, '+', self.pal.status_added)
+            (self.additions, '+', self.pal.status_added)
         } else {
-            (self.file.deletions, '-', self.pal.status_deleted)
+            (self.deletions, '-', self.pal.status_deleted)
         };
         if count > 0 {
             ui.label(
@@ -439,7 +448,7 @@ impl FileHeader<'_, '_> {
         use HeaderAction::*;
 
         let (icon, label, tooltip) = match action {
-            Copy if self.opts.copied_path == self.file.file_path => (
+            Copy if self.opts.copied_path == self.file_path => (
                 icons::CHECK,
                 t("Copiado", "Copied"),
                 t("Ruta copiada", "Path copied"),
@@ -498,7 +507,6 @@ impl FileHeader<'_, '_> {
         let text = if compact {
             RichText::new(icon)
         } else if matches!(action, Editor) {
-            // Editor names are user-configurable. Keep unusually long names from crowding out the path.
             let end = label
                 .char_indices()
                 .nth(15)
@@ -536,14 +544,14 @@ impl FileHeader<'_, '_> {
             }
         };
         clicked.then(|| {
-            let path = self.file.file_path.clone();
+            let path = self.file_path.to_string();
             match action {
                 Copy => DiffCardAction::CopyPath(path),
                 Explorer => DiffCardAction::OpenExplorer(path),
                 Editor => DiffCardAction::OpenInEditor(path),
                 Discard => DiffCardAction::DiscardFile {
                     path,
-                    is_untracked: self.file.status == "??",
+                    is_untracked: self.status == "??",
                 },
                 Resolve => DiffCardAction::ResolveConflict(path),
                 Stage => DiffCardAction::StageFile(path),
@@ -553,6 +561,7 @@ impl FileHeader<'_, '_> {
     }
 }
 
+/// Renders eagerly parsed `FileDiff` cards (used by commit detail preview).
 pub fn render_file_cards(
     ui: &mut egui::Ui,
     files: &[&FileDiff],
@@ -581,11 +590,10 @@ pub fn render_file_cards(
             if let Some(counts) = opts.search_match_counts {
                 counts.get(&card_key).copied().unwrap_or(0)
             } else {
-                file.unified_rows
-                    .iter()
-                    .map(|r| {
+                (0..file.unified_len())
+                    .map(|i| {
                         crate::features::search::engine::count_matches(
-                            &r.text,
+                            file.unified_row(i).text,
                             search.query,
                             search.case_sensitive,
                             search.whole_word,
@@ -596,6 +604,7 @@ pub fn render_file_cards(
         } else {
             0
         };
+        let lang = detect_language(&file.file_path);
 
         egui::Frame::NONE
             .fill(pal.diff_card_bg)
@@ -607,7 +616,11 @@ pub fn render_file_cards(
                     .inner_margin(egui::Margin::symmetric(8, 4))
                     .show(ui, |ui| {
                         let header = FileHeader {
-                            file,
+                            file_path: &file.file_path,
+                            status: &file.status,
+                            is_staged: file.is_staged,
+                            additions: file.additions,
+                            deletions: file.deletions,
                             opts,
                             pal,
                             is_conflicted,
@@ -625,104 +638,15 @@ pub fn render_file_cards(
                 }
 
                 if !is_collapsed {
-                    let (eff_left, eff_right) = if file.is_staged {
-                        ("HEAD", t("Preparado (Staged)", "Staged"))
-                    } else if file.status == "??" {
-                        (
-                            t("Archivo nuevo (no existía)", "New file (untracked)"),
-                            opts.right_title,
-                        )
-                    } else {
-                        (opts.left_title, opts.right_title)
-                    };
-                    let total_w = ui.available_width();
-
-                    if opts.unified_mode {
-                        ui.horizontal(|ui| {
-                            ui.add_space(8.0);
-                            ui.label(
-                                RichText::new(format!(
-                                    "{eff_left}  →  {eff_right}  {}",
-                                    t("(Vista unificada)", "(Unified view)")
-                                ))
-                                .small()
-                                .strong()
-                                .color(pal.text_muted),
-                            );
-                        });
-                        ui.separator();
-
-                        if opts.word_wrap {
-                            ui.scope(|ui| {
-                                ui.spacing_mut().item_spacing.y = 0.0;
-                                ui.spacing_mut().interact_size.y = 0.0;
-                                render_wrapped_unified_rows(
-                                    ui,
-                                    file,
-                                    total_w,
-                                    expanded_large_files,
-                                    pal,
-                                    search,
-                                );
-                            });
-                        } else {
-                            egui::ScrollArea::horizontal()
-                                .id_salt((
-                                    opts.scroll_salt_prefix,
-                                    "uni",
-                                    file.is_staged,
-                                    &file.file_path,
-                                ))
-                                .auto_shrink([false, true])
-                                .show(ui, |ui| {
-                                    ui.spacing_mut().item_spacing.y = 0.0;
-                                    ui.spacing_mut().interact_size.y = 0.0;
-                                    render_virtualized_unified_rows(
-                                        ui,
-                                        file,
-                                        total_w.max(240.0),
-                                        pal,
-                                        search,
-                                    );
-                                });
-                        }
-                    } else {
-                        let col_w = ((total_w - 8.0) * 0.5).max(160.0);
-
-                        let (heading_rect, _) =
-                            ui.allocate_exact_size(egui::vec2(total_w, 18.0), egui::Sense::hover());
-                        for (offset, title) in [(8.0, eff_left), (col_w + 12.0, eff_right)] {
-                            let painter = ui.painter().with_clip_rect(heading_rect);
-                            painter.text(
-                                egui::pos2(heading_rect.left() + offset, heading_rect.center().y),
-                                egui::Align2::LEFT_CENTER,
-                                title,
-                                FontId::proportional(typography::META),
-                                pal.text_muted,
-                            );
-                        }
-
-                        egui::ScrollArea::horizontal()
-                            .id_salt((opts.scroll_salt_prefix, file.is_staged, &file.file_path))
-                            .auto_shrink([false, true])
-                            .show(ui, |ui| {
-                                ui.spacing_mut().item_spacing.y = 0.0;
-                                ui.spacing_mut().interact_size.y = 0.0;
-
-                                if !opts.word_wrap {
-                                    render_virtualized_rows(ui, file, col_w, pal, search);
-                                } else {
-                                    render_wrapped_rows(
-                                        ui,
-                                        file,
-                                        col_w,
-                                        expanded_large_files,
-                                        pal,
-                                        search,
-                                    );
-                                }
-                            });
-                    }
+                    render_loaded_diff_body(
+                        ui,
+                        file,
+                        lang,
+                        expanded_large_files,
+                        pal,
+                        opts,
+                        search,
+                    );
                 }
             });
 
@@ -732,14 +656,377 @@ pub fn render_file_cards(
     action
 }
 
+/// Renders lazy-loaded working-tree diff cards. Only expanded cards intersecting the
+/// viewport (plus lookahead margin) emit load requests into `requested_loads`.
+pub fn render_lazy_file_cards(
+    ui: &mut egui::Ui,
+    items: &[LazyCardItem<'_>],
+    collapsed: &mut HashMap<(bool, String), bool>,
+    expanded_large_files: &mut HashSet<(bool, String)>,
+    requested_loads: &mut Vec<(bool, String)>,
+    pal: &ThemePalette,
+    opts: &DiffRenderOptions<'_>,
+) -> Option<DiffCardAction> {
+    if items.is_empty() {
+        ui.label(RichText::new(opts.empty_hint).color(pal.text_muted));
+        return None;
+    }
+
+    let search = SearchHighlight {
+        query: opts.search_query.trim(),
+        case_sensitive: opts.search_case_sensitive,
+        whole_word: opts.search_whole_word,
+    };
+    let clip_expanded = ui.clip_rect().expand(LAZY_LOOKAHEAD_PX);
+    let mut action = None;
+
+    for item in items {
+        let meta = item.meta;
+        let card_key = (meta.is_staged, meta.file_path.clone());
+        let is_conflicted = meta.is_conflicted || is_conflicted_status(&meta.status);
+        let is_collapsed = *collapsed.get(&card_key).unwrap_or(&opts.default_collapsed);
+        let search_matches = if !search.query.is_empty() {
+            opts.search_match_counts
+                .and_then(|counts| counts.get(&card_key).copied())
+                .unwrap_or(0)
+        } else {
+            0
+        };
+        let (additions, deletions) = match item.diff {
+            Some(d) => (d.additions, d.deletions),
+            None => (meta.additions, meta.deletions),
+        };
+
+        let frame_resp = egui::Frame::NONE
+            .fill(pal.diff_card_bg)
+            .corner_radius(tokens::CARD_RADIUS)
+            .show(ui, |ui| {
+                let header_resp = egui::Frame::NONE
+                    .fill(pal.card_header_bg)
+                    .corner_radius(tokens::CONTROL_RADIUS)
+                    .inner_margin(egui::Margin::symmetric(8, 4))
+                    .show(ui, |ui| {
+                        let header = FileHeader {
+                            file_path: &meta.file_path,
+                            status: &meta.status,
+                            is_staged: meta.is_staged,
+                            additions,
+                            deletions,
+                            opts,
+                            pal,
+                            is_conflicted,
+                            search_matches,
+                        };
+                        if let Some(header_action) =
+                            header.show(ui, is_collapsed, collapsed, &card_key)
+                        {
+                            action = Some(header_action);
+                        }
+                    });
+
+                let is_scroll_target = opts.scroll_to_card == Some(&card_key);
+                if is_scroll_target {
+                    header_resp.response.scroll_to_me(Some(egui::Align::TOP));
+                }
+
+                if !is_collapsed {
+                    if let Some(diff) = item.diff
+                        && matches!(item.state, DiffLoadState::Loaded)
+                    {
+                        render_loaded_diff_body(
+                            ui,
+                            diff,
+                            meta.lang,
+                            expanded_large_files,
+                            pal,
+                            opts,
+                            search,
+                        );
+                    } else {
+                        match item.state {
+                            DiffLoadState::NotLoaded | DiffLoadState::Queued | DiffLoadState::Loading => {
+                                let (rect, _) = ui.allocate_exact_size(
+                                    egui::vec2(ui.available_width().max(120.0), 28.0),
+                                    egui::Sense::hover(),
+                                );
+                                let near_viewport =
+                                    is_scroll_target || clip_expanded.intersects(rect);
+                                if matches!(item.state, DiffLoadState::NotLoaded) && near_viewport {
+                                    requested_loads.push(card_key.clone());
+                                }
+                                let mut row_ui = ui.new_child(
+                                    egui::UiBuilder::new()
+                                        .max_rect(rect.shrink2(egui::vec2(10.0, 2.0)))
+                                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                                );
+                                if near_viewport || !matches!(item.state, DiffLoadState::NotLoaded) {
+                                    row_ui.spinner();
+                                    row_ui.label(
+                                        RichText::new(t("Cargando diff...", "Loading diff..."))
+                                            .small()
+                                            .color(pal.text_muted),
+                                    );
+                                } else {
+                                    row_ui.label(
+                                        RichText::new(t(
+                                            "Diff pendiente de carga bajo demanda",
+                                            "Diff pending on-demand load",
+                                        ))
+                                        .small()
+                                        .color(pal.text_muted),
+                                    );
+                                }
+                            }
+                            DiffLoadState::Binary => {
+                                ui.add_space(4.0);
+                                ui.horizontal(|ui| {
+                                    ui.add_space(10.0);
+                                    ui.label(
+                                        RichText::new(t(
+                                            "[Archivo binario]",
+                                            "[Binary file]",
+                                        ))
+                                        .small()
+                                        .color(pal.text_muted),
+                                    );
+                                });
+                                ui.add_space(4.0);
+                            }
+                            DiffLoadState::Empty => {
+                                ui.add_space(4.0);
+                                ui.horizontal(|ui| {
+                                    ui.add_space(10.0);
+                                    ui.label(
+                                        RichText::new(t(
+                                            "Sin cambios textuales para mostrar.",
+                                            "No textual changes to display.",
+                                        ))
+                                        .small()
+                                        .color(pal.text_muted),
+                                    );
+                                });
+                                ui.add_space(4.0);
+                            }
+                            DiffLoadState::TooLarge => {
+                                ui.add_space(4.0);
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.add_space(10.0);
+                                    let lines_hint = if meta.estimated_lines > 0 {
+                                        if i18n::is_es() {
+                                            format!(
+                                                "Diff grande (~{} líneas) omitido inicialmente para mantener la fluidez.",
+                                                meta.estimated_lines
+                                            )
+                                        } else {
+                                            format!(
+                                                "Large diff (~{} lines) deferred to keep UI responsive.",
+                                                meta.estimated_lines
+                                            )
+                                        }
+                                    } else {
+                                        t(
+                                            "Archivo demasiado grande para cargar automáticamente.",
+                                            "File too large to load automatically.",
+                                        )
+                                        .to_string()
+                                    };
+                                    ui.label(RichText::new(lines_hint).small().color(pal.warn_box_fg));
+                                    if ui
+                                        .small_button(t("Cargar diff completo", "Load full diff"))
+                                        .clicked()
+                                    {
+                                        action = Some(DiffCardAction::LoadFullDiff {
+                                            is_staged: meta.is_staged,
+                                            path: meta.file_path.clone(),
+                                        });
+                                    }
+                                });
+                                ui.add_space(4.0);
+                            }
+                            DiffLoadState::Error(err) => {
+                                ui.add_space(4.0);
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.add_space(10.0);
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "{}: {err}",
+                                            t("Error al cargar diff", "Error loading diff")
+                                        ))
+                                        .small()
+                                        .color(pal.error_fg),
+                                    );
+                                    if ui
+                                        .small_button(t("Reintentar", "Retry"))
+                                        .clicked()
+                                    {
+                                        action = Some(DiffCardAction::RetryLoadDiff {
+                                            is_staged: meta.is_staged,
+                                            path: meta.file_path.clone(),
+                                        });
+                                    }
+                                });
+                                ui.add_space(4.0);
+                            }
+                            DiffLoadState::Loaded => {
+                                // Evicted from LRU cache while still expanded: re-request on demand
+                                // only when scrolled near the viewport.
+                                let (rect, _) = ui.allocate_exact_size(
+                                    egui::vec2(ui.available_width().max(120.0), 28.0),
+                                    egui::Sense::hover(),
+                                );
+                                let near_viewport =
+                                    is_scroll_target || clip_expanded.intersects(rect);
+                                if near_viewport {
+                                    requested_loads.push(card_key.clone());
+                                }
+                                let mut row_ui = ui.new_child(
+                                    egui::UiBuilder::new()
+                                        .max_rect(rect.shrink2(egui::vec2(10.0, 2.0)))
+                                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                                );
+                                if near_viewport {
+                                    row_ui.spinner();
+                                    row_ui.label(
+                                        RichText::new(t("Recargando diff...", "Reloading diff..."))
+                                            .small()
+                                            .color(pal.text_muted),
+                                    );
+                                } else {
+                                    row_ui.label(
+                                        RichText::new(t(
+                                            "Diff pendiente de recarga bajo demanda",
+                                            "Diff pending on-demand reload",
+                                        ))
+                                        .small()
+                                        .color(pal.text_muted),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            });
+        let _ = frame_resp;
+
+        ui.add_space(8.0);
+    }
+
+    action
+}
+
+fn render_loaded_diff_body(
+    ui: &mut egui::Ui,
+    file: &FileDiff,
+    lang: SyntaxLang,
+    expanded_large_files: &mut HashSet<(bool, String)>,
+    pal: &ThemePalette,
+    opts: &DiffRenderOptions<'_>,
+    search: SearchHighlight<'_>,
+) {
+    let (eff_left, eff_right) = if file.is_staged {
+        ("HEAD", t("Preparado (Staged)", "Staged"))
+    } else if file.status == "??" {
+        (
+            t("Archivo nuevo (no existía)", "New file (untracked)"),
+            opts.right_title,
+        )
+    } else {
+        (opts.left_title, opts.right_title)
+    };
+    let total_w = ui.available_width();
+
+    if opts.unified_mode {
+        ui.horizontal(|ui| {
+            ui.add_space(8.0);
+            ui.label(
+                RichText::new(format!(
+                    "{eff_left}  →  {eff_right}  {}",
+                    t("(Vista unificada)", "(Unified view)")
+                ))
+                .small()
+                .strong()
+                .color(pal.text_muted),
+            );
+        });
+        ui.separator();
+
+        if opts.word_wrap {
+            ui.scope(|ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                ui.spacing_mut().interact_size.y = 0.0;
+                render_wrapped_unified_rows(
+                    ui,
+                    file,
+                    lang,
+                    total_w,
+                    expanded_large_files,
+                    pal,
+                    search,
+                );
+            });
+        } else {
+            egui::ScrollArea::horizontal()
+                .id_salt((
+                    opts.scroll_salt_prefix,
+                    "uni",
+                    file.is_staged,
+                    &file.file_path,
+                ))
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    ui.spacing_mut().interact_size.y = 0.0;
+                    render_virtualized_unified_rows(
+                        ui,
+                        file,
+                        lang,
+                        total_w.max(240.0),
+                        pal,
+                        search,
+                    );
+                });
+        }
+    } else {
+        let col_w = ((total_w - 8.0) * 0.5).max(160.0);
+
+        let (heading_rect, _) =
+            ui.allocate_exact_size(egui::vec2(total_w, 18.0), egui::Sense::hover());
+        for (offset, title) in [(8.0, eff_left), (col_w + 12.0, eff_right)] {
+            let painter = ui.painter().with_clip_rect(heading_rect);
+            painter.text(
+                egui::pos2(heading_rect.left() + offset, heading_rect.center().y),
+                egui::Align2::LEFT_CENTER,
+                title,
+                FontId::proportional(typography::META),
+                pal.text_muted,
+            );
+        }
+
+        egui::ScrollArea::horizontal()
+            .id_salt((opts.scroll_salt_prefix, file.is_staged, &file.file_path))
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                ui.spacing_mut().interact_size.y = 0.0;
+
+                if !opts.word_wrap {
+                    render_virtualized_rows(ui, file, lang, col_w, pal, search);
+                } else {
+                    render_wrapped_rows(ui, file, lang, col_w, expanded_large_files, pal, search);
+                }
+            });
+    }
+}
+
 fn render_virtualized_rows(
     ui: &mut egui::Ui,
     file: &FileDiff,
+    lang: SyntaxLang,
     base_col_w: f32,
     pal: &ThemePalette,
     search: SearchHighlight<'_>,
 ) {
-    let total_rows = file.rows.len();
+    let total_rows = file.sbs_len();
     if total_rows == 0 {
         return;
     }
@@ -771,9 +1058,9 @@ fn render_virtualized_rows(
 
     let div_stroke = Stroke::new(1.0_f32, pal.divider);
     let mut num_buf = [0u8; 16];
-    let lang = crate::syntax::detect_language(&file.file_path);
 
-    for row in &file.rows[first_row..last_row] {
+    for idx in first_row..last_row {
+        let row = file.sbs_row(idx);
         let (row_rect, _) =
             ui.allocate_exact_size(egui::vec2(total_row_w, ROW_HEIGHT), egui::Sense::hover());
 
@@ -798,17 +1085,20 @@ fn render_virtualized_rows(
         }
         painter.vline(div_x, row_rect.y_range(), div_stroke);
 
+        let inline_pair = (row.left_type == RowType::Del && row.right_type == RowType::Add)
+            .then(|| compute_inline_segments_borrowed(row.left_text, row.right_text));
+
         render_virtual_cell(
             ui,
             left_rect,
             &mut num_buf,
             row.left_num,
-            &row.left_text,
+            row.left_text,
             row.left_type,
             lang,
             left_fg,
             left_inline,
-            row.left_parts.as_deref(),
+            inline_pair.as_ref().map(|(l, _)| l.as_slice()),
             search,
             pal,
         );
@@ -817,12 +1107,12 @@ fn render_virtualized_rows(
             right_rect,
             &mut num_buf,
             row.right_num,
-            &row.right_text,
+            row.right_text,
             row.right_type,
             lang,
             right_fg,
             right_inline,
-            row.right_parts.as_deref(),
+            inline_pair.as_ref().map(|(_, r)| r.as_slice()),
             search,
             pal,
         );
@@ -844,10 +1134,10 @@ fn render_virtual_cell(
     line_num: Option<usize>,
     text: &str,
     row_type: RowType,
-    lang: crate::syntax::SyntaxLang,
+    lang: SyntaxLang,
     fg: Color32,
     inline_bg: Color32,
-    parts: Option<&[DiffSegment]>,
+    parts: Option<&[DiffSegmentRef<'_>]>,
     search: SearchHighlight<'_>,
     pal: &ThemePalette,
 ) {
@@ -873,11 +1163,12 @@ fn render_virtual_cell(
 fn render_virtualized_unified_rows(
     ui: &mut egui::Ui,
     file: &FileDiff,
+    lang: SyntaxLang,
     base_w: f32,
     pal: &ThemePalette,
     search: SearchHighlight<'_>,
 ) {
-    let total_rows = file.unified_rows.len();
+    let total_rows = file.unified_len();
     if total_rows == 0 {
         return;
     }
@@ -907,9 +1198,9 @@ fn render_virtualized_unified_rows(
 
     let mut old_buf = [0u8; 16];
     let mut new_buf = [0u8; 16];
-    let lang = crate::syntax::detect_language(&file.file_path);
 
-    for row in &file.unified_rows[first_row..last_row] {
+    for idx in first_row..last_row {
+        let row = file.unified_row(idx);
         let (row_rect, _) =
             ui.allocate_exact_size(egui::vec2(total_row_w, ROW_HEIGHT), egui::Sense::hover());
         let (bg, fg, inline_bg) = row_colors(row.row_type, pal);
@@ -941,12 +1232,12 @@ fn render_virtualized_unified_rows(
         cell_ui.label(RichText::new(prefix_str).monospace().strong().color(fg));
 
         let job = build_cell_job(
-            &row.text,
+            row.text,
             row.row_type,
             lang,
             fg,
             inline_bg,
-            row.parts.as_deref(),
+            None,
             search,
             pal,
         );
@@ -961,15 +1252,21 @@ fn render_virtualized_unified_rows(
     }
 }
 
+fn estimate_wrapped_height(chars: usize, chars_per_line: usize) -> f32 {
+    let lines = chars.max(1).div_ceil(chars_per_line.max(1));
+    (lines as f32 * ROW_HEIGHT).max(ROW_HEIGHT)
+}
+
 fn render_wrapped_unified_rows(
     ui: &mut egui::Ui,
     file: &FileDiff,
+    lang: SyntaxLang,
     row_w: f32,
     expanded_large_files: &mut HashSet<(bool, String)>,
     pal: &ThemePalette,
     search: SearchHighlight<'_>,
 ) {
-    let total_rows = file.unified_rows.len();
+    let total_rows = file.unified_len();
     let card_key = (file.is_staged, file.file_path.clone());
     let is_expanded = expanded_large_files.contains(&card_key);
     let limit = if is_expanded || total_rows <= MAX_WRAPPED_FILE_ROWS {
@@ -978,21 +1275,67 @@ fn render_wrapped_unified_rows(
         MAX_WRAPPED_FILE_ROWS
     };
 
+    let char_w = ui
+        .fonts(|f| f.glyph_width(&FontId::monospace(typography::CODE), '0'))
+        .max(4.0);
+    let text_w = (row_w - char_w * 12.0 - 24.0).max(40.0);
+    let chars_per_line = ((text_w / char_w).floor() as usize).max(16);
+
+    let start_y = ui.cursor().top();
+    let clip = ui.clip_rect();
+    let mut top_spacer = 0.0f32;
+    let mut bottom_spacer = 0.0f32;
+    let mut visible_range: Option<(usize, usize)> = None;
+    let mut y = start_y;
+
+    // Virtualize variable-height wrapped rows using fast character-count estimates.
+    for idx in 0..limit {
+        let text = file.unified_row(idx).text;
+        let char_count = if text.is_ascii() {
+            text.len()
+        } else {
+            text.chars().count()
+        };
+        let est_h = estimate_wrapped_height(char_count, chars_per_line);
+        let row_bottom = y + est_h;
+        if row_bottom < clip.min.y {
+            top_spacer += est_h;
+        } else if y > clip.max.y {
+            bottom_spacer += est_h;
+        } else {
+            match &mut visible_range {
+                Some((_, end)) => *end = idx + 1,
+                None => visible_range = Some((idx, idx + 1)),
+            }
+        }
+        y = row_bottom;
+    }
+
+    if top_spacer > 0.0 {
+        ui.allocate_space(egui::vec2(row_w, top_spacer));
+    }
+
     let mut old_buf = [0u8; 16];
     let mut new_buf = [0u8; 16];
-    let lang = crate::syntax::detect_language(&file.file_path);
 
-    for row in &file.unified_rows[..limit] {
-        render_wrapped_unified_row(
-            ui,
-            row_w,
-            &mut old_buf,
-            &mut new_buf,
-            row,
-            lang,
-            pal,
-            search,
-        );
+    if let Some((first, last)) = visible_range {
+        for idx in first..last {
+            let row = file.unified_row(idx);
+            render_wrapped_unified_row(
+                ui,
+                row_w,
+                &mut old_buf,
+                &mut new_buf,
+                &row,
+                lang,
+                pal,
+                search,
+            );
+        }
+    }
+
+    if bottom_spacer > 0.0 {
+        ui.allocate_space(egui::vec2(row_w, bottom_spacer));
     }
 
     if limit < total_rows {
@@ -1015,8 +1358,8 @@ fn render_wrapped_unified_row(
     row_w: f32,
     old_buf: &mut [u8; 16],
     new_buf: &mut [u8; 16],
-    row: &UnifiedRow,
-    lang: crate::syntax::SyntaxLang,
+    row: &UnifiedRowView<'_>,
+    lang: SyntaxLang,
     pal: &ThemePalette,
     search: SearchHighlight<'_>,
 ) {
@@ -1051,12 +1394,12 @@ fn render_wrapped_unified_row(
             ui.label(RichText::new(prefix_str).monospace().strong().color(fg));
 
             let job = build_cell_job(
-                &row.text,
+                row.text,
                 row.row_type,
                 lang,
                 fg,
                 inline_bg,
-                row.parts.as_deref(),
+                None,
                 search,
                 pal,
             );
@@ -1076,12 +1419,13 @@ fn render_wrapped_unified_row(
 fn render_wrapped_rows(
     ui: &mut egui::Ui,
     file: &FileDiff,
+    lang: SyntaxLang,
     col_w: f32,
     expanded_large_files: &mut HashSet<(bool, String)>,
     pal: &ThemePalette,
     search: SearchHighlight<'_>,
 ) {
-    let total_rows = file.rows.len();
+    let total_rows = file.sbs_len();
     let card_key = (file.is_staged, file.file_path.clone());
     let is_expanded = expanded_large_files.contains(&card_key);
     let limit = if is_expanded || total_rows <= MAX_WRAPPED_FILE_ROWS {
@@ -1090,47 +1434,101 @@ fn render_wrapped_rows(
         MAX_WRAPPED_FILE_ROWS
     };
 
-    let mut num_buf = [0u8; 16];
-    let lang = crate::syntax::detect_language(&file.file_path);
+    let char_w = ui
+        .fonts(|f| f.glyph_width(&FontId::monospace(typography::CODE), '0'))
+        .max(4.0);
+    let text_w = (col_w - char_w * 5.0 - 18.0).max(40.0);
+    let chars_per_line = ((text_w / char_w).floor() as usize).max(12);
 
-    for row in &file.rows[..limit] {
-        let result = ui.allocate_ui_with_layout(
-            egui::vec2(col_w * 2.0 + 4.0, 0.0),
-            egui::Layout::left_to_right(egui::Align::Min),
-            |ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                render_wrapped_cell(
-                    ui,
-                    col_w,
-                    &mut num_buf,
-                    row.left_num,
-                    &row.left_text,
-                    row.left_type,
-                    lang,
-                    row.left_parts.as_deref(),
-                    search,
-                    pal,
-                );
-                render_wrapped_cell(
-                    ui,
-                    col_w,
-                    &mut num_buf,
-                    row.right_num,
-                    &row.right_text,
-                    row.right_type,
-                    lang,
-                    row.right_parts.as_deref(),
-                    search,
-                    pal,
-                );
-            },
-        );
-        let rect = result.response.rect;
-        ui.painter().vline(
-            rect.left() + col_w + 2.0,
-            rect.y_range(),
-            Stroke::new(1.0_f32, pal.divider),
-        );
+    let start_y = ui.cursor().top();
+    let clip = ui.clip_rect();
+    let mut top_spacer = 0.0f32;
+    let mut bottom_spacer = 0.0f32;
+    let mut visible_range: Option<(usize, usize)> = None;
+    let mut y = start_y;
+
+    for idx in 0..limit {
+        let row = file.sbs_row(idx);
+        let left_chars = if row.left_text.is_ascii() {
+            row.left_text.len()
+        } else {
+            row.left_text.chars().count()
+        };
+        let right_chars = if row.right_text.is_ascii() {
+            row.right_text.len()
+        } else {
+            row.right_text.chars().count()
+        };
+        let max_chars = left_chars.max(right_chars);
+        let est_h = estimate_wrapped_height(max_chars, chars_per_line);
+        let row_bottom = y + est_h;
+        if row_bottom < clip.min.y {
+            top_spacer += est_h;
+        } else if y > clip.max.y {
+            bottom_spacer += est_h;
+        } else {
+            match &mut visible_range {
+                Some((_, end)) => *end = idx + 1,
+                None => visible_range = Some((idx, idx + 1)),
+            }
+        }
+        y = row_bottom;
+    }
+
+    if top_spacer > 0.0 {
+        ui.allocate_space(egui::vec2(col_w * 2.0 + 4.0, top_spacer));
+    }
+
+    let mut num_buf = [0u8; 16];
+
+    if let Some((first, last)) = visible_range {
+        for idx in first..last {
+            let row = file.sbs_row(idx);
+            let inline_pair = (row.left_type == RowType::Del && row.right_type == RowType::Add)
+                .then(|| compute_inline_segments_borrowed(row.left_text, row.right_text));
+
+            let result = ui.allocate_ui_with_layout(
+                egui::vec2(col_w * 2.0 + 4.0, 0.0),
+                egui::Layout::left_to_right(egui::Align::Min),
+                |ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    render_wrapped_cell(
+                        ui,
+                        col_w,
+                        &mut num_buf,
+                        row.left_num,
+                        row.left_text,
+                        row.left_type,
+                        lang,
+                        inline_pair.as_ref().map(|(l, _)| l.as_slice()),
+                        search,
+                        pal,
+                    );
+                    render_wrapped_cell(
+                        ui,
+                        col_w,
+                        &mut num_buf,
+                        row.right_num,
+                        row.right_text,
+                        row.right_type,
+                        lang,
+                        inline_pair.as_ref().map(|(_, r)| r.as_slice()),
+                        search,
+                        pal,
+                    );
+                },
+            );
+            let rect = result.response.rect;
+            ui.painter().vline(
+                rect.left() + col_w + 2.0,
+                rect.y_range(),
+                Stroke::new(1.0_f32, pal.divider),
+            );
+        }
+    }
+
+    if bottom_spacer > 0.0 {
+        ui.allocate_space(egui::vec2(col_w * 2.0 + 4.0, bottom_spacer));
     }
 
     if limit < total_rows {
@@ -1155,8 +1553,8 @@ fn render_wrapped_cell(
     line_num: Option<usize>,
     text: &str,
     row_type: RowType,
-    lang: crate::syntax::SyntaxLang,
-    parts: Option<&[DiffSegment]>,
+    lang: SyntaxLang,
+    parts: Option<&[DiffSegmentRef<'_>]>,
     search: SearchHighlight<'_>,
     pal: &ThemePalette,
 ) {

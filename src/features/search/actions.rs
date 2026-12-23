@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use eframe::egui;
@@ -11,10 +12,13 @@ use crate::features::search::{
 use crate::jobs::ReadSlot;
 
 impl GitDiffApp {
-    pub(crate) fn ensure_diff_match_counts(&mut self) {
+    pub(crate) fn ensure_diff_match_counts(&mut self, ctx: Option<&egui::Context>) {
         let trimmed = self.search.query.trim().to_string();
         if trimmed.is_empty() {
-            self.search.diff_per_file_counts.clear();
+            if !self.search.diff_per_file_counts.is_empty() {
+                self.search.diff_per_file_counts.clear();
+                self.search.diff_counts_gen = self.search.diff_counts_gen.wrapping_add(1);
+            }
             self.search.cached_diff_counts_key = None;
             return;
         }
@@ -31,6 +35,15 @@ impl GitDiffApp {
         if self.search.cached_diff_counts_key.as_ref() == Some(&key) {
             return;
         }
+        let Some((project_id, repo_path)) = self
+            .selected_project()
+            .map(|p| (p.record.id, p.record.path.clone()))
+        else {
+            return;
+        };
+
+        // Mark key immediately so we don't spawn duplicate background scans every frame.
+        self.search.cached_diff_counts_key = Some(key.clone());
         let opts = SearchOptions {
             scope: SearchScope::DiffOnly,
             case_sensitive: self.search.options.case_sensitive,
@@ -39,10 +52,43 @@ impl GitDiffApp {
             exclude_patterns: self.search.options.exclude_patterns.clone(),
             exclude_enabled: self.search.options.exclude_enabled,
         };
-        let (_, counts) =
-            engine::search_in_diffs(&self.changes.working_file_diffs, &trimmed, &opts);
-        self.search.diff_per_file_counts = counts;
-        self.search.cached_diff_counts_key = Some(key);
+        let working_files = self.changes.working_files.clone();
+        let ignore_whitespace = self.changes.loaded_ignore_whitespace;
+        let diff_generation = self.changes.diff_generation;
+        let (request_id, cancel) = self.task_coord.begin_read(ReadSlot::TextSearch, project_id);
+        self.search.request_counter = request_id;
+        self.search.active_request_id = Some(request_id);
+        let tx = self.search.tx.clone();
+        let ctx_clone = ctx.cloned();
+        let gate = self.task_coord.read_gate();
+        std::thread::spawn(move || {
+            let _permit = gate.acquire();
+            if cancel.is_cancelled() {
+                return;
+            }
+            let (_, counts) = engine::search_in_working_diffs_streaming(
+                &repo_path,
+                &working_files,
+                ignore_whitespace,
+                &trimmed,
+                &opts,
+                Some(&cancel),
+            );
+            if cancel.is_cancelled() {
+                return;
+            }
+            let _ = tx.send(RepoSearchMessage {
+                request_id,
+                project_id,
+                diff_generation,
+                counts_key: key,
+                results: None,
+                diff_per_file_counts: Some(counts),
+            });
+            if let Some(c) = ctx_clone {
+                c.request_repaint();
+            }
+        });
     }
 
     pub(crate) fn clear_text_search(&mut self) {
@@ -55,10 +101,11 @@ impl GitDiffApp {
         self.search.is_searching = false;
         self.search.results = TextSearchResults::default();
         self.search.diff_per_file_counts.clear();
+        self.search.diff_counts_gen = self.search.diff_counts_gen.wrapping_add(1);
         self.search.cached_diff_counts_key = None;
         self.search.collapsed_groups.clear();
         self.search.active_match_idx = None;
-        self.search.preview_cache = None;
+        self.search.preview_cache.clear();
         self.search.pending_scroll_preview_line = None;
     }
 
@@ -72,6 +119,7 @@ impl GitDiffApp {
             self.search.is_searching = false;
             self.search.results = TextSearchResults::default();
             self.search.diff_per_file_counts.clear();
+            self.search.diff_counts_gen = self.search.diff_counts_gen.wrapping_add(1);
             self.search.cached_diff_counts_key = None;
             self.search.collapsed_groups.clear();
             self.search.active_match_idx = None;
@@ -100,51 +148,68 @@ impl GitDiffApp {
             self.search.is_searching = false;
             return;
         }
+        let Some((project_id, repo_path)) = self
+            .selected_project()
+            .map(|p| (p.record.id, p.record.path.clone()))
+        else {
+            self.search.is_searching = false;
+            return;
+        };
+
+        let counts_key = (
+            self.changes.diff_generation,
+            query.clone(),
+            self.search.options.case_sensitive,
+            self.search.options.whole_word,
+            self.search.options.diff_line_filter,
+            self.search.options.exclude_enabled,
+            self.search.options.exclude_patterns.trim().to_string(),
+        );
+        let diff_generation = self.changes.diff_generation;
+        let opts = self.search.options.clone();
+        let (request_id, cancel) = self.task_coord.begin_read(ReadSlot::TextSearch, project_id);
+        self.search.request_counter = request_id;
+        self.search.active_request_id = Some(request_id);
+        self.search.is_searching = true;
+        let tx = self.search.tx.clone();
+        let ctx_clone = ctx.clone();
+        let gate = self.task_coord.read_gate();
 
         match self.search.options.scope {
             SearchScope::DiffOnly => {
-                self.task_coord.cancel_slot(ReadSlot::TextSearch);
-                self.search.active_request_id = None;
-                let opts = self.search.options.clone();
-                let (results, counts) =
-                    engine::search_in_diffs(&self.changes.working_file_diffs, &query, &opts);
-                self.search.cached_diff_counts_key = Some((
-                    self.changes.diff_generation,
-                    query,
-                    opts.case_sensitive,
-                    opts.whole_word,
-                    opts.diff_line_filter,
-                    opts.exclude_enabled,
-                    opts.exclude_patterns.trim().to_string(),
-                ));
-                self.search.diff_per_file_counts = counts;
-                self.search.results = results;
-                self.search.active_match_idx = if self.search.results.total_matches > 0 {
-                    Some(0)
-                } else {
-                    None
-                };
-                self.search.is_searching = false;
-                self.ensure_search_preview_loaded(ctx, true);
+                let working_files = self.changes.working_files.clone();
+                let ignore_whitespace = self.changes.loaded_ignore_whitespace;
+                self.search.cached_diff_counts_key = Some(counts_key.clone());
+                std::thread::spawn(move || {
+                    let _permit = gate.acquire();
+                    if cancel.is_cancelled() {
+                        return;
+                    }
+                    let (results, counts) = engine::search_in_working_diffs_streaming(
+                        &repo_path,
+                        &working_files,
+                        ignore_whitespace,
+                        &query,
+                        &opts,
+                        Some(&cancel),
+                    );
+                    if cancel.is_cancelled() {
+                        return;
+                    }
+                    let _ = tx.send(RepoSearchMessage {
+                        request_id,
+                        project_id,
+                        diff_generation,
+                        counts_key,
+                        results: Some(results),
+                        diff_per_file_counts: Some(counts),
+                    });
+                    ctx_clone.request_repaint();
+                });
             }
             SearchScope::WholeRepo => {
-                self.ensure_diff_match_counts();
-                let Some((project_id, repo_path)) = self
-                    .selected_project()
-                    .map(|p| (p.record.id, p.record.path.clone()))
-                else {
-                    self.search.is_searching = false;
-                    return;
-                };
-
-                let (request_id, cancel) =
-                    self.task_coord.begin_read(ReadSlot::TextSearch, project_id);
-                self.search.request_counter = request_id;
-                self.search.active_request_id = Some(request_id);
-                self.search.is_searching = true;
-
                 let mut diff_files: HashMap<String, bool> = HashMap::new();
-                for f in &self.changes.working_file_diffs {
+                for f in &self.changes.working_file_metas {
                     diff_files
                         .entry(f.file_path.clone())
                         .and_modify(|staged| {
@@ -154,30 +219,56 @@ impl GitDiffApp {
                         })
                         .or_insert(f.is_staged);
                 }
-
-                let opts = self.search.options.clone();
-                let tx = self.search.tx.clone();
-                let ctx_clone = ctx.clone();
-                let gate = self.task_coord.read_gate();
+                let working_files = self.changes.working_files.clone();
+                let ignore_whitespace = self.changes.loaded_ignore_whitespace;
+                let need_diff_counts =
+                    self.search.cached_diff_counts_key.as_ref() != Some(&counts_key);
+                if need_diff_counts {
+                    self.search.cached_diff_counts_key = Some(counts_key.clone());
+                }
                 std::thread::spawn(move || {
                     let _permit = gate.acquire();
                     if cancel.is_cancelled() {
                         return;
                     }
-                    let results = engine::search_in_repo_cancellable(
-                        &repo_path,
-                        &query,
-                        &opts,
-                        &diff_files,
-                        Some(&cancel),
-                    );
+                    let (results, diff_counts) = std::thread::scope(|scope| {
+                        let counts_handle = need_diff_counts.then(|| {
+                            scope.spawn(|| {
+                                let diff_opts = SearchOptions {
+                                    scope: SearchScope::DiffOnly,
+                                    ..opts.clone()
+                                };
+                                engine::search_in_working_diffs_streaming(
+                                    &repo_path,
+                                    &working_files,
+                                    ignore_whitespace,
+                                    &query,
+                                    &diff_opts,
+                                    Some(&cancel),
+                                )
+                                .1
+                            })
+                        });
+                        let res = engine::search_in_repo_cancellable(
+                            &repo_path,
+                            &query,
+                            &opts,
+                            &diff_files,
+                            Some(&cancel),
+                        );
+                        let dc = counts_handle.and_then(|h| h.join().ok());
+                        (res, dc)
+                    });
                     if cancel.is_cancelled() {
                         return;
                     }
                     let _ = tx.send(RepoSearchMessage {
                         request_id,
                         project_id,
-                        results,
+                        diff_generation,
+                        counts_key,
+                        results: Some(results),
+                        diff_per_file_counts: diff_counts,
                     });
                     ctx_clone.request_repaint();
                 });
@@ -215,14 +306,23 @@ impl GitDiffApp {
             }
             self.task_coord
                 .complete_read(ReadSlot::TextSearch, msg.request_id);
-            self.search.is_searching = false;
-            self.search.results = msg.results;
-            self.search.active_match_idx = if self.search.results.total_matches > 0 {
-                Some(0)
-            } else {
-                None
-            };
-            self.ensure_search_preview_loaded(ctx, true);
+            if msg.diff_generation == self.changes.diff_generation
+                && let Some(counts) = msg.diff_per_file_counts
+            {
+                self.search.diff_per_file_counts = counts;
+                self.search.cached_diff_counts_key = Some(msg.counts_key);
+                self.search.diff_counts_gen = self.search.diff_counts_gen.wrapping_add(1);
+            }
+            if let Some(results) = msg.results {
+                self.search.is_searching = false;
+                self.search.results = results;
+                self.search.active_match_idx = if self.search.results.total_matches > 0 {
+                    Some(0)
+                } else {
+                    None
+                };
+                self.ensure_search_preview_loaded(ctx, true);
+            }
         }
     }
 
@@ -247,7 +347,6 @@ impl GitDiffApp {
         let Some((file_path, line_number, _, _)) = self.active_search_match_info() else {
             self.task_coord.cancel_slot(ReadSlot::FilePreview);
             self.search.in_flight_preview_key = None;
-            self.search.preview_cache = None;
             self.search.pending_scroll_preview_line = None;
             return;
         };
@@ -257,17 +356,12 @@ impl GitDiffApp {
         else {
             self.task_coord.cancel_slot(ReadSlot::FilePreview);
             self.search.in_flight_preview_key = None;
-            self.search.preview_cache = None;
             self.search.pending_scroll_preview_line = None;
             return;
         };
 
-        let cached_matches = self
-            .search
-            .preview_cache
-            .as_ref()
-            .is_some_and(|c| c.repo_path == repo_path && c.rel_path == file_path);
-        if cached_matches {
+        let cache_key = (project_id, self.changes.diff_generation, file_path.clone());
+        if self.search.preview_cache.get(&cache_key).is_some() {
             if scroll_to_match {
                 self.search.pending_scroll_preview_line = Some(line_number.unwrap_or(1));
             }
@@ -286,6 +380,7 @@ impl GitDiffApp {
             .task_coord
             .begin_read(ReadSlot::FilePreview, project_id);
         self.search.in_flight_preview_key = Some(key);
+        let diff_generation = self.changes.diff_generation;
         let scroll_to_line = scroll_to_match.then(|| line_number.unwrap_or(1));
         let tx = self.search.preview_tx.clone();
         let ctx_clone = ctx.clone();
@@ -302,6 +397,7 @@ impl GitDiffApp {
             let _ = tx.send(FilePreviewResult {
                 request_id,
                 project_id,
+                diff_generation,
                 data,
                 scroll_to_line,
             });
@@ -322,7 +418,17 @@ impl GitDiffApp {
             self.task_coord
                 .complete_read(ReadSlot::FilePreview, res.request_id);
             self.search.in_flight_preview_key = None;
-            self.search.preview_cache = Some(res.data);
+            if res.diff_generation == self.changes.diff_generation {
+                let bytes = res.data.estimated_heap_bytes();
+                let key = (
+                    res.project_id,
+                    res.diff_generation,
+                    res.data.rel_path.clone(),
+                );
+                self.search
+                    .preview_cache
+                    .insert(key, Arc::new(res.data), bytes);
+            }
             if let Some(line) = res.scroll_to_line {
                 self.search.pending_scroll_preview_line = Some(line);
             }
@@ -336,7 +442,7 @@ impl GitDiffApp {
         }
         if let Some(target) = self
             .changes
-            .working_file_diffs
+            .working_file_metas
             .iter()
             .find(|d| d.is_staged == is_staged && d.file_path == file_path)
         {
@@ -356,7 +462,7 @@ impl GitDiffApp {
             }
         }
         if !self.filtered_diff_indices().iter().any(|&idx| {
-            let d = &self.changes.working_file_diffs[idx];
+            let d = &self.changes.working_file_metas[idx];
             d.is_staged == is_staged && d.file_path == file_path
         }) {
             self.search.filter_diff_cards = false;
@@ -366,7 +472,7 @@ impl GitDiffApp {
         self.changes.collapsed_files.insert(key.clone(), false);
         let filtered = self.filtered_diff_indices();
         if let Some(pos) = filtered.iter().position(|&idx| {
-            let d = &self.changes.working_file_diffs[idx];
+            let d = &self.changes.working_file_metas[idx];
             d.is_staged == is_staged && d.file_path == file_path
         }) {
             if pos >= self.changes.visible_working_count {

@@ -7,6 +7,9 @@ edition = "2024"
 name = "GitViewerRust"
 path = "src/main.rs"
 
+[features]
+perf-metrics = []
+
 [dependencies]
 eframe = "0.31"
 rusqlite = { version = "0.44", default-features = false, features = ["bundled"] }

@@ -92,19 +92,51 @@ pub struct GraphLayout {
     pub bookmarks: Vec<BranchBookmark>,
 }
 
+/// Persistent topological state allowing incremental pagination (`LoadMore`)
+/// without recomputing earlier rows when HEAD is unchanged.
+#[derive(Clone, Debug, Default)]
+pub struct GraphLayoutCursor {
+    active_lanes: Vec<Option<(String, usize)>>,
+    next_color: usize,
+    seen_bookmarks: HashSet<(bool, String)>,
+}
+
+#[cfg(test)]
 pub fn compute_graph_layout(commits: &[LogCommit]) -> GraphLayout {
-    let mut rows = Vec::with_capacity(commits.len());
-    let mut active_lanes: Vec<Option<(String, usize)>> = Vec::new();
-    let mut next_color = 0usize;
-    let mut max_lanes = 1usize;
+    let mut layout = GraphLayout::default();
+    let mut cursor = GraphLayoutCursor::default();
+    extend_graph_layout(&mut layout, &mut cursor, commits);
+    layout
+}
 
-    let mut seen_bookmarks: HashSet<(bool, String)> = HashSet::new();
-    let mut bookmarks: Vec<BranchBookmark> = Vec::new();
+pub fn compute_graph_layout_with_cursor(commits: &[LogCommit]) -> (GraphLayout, GraphLayoutCursor) {
+    let mut layout = GraphLayout::default();
+    let mut cursor = GraphLayoutCursor::default();
+    extend_graph_layout(&mut layout, &mut cursor, commits);
+    (layout, cursor)
+}
 
-    for commit in commits {
-        // 1. Find all lanes currently pointing to this commit
-        let mut matching_cols = Vec::new();
-        for (col, slot) in active_lanes.iter().enumerate() {
+pub fn extend_graph_layout(
+    layout: &mut GraphLayout,
+    cursor: &mut GraphLayoutCursor,
+    new_commits: &[LogCommit],
+) {
+    if new_commits.is_empty() {
+        if layout.max_lanes == 0 {
+            layout.max_lanes = 1;
+        }
+        return;
+    }
+
+    layout.rows.reserve(new_commits.len());
+    if layout.max_lanes == 0 {
+        layout.max_lanes = 1;
+    }
+    let mut matching_cols = Vec::with_capacity(4);
+
+    for commit in new_commits {
+        matching_cols.clear();
+        for (col, slot) in cursor.active_lanes.iter().enumerate() {
             if let Some((hash, _)) = slot
                 && hash == &commit.full_hash
             {
@@ -112,43 +144,46 @@ pub fn compute_graph_layout(commits: &[LogCommit]) -> GraphLayout {
             }
         }
 
-        let (commit_col, commit_color, has_top_stem) =
-            if let Some(&first_col) = matching_cols.first() {
-                let col_color = active_lanes[first_col]
-                    .as_ref()
-                    .map(|(_, c)| *c)
-                    .unwrap_or(0);
-                (first_col, col_color, true)
+        let (commit_col, commit_color, has_top_stem) = if let Some(&first_col) =
+            matching_cols.first()
+        {
+            let col_color = cursor.active_lanes[first_col]
+                .as_ref()
+                .map(|(_, c)| *c)
+                .unwrap_or(0);
+            (first_col, col_color, true)
+        } else {
+            let color_idx = cursor.next_color;
+            cursor.next_color = cursor.next_color.wrapping_add(1);
+            let col = if let Some(free_idx) = cursor.active_lanes.iter().position(|s| s.is_none()) {
+                cursor.active_lanes[free_idx] = Some((commit.full_hash.clone(), color_idx));
+                free_idx
             } else {
-                let color_idx = next_color;
-                next_color = next_color.wrapping_add(1);
-                let col = if let Some(free_idx) = active_lanes.iter().position(|s| s.is_none()) {
-                    active_lanes[free_idx] = Some((commit.full_hash.clone(), color_idx));
-                    free_idx
-                } else {
-                    active_lanes.push(Some((commit.full_hash.clone(), color_idx)));
-                    active_lanes.len() - 1
-                };
-                (col, color_idx, false)
+                cursor
+                    .active_lanes
+                    .push(Some((commit.full_hash.clone(), color_idx)));
+                cursor.active_lanes.len() - 1
             };
+            (col, color_idx, false)
+        };
 
         let mut incoming_curves = Vec::new();
         for &col in matching_cols.iter().skip(1) {
-            if let Some((_, lane_color)) = active_lanes[col].take() {
+            if let Some((_, lane_color)) = cursor.active_lanes[col].take() {
                 incoming_curves.push((col, lane_color));
             }
         }
 
-        let row_lanes_before = active_lanes
+        let row_lanes_before = cursor
+            .active_lanes
             .iter()
             .rposition(|s| s.is_some())
             .map(|i| i + 1)
             .unwrap_or(0)
             .max(commit_col + 1);
 
-        // 2. Collect pass-through lanes that do not terminate at this commit
         let mut pass_through = Vec::new();
-        for (col, slot) in active_lanes.iter().enumerate() {
+        for (col, slot) in cursor.active_lanes.iter().enumerate() {
             if col == commit_col {
                 continue;
             }
@@ -157,75 +192,79 @@ pub fn compute_graph_layout(commits: &[LogCommit]) -> GraphLayout {
             }
         }
 
-        // 3. Route parents down into the next row's active_lanes
         let mut outgoing_curves = Vec::new();
         let has_bottom_stem;
         if commit.parents.is_empty() {
-            active_lanes[commit_col] = None;
+            cursor.active_lanes[commit_col] = None;
             has_bottom_stem = false;
         } else {
             let first_parent = &commit.parents[0];
-            let existing_p0 = active_lanes.iter().enumerate().find_map(|(col, slot)| {
-                if col == commit_col {
-                    return None;
-                }
-                match slot {
-                    Some((h, _)) if h == first_parent => Some(col),
-                    _ => None,
-                }
-            });
+            let existing_p0 = cursor
+                .active_lanes
+                .iter()
+                .enumerate()
+                .find_map(|(col, slot)| {
+                    if col == commit_col {
+                        return None;
+                    }
+                    match slot {
+                        Some((h, _)) if h == first_parent => Some(col),
+                        _ => None,
+                    }
+                });
 
             if let Some(target_col) = existing_p0 {
                 outgoing_curves.push((target_col, commit_color));
-                active_lanes[commit_col] = None;
+                cursor.active_lanes[commit_col] = None;
                 has_bottom_stem = false;
             } else {
-                active_lanes[commit_col] = Some((first_parent.clone(), commit_color));
+                cursor.active_lanes[commit_col] = Some((first_parent.clone(), commit_color));
                 has_bottom_stem = true;
             }
 
             for parent_hash in commit.parents.iter().skip(1) {
-                let existing_pk =
-                    active_lanes
-                        .iter()
-                        .enumerate()
-                        .find_map(|(col, slot)| match slot {
-                            Some((h, lane_c)) if h == parent_hash => Some((col, *lane_c)),
-                            _ => None,
-                        });
+                let existing_pk = cursor
+                    .active_lanes
+                    .iter()
+                    .enumerate()
+                    .find_map(|(col, slot)| match slot {
+                        Some((h, lane_c)) if h == parent_hash => Some((col, *lane_c)),
+                        _ => None,
+                    });
 
                 if let Some((target_col, target_color)) = existing_pk {
                     outgoing_curves.push((target_col, target_color));
                 } else {
-                    let branch_color = next_color;
-                    next_color = next_color.wrapping_add(1);
-                    let target_col =
-                        if let Some(free_idx) = active_lanes.iter().position(|s| s.is_none()) {
-                            active_lanes[free_idx] = Some((parent_hash.clone(), branch_color));
-                            free_idx
-                        } else {
-                            active_lanes.push(Some((parent_hash.clone(), branch_color)));
-                            active_lanes.len() - 1
-                        };
+                    let branch_color = cursor.next_color;
+                    cursor.next_color = cursor.next_color.wrapping_add(1);
+                    let target_col = if let Some(free_idx) =
+                        cursor.active_lanes.iter().position(|s| s.is_none())
+                    {
+                        cursor.active_lanes[free_idx] = Some((parent_hash.clone(), branch_color));
+                        free_idx
+                    } else {
+                        cursor
+                            .active_lanes
+                            .push(Some((parent_hash.clone(), branch_color)));
+                        cursor.active_lanes.len() - 1
+                    };
                     outgoing_curves.push((target_col, branch_color));
                 }
             }
         }
 
-        // Trim trailing None slots cleanly
-        while active_lanes.last().is_some_and(|s| s.is_none()) {
-            active_lanes.pop();
+        while cursor.active_lanes.last().is_some_and(|s| s.is_none()) {
+            cursor.active_lanes.pop();
         }
-        let row_lanes_after = active_lanes.len().max(commit_col + 1);
-        max_lanes = max_lanes.max(row_lanes_before).max(row_lanes_after);
+        let row_lanes_after = cursor.active_lanes.len().max(commit_col + 1);
+        layout.max_lanes = layout.max_lanes.max(row_lanes_before).max(row_lanes_after);
 
-        // 4. Parse refs & bookmarks
         let parsed_refs = parse_full_refs(&commit.refs);
         for pr in &parsed_refs {
             match pr {
                 ParsedRef::HeadBranch(name) => {
-                    if seen_bookmarks.insert((false, name.clone())) {
-                        bookmarks.push(BranchBookmark {
+                    if cursor.seen_bookmarks.insert((false, name.clone())) {
+                        layout.bookmarks.push(BranchBookmark {
                             name: name.clone(),
                             is_head: true,
                             is_remote: false,
@@ -235,8 +274,8 @@ pub fn compute_graph_layout(commits: &[LogCommit]) -> GraphLayout {
                     }
                 }
                 ParsedRef::LocalBranch(name) => {
-                    if seen_bookmarks.insert((false, name.clone())) {
-                        bookmarks.push(BranchBookmark {
+                    if cursor.seen_bookmarks.insert((false, name.clone())) {
+                        layout.bookmarks.push(BranchBookmark {
                             name: name.clone(),
                             is_head: false,
                             is_remote: false,
@@ -246,8 +285,8 @@ pub fn compute_graph_layout(commits: &[LogCommit]) -> GraphLayout {
                     }
                 }
                 ParsedRef::RemoteBranch(name) => {
-                    if seen_bookmarks.insert((true, name.clone())) {
-                        bookmarks.push(BranchBookmark {
+                    if cursor.seen_bookmarks.insert((true, name.clone())) {
+                        layout.bookmarks.push(BranchBookmark {
                             name: name.clone(),
                             is_head: false,
                             is_remote: true,
@@ -260,7 +299,7 @@ pub fn compute_graph_layout(commits: &[LogCommit]) -> GraphLayout {
             }
         }
 
-        rows.push(GraphRow {
+        layout.rows.push(GraphRow {
             commit_col,
             commit_color,
             has_top_stem,
@@ -272,14 +311,7 @@ pub fn compute_graph_layout(commits: &[LogCommit]) -> GraphLayout {
         });
     }
 
-    // Order bookmarks cleanly: HEAD branch first, then local branches, then remote branches
-    bookmarks.sort_by_key(|b| (!b.is_head, b.is_remote));
-
-    GraphLayout {
-        rows,
-        max_lanes,
-        bookmarks,
-    }
+    layout.bookmarks.sort_by_key(|b| (!b.is_head, b.is_remote));
 }
 
 #[cfg(test)]

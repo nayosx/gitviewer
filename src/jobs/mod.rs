@@ -11,6 +11,7 @@ pub enum ReadSlot {
     TextSearch,
     HistoryLoad,
     CommitDetail,
+    CommitDiffLoad,
     StashList,
     BranchList,
     GraphLoad,
