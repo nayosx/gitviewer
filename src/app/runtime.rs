@@ -55,7 +55,17 @@ impl eframe::App for GitDiffApp {
         self.drain_text_searches(ctx);
         self.drain_search_previews();
 
+        let title = self.selected_project().map_or_else(
+            || APP_NAME.to_owned(),
+            |project| format!("{APP_NAME} — {}", project.record.path),
+        );
+        if title != self.window_title {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.window_title = title;
+        }
+
         let now = Instant::now();
+        self.tick_github_account(ctx);
         self.tick_pending_text_search(ctx, now);
         if self.copied_until.is_some_and(|t| now >= t) {
             self.copied_path.clear();
@@ -205,6 +215,12 @@ impl eframe::App for GitDiffApp {
             if can_refresh {
                 self.last_focus_refresh = Some(now);
                 self.refresh_current_project(false, Some(ctx));
+                if self.settings.enable_remote_branch_actions
+                    && self.settings.show_github_cli_account
+                    && self.branches.sync.has_remote()
+                {
+                    self.refresh_github_account(ctx);
+                }
             }
         }
         self.was_focused = focused;
@@ -408,6 +424,88 @@ impl GitDiffApp {
         false
     }
 
+    fn refresh_github_account(&mut self, ctx: &egui::Context) {
+        if self.github_account_rx.is_some() {
+            self.github_account_refresh_pending = true;
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.github_account_rx = Some(rx);
+        self.github_account_started = true;
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(platform::github_cli_active_account());
+            ctx.request_repaint();
+        });
+    }
+
+    fn tick_github_account(&mut self, ctx: &egui::Context) {
+        if !self.settings.enable_remote_branch_actions
+            || !self.settings.show_github_cli_account
+            || self.workspace.selected_project_id.is_none()
+            || !self.branches.sync.has_remote()
+        {
+            self.github_account = None;
+            self.github_account_rx = None;
+            self.github_account_started = false;
+            self.github_account_project_id = None;
+            self.github_account_refresh_pending = false;
+            return;
+        }
+        if self.github_account_project_id != self.workspace.selected_project_id {
+            self.github_account_project_id = self.workspace.selected_project_id;
+            self.github_account = None;
+            self.github_account_rx = None;
+            self.github_account_started = false;
+            self.github_account_refresh_pending = false;
+        }
+        if let Some(result) = self
+            .github_account_rx
+            .as_ref()
+            .and_then(|rx| rx.try_recv().ok())
+        {
+            self.github_account = Some(result);
+            self.github_account_rx = None;
+        }
+        if self.github_account_rx.is_none()
+            && (!self.github_account_started || self.github_account_refresh_pending)
+        {
+            self.github_account_refresh_pending = false;
+            self.refresh_github_account(ctx);
+        }
+    }
+
+    pub(crate) fn render_github_account_row(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
+        self.render_github_account(ctx, ui, false);
+    }
+
+    pub(crate) fn render_github_account(
+        &mut self,
+        ctx: &egui::Context,
+        ui: &mut egui::Ui,
+        compact: bool,
+    ) {
+        if !self.settings.enable_remote_branch_actions
+            || !self.settings.show_github_cli_account
+            || !self.branches.sync.has_remote()
+        {
+            return;
+        }
+        let (refresh, copied) = github_account_widget(
+            ctx,
+            ui,
+            compact,
+            &self.github_account,
+            self.github_account_rx.is_some(),
+        );
+        if refresh {
+            self.refresh_github_account(ctx);
+        }
+        if copied {
+            self.show_toast(t("Usuario de GitHub copiado", "GitHub username copied"));
+        }
+    }
+
     pub(crate) fn render_main(&mut self, ctx: &egui::Context) {
         let pal = theme::palette(self.settings.theme);
 
@@ -461,6 +559,12 @@ impl GitDiffApp {
 
                 ui.separator();
 
+                if self.active_view != MainWorkspaceView::Changes
+                    && self.active_view != MainWorkspaceView::TextSearch
+                    && self.active_view != MainWorkspaceView::BranchGraph
+                {
+                    self.render_github_account_row(ctx, ui);
+                }
                 self.render_git_activity_banner(ui, &pal);
                 self.render_remote_sync_notice(ctx, ui, &pal);
                 self.render_merge_banner(ctx, ui, &pal);
@@ -492,6 +596,12 @@ impl GitDiffApp {
                 if self.active_view == MainWorkspaceView::BranchGraph {
                     let compact_buttons =
                         self.settings.toolbar_density.resolve_compact_cards(avail_w);
+                    let github_enabled = self.settings.enable_remote_branch_actions
+                        && self.settings.show_github_cli_account
+                        && self.branches.sync.has_remote();
+                    let account = self.github_account.clone();
+                    let loading = self.github_account_rx.is_some();
+                    let mut account_action = (false, false);
                     let action = graph::view::render_branch_graph(
                         ui,
                         &self.graph.commits,
@@ -511,7 +621,19 @@ impl GitDiffApp {
                         &pal,
                         self.is_running_git_action,
                         compact_buttons,
+                        |ui| {
+                            if github_enabled {
+                                account_action =
+                                    github_account_widget(ctx, ui, false, &account, loading);
+                            }
+                        },
                     );
+                    if account_action.0 {
+                        self.refresh_github_account(ctx);
+                    }
+                    if account_action.1 {
+                        self.show_toast(t("Usuario de GitHub copiado", "GitHub username copied"));
+                    }
                     if let Some(act) = action {
                         self.handle_graph_view_action(ctx, act);
                     }
@@ -1184,5 +1306,97 @@ impl GitDiffApp {
             self.toast_message = None;
             self.toast_until = None;
         }
+    }
+}
+
+fn github_account_widget(
+    ctx: &egui::Context,
+    ui: &mut egui::Ui,
+    compact: bool,
+    account: &Option<Result<String, ()>>,
+    loading: bool,
+) -> (bool, bool) {
+    let mut refresh = false;
+    let mut copied = false;
+    let width = if compact {
+        260.0_f32.min(ui.max_rect().width())
+    } else {
+        (ui.available_size_before_wrap().x - ui.spacing().item_spacing.x)
+            .max(260.0)
+            .min(ui.max_rect().width())
+    };
+    ui.allocate_ui_with_layout(
+        egui::vec2(width, ui::tokens::COMPACT_HEIGHT),
+        egui::Layout::right_to_left(egui::Align::Center),
+        |ui| {
+            let refresh_label = t("Actualizar cuenta de GitHub", "Refresh GitHub account");
+            if ui
+                .add_enabled(
+                    !loading,
+                    ui::Button::icon(icons::REFRESH, refresh_label).compact(),
+                )
+                .on_hover_text(refresh_label)
+                .clicked()
+            {
+                refresh = true;
+            }
+            match account {
+                Some(Ok(name)) => {
+                    let name = name.clone();
+                    let display = abbreviated_github_account(&name);
+                    let tip = format!(
+                        "@{name}\n{}\n{}",
+                        t("Clic para copiar", "Click to copy"),
+                        t(
+                            "Git puede usar otras credenciales, como SSH.",
+                            "Git may use other credentials, such as SSH."
+                        )
+                    );
+                    if ui
+                        .add(egui::Button::new(format!("GH CLI: @{display}")).frame(false))
+                        .on_hover_text(tip)
+                        .clicked()
+                    {
+                        ctx.copy_text(name);
+                        copied = true;
+                    }
+                }
+                Some(Err(())) => {
+                    ui.label(t(
+                        "GH CLI: cuenta no disponible",
+                        "GH CLI: account unavailable",
+                    ));
+                }
+                None => {
+                    ui.label(t("GH CLI: consultando…", "GH CLI: checking…"));
+                }
+            }
+        },
+    );
+    (refresh, copied)
+}
+
+fn abbreviated_github_account(name: &str) -> String {
+    if name.chars().count() > 16 {
+        format!("{}...", name.chars().take(16).collect::<String>())
+    } else {
+        name.to_owned()
+    }
+}
+
+#[cfg(test)]
+mod github_account_tests {
+    use super::abbreviated_github_account;
+
+    #[test]
+    fn abbreviates_only_names_longer_than_sixteen_characters() {
+        assert_eq!(
+            abbreviated_github_account("1234567890123456"),
+            "1234567890123456"
+        );
+        assert_eq!(
+            abbreviated_github_account("12345678901234567"),
+            "1234567890123456..."
+        );
     }
 }

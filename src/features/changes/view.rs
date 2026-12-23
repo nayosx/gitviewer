@@ -28,7 +28,7 @@ impl GitDiffApp {
             .fill(pal.toolbar_bg)
             .inner_margin(egui::Margin::ZERO)
             .show(ui, |ui| {
-                self.render_diff_toolbar(ctx, ui, avail_w, filtered_indices)
+                self.render_diff_toolbar(ctx, ui, pal, avail_w, filtered_indices)
             });
     }
 
@@ -36,6 +36,7 @@ impl GitDiffApp {
         &mut self,
         ctx: &egui::Context,
         ui: &mut egui::Ui,
+        pal: &theme::ThemePalette,
         avail_w: f32,
         filtered_indices_slot: &mut Option<Vec<usize>>,
     ) {
@@ -45,250 +46,271 @@ impl GitDiffApp {
             .resolve_compact_toolbar(avail_w)
             || avail_w < 360.0;
         ui.horizontal_wrapped(|ui| {
-            let (filter_hint, filter_w) = if compact_toolbar {
-                (
-                    if i18n::is_es() {
-                        format!("Filtrar [{CMD_KEY}+F]")
-                    } else {
-                        format!("Filter [{CMD_KEY}+F]")
-                    },
-                    140.0,
-                )
+            ui.spacing_mut().item_spacing.x = 6.0;
+
+            if self.settings.show_staged_feature {
+                let all_label = if i18n::is_es() {
+                    format!("Todos ({})", self.changes.working_files.len())
+                } else {
+                    format!("All ({})", self.changes.working_files.len())
+                };
+                let stage_choices = [
+                    (StageFilter::All, all_label.as_str()),
+                    (StageFilter::Unstaged, t("Pendientes", "Unstaged")),
+                    (StageFilter::Staged, t("Preparados", "Staged")),
+                ];
+                ui::segmented(ui, &mut self.changes.stage_filter, stage_choices);
+            }
+
+            let filter_w = if compact_toolbar { 118.0 } else { 148.0 };
+            let filter_w = f32::min(filter_w, ui.available_width().max(100.0) * 0.36);
+            let kbd_hint = if compact_toolbar {
+                None
             } else {
-                (
-                    if i18n::is_es() {
-                        format!("Filtrar archivo (.rs, .ts...) [{CMD_KEY}+F]")
-                    } else {
-                        format!("Filter file (.rs, .ts...) [{CMD_KEY}+F]")
-                    },
-                    210.0,
-                )
+                Some(if cfg!(target_os = "macos") {
+                    "⌘F"
+                } else {
+                    "Ctrl+F"
+                })
             };
-            let filter_w = f32::min(filter_w, ui.available_width() * 0.43);
-            let file_filter_resp = ui.add(
-                ui::search_input(&mut self.changes.file_filter, &filter_hint)
-                    .id(egui::Id::new("file_filter_input"))
-                    .desired_width(filter_w),
+            let file_filter_resp = ui::search_input_with_icon(
+                ui,
+                egui::Id::new("file_filter_input"),
+                &mut self.changes.file_filter,
+                t("Filtrar archivo...", "Filter file..."),
+                filter_w,
+                ui::tokens::COMPACT_HEIGHT,
+                kbd_hint,
+                pal,
             );
             if self.changes.pending_focus_file_filter {
                 file_filter_resp.request_focus();
                 self.changes.pending_focus_file_filter = false;
             }
+            if !self.changes.file_filter.is_empty()
+                && ui
+                    .add(
+                        ui::Button::icon(
+                            icons::CLOSE,
+                            t("Limpiar filtro de archivo", "Clear file filter"),
+                        )
+                        .compact(),
+                    )
+                    .clicked()
+            {
+                self.changes.file_filter.clear();
+            }
 
-            ui.horizontal(|ui| {
-                let has_active_query = !self.search.query.trim().is_empty();
-                let search_btn_text = if has_active_query {
-                    if self.search.is_searching {
-                        if compact_toolbar {
-                            format!("{} ...", icons::SEARCH)
-                        } else {
-                            format!("{} {}", icons::SEARCH, t("Buscando...", "Searching..."))
-                        }
+            let has_active_query = !self.search.query.trim().is_empty();
+            let search_tooltip = if i18n::is_es() {
+                format!("Buscar texto en los cambios o en todo el proyecto [{CMD_KEY}+Shift+F]")
+            } else {
+                format!("Search text in changes or whole project [{CMD_KEY}+Shift+F]")
+            };
+            if has_active_query {
+                let search_btn_text = if self.search.is_searching {
+                    if compact_toolbar {
+                        format!("{} ...", icons::SEARCH)
                     } else {
-                        let count = match self.search.options.scope {
-                            SearchScope::DiffOnly => self.search.diff_per_file_counts.values().sum(),
-                            SearchScope::WholeRepo => self.search.results.total_matches,
-                        };
-                        if compact_toolbar {
-                            format!("{} ({count})", icons::SEARCH)
-                        } else {
-                            format!("{} {} ({count})", icons::SEARCH, t("Buscar", "Search"))
-                        }
+                        format!("{} {}", icons::SEARCH, t("Buscando...", "Searching..."))
                     }
-                } else if compact_toolbar {
-                    icons::SEARCH.to_string()
                 } else {
-                    format!("{} {}", icons::SEARCH, t("Buscar texto", "Search text"))
+                    let count = match self.search.options.scope {
+                        SearchScope::DiffOnly => self.search.diff_per_file_counts.values().sum(),
+                        SearchScope::WholeRepo => self.search.results.total_matches,
+                    };
+                    if compact_toolbar {
+                        format!("{} ({count})", icons::SEARCH)
+                    } else {
+                        format!("{} {} ({count})", icons::SEARCH, t("Buscar", "Search"))
+                    }
                 };
                 if ui
-                    .selectable_label(has_active_query, search_btn_text)
-                    .on_hover_text(if i18n::is_es() {
-                        format!(
-                            "Buscar texto en los cambios o en todo el proyecto [{CMD_KEY}+Shift+F]"
-                        )
-                    } else {
-                        format!(
-                            "Search text in changes or whole project [{CMD_KEY}+Shift+F]"
-                        )
-                    })
+                    .add(ui::Button::toggle(search_btn_text, true).compact())
+                    .on_hover_text(search_tooltip)
                     .clicked()
                 {
                     self.active_view = MainWorkspaceView::TextSearch;
                     self.search.pending_focus = true;
                 }
-                if !self.search.query.is_empty()
-                    && ui
-                        .small_button(icons::CLOSE)
-                        .on_hover_text(t("Limpiar búsqueda de texto", "Clear text search"))
-                        .clicked()
+                if ui
+                    .add(
+                        ui::Button::icon(
+                            icons::CLOSE,
+                            t("Limpiar búsqueda de texto", "Clear text search"),
+                        )
+                        .compact(),
+                    )
+                    .clicked()
                 {
                     self.clear_text_search();
                 }
-
-            });
-
-            let status_selected = if compact_toolbar {
-                match self.changes.status_filter.as_str() {
-                    "M" => t("Mod (M)", "Mod (M)"),
-                    "A" => t("Agr (A)", "Add (A)"),
-                    "D" => t("Elim (D)", "Del (D)"),
-                    "??" => t("Nuevos", "New"),
-                    _ => t("Estado", "Status"),
-                }
-            } else {
-                match self.changes.status_filter.as_str() {
-                    "M" => t("Modificados (M)", "Modified (M)"),
-                    "A" => t("Agregados (A)", "Added (A)"),
-                    "D" => t("Eliminados (D)", "Deleted (D)"),
-                    "??" => t("Nuevos (??)", "Untracked (??)"),
-                    _ => t("Todos los estados", "All statuses"),
-                }
-            };
-            let status_width = if compact_toolbar { 92.0 } else { 132.0 };
-            if ui.available_size_before_wrap().x < status_width {
-                ui.end_row();
+            } else if ui
+                .add(ui::Button::new(icons::SEARCH, ui::Variant::Secondary).compact())
+                .on_hover_text(search_tooltip)
+                .clicked()
+            {
+                self.active_view = MainWorkspaceView::TextSearch;
+                self.search.pending_focus = true;
             }
-            egui::ComboBox::from_id_salt("status_filter_combo")
-                .selected_text(status_selected)
-                .width(status_width)
-                .truncate()
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(
-                        &mut self.changes.status_filter,
-                        "ALL".to_string(),
-                        t("Todos los estados", "All statuses"),
-                    );
-                    ui.selectable_value(
-                        &mut self.changes.status_filter,
-                        "M".to_string(),
-                        t("Modificados (M)", "Modified (M)"),
-                    );
-                    ui.selectable_value(
-                        &mut self.changes.status_filter,
-                        "A".to_string(),
-                        t("Agregados (A)", "Added (A)"),
-                    );
-                    ui.selectable_value(
-                        &mut self.changes.status_filter,
-                        "D".to_string(),
-                        t("Eliminados (D)", "Deleted (D)"),
-                    );
-                    ui.selectable_value(
-                        &mut self.changes.status_filter,
-                        "??".to_string(),
-                        t("Nuevos sin seguimiento (??)", "Untracked (??)"),
-                    );
-                })
-                .response
-                .on_hover_text(t("Filtrar archivos por estado Git", "Filter files by Git status"));
 
-            let ws_label = if compact_toolbar {
-                "-w"
+            let filtered_indices = filtered_indices_slot.as_deref().unwrap_or(&[]);
+            let all_collapsed = self.are_filtered_diffs_all_collapsed(filtered_indices);
+            let (collapse_icon, collapse_label, collapse_tooltip) = if all_collapsed {
+                (
+                    icons::CHEVRON_RIGHT,
+                    t("Expandir", "Expand"),
+                    t(
+                        "Expandir todas las tarjetas de diff",
+                        "Expand all diff cards",
+                    ),
+                )
             } else {
-                t("Ignorar espacios (-w)", "Ignore whitespace (-w)")
+                (
+                    icons::CHEVRON_DOWN,
+                    t("Colapsar", "Collapse"),
+                    t(
+                        "Colapsar todas las tarjetas de diff",
+                        "Collapse all diff cards",
+                    ),
+                )
+            };
+            let toggle_label = if compact_toolbar {
+                collapse_icon.to_owned()
+            } else {
+                format!("{collapse_icon} {collapse_label}")
             };
             if ui
-                .checkbox(&mut self.settings.ignore_whitespace, ws_label)
-                .on_hover_text(t(
-                    "Ignorar espacios en blanco al comparar (git diff -w)",
-                    "Ignore whitespace when comparing (git diff -w)",
-                ))
-                .changed()
+                .add(ui::Button::new(toggle_label, ui::Variant::Secondary).compact())
+                .on_hover_text(collapse_tooltip)
+                .clicked()
             {
-                let _ = self.db.set_setting(
-                    "ignore_whitespace",
-                    &self.settings.ignore_whitespace.to_string(),
-                );
-                self.refresh_current_project(true, Some(ctx));
+                self.set_filtered_diffs_collapsed(filtered_indices, !all_collapsed);
             }
 
-            let wrap_label = if compact_toolbar {
-                "Wrap"
+            let mut effective_unified = self.settings.diff_view_mode.resolve_unified(avail_w);
+            let layout_choices = if compact_toolbar {
+                [(false, "Split"), (true, "Unif.")]
             } else {
-                t("Ajustar líneas", "Word wrap")
+                [
+                    (false, t("Lado a lado", "Side by side")),
+                    (true, t("Unificado", "Unified")),
+                ]
             };
-            if ui
-                .checkbox(&mut self.settings.word_wrap, wrap_label)
-                .on_hover_text(t(
-                    "Ajustar líneas largas automáticamente",
-                    "Wrap long lines automatically",
-                ))
-                .changed()
-            {
-                let _ = self
-                    .db
-                    .set_setting("word_wrap", &self.settings.word_wrap.to_string());
-            }
-
-            let prev_view_mode = self.settings.diff_view_mode;
-            egui::ComboBox::from_id_salt("toolbar_diff_view_mode")
-                .width(if compact_toolbar { 76.0 } else { 96.0 })
-                .selected_text(self.settings.diff_view_mode.short_label())
-                .show_ui(ui, |ui| {
-                    for mode in DiffViewMode::ALL {
-                        ui.selectable_value(
-                            &mut self.settings.diff_view_mode,
-                            mode,
-                            mode.label(),
-                        );
-                    }
-                })
-                .response
-                .on_hover_text(t(
-                    "Modo de visualización del diff (Automático usa Unificado en pantallas angostas)",
-                    "Diff view mode (Automatic uses Unified on narrow screens)",
-                ));
-            if self.settings.diff_view_mode != prev_view_mode {
+            if ui::segmented(ui, &mut effective_unified, layout_choices) {
+                self.settings.diff_view_mode = if effective_unified {
+                    DiffViewMode::Unified
+                } else {
+                    DiffViewMode::SideBySide
+                };
                 self.settings_ui.draft_diff_view_mode = self.settings.diff_view_mode;
                 let _ = self
                     .db
                     .set_setting("diff_view_mode", self.settings.diff_view_mode.as_str());
             }
 
-            let filtered_indices = filtered_indices_slot
-                .as_deref()
-                .unwrap_or(&[]);
-            let all_collapsed = self.are_filtered_diffs_all_collapsed(filtered_indices);
-            let (icon, label, tooltip) = if all_collapsed {
-                (icons::CHEVRON_RIGHT, t("Expandir todo", "Expand all"),
-                    t("Expandir todas las tarjetas de diff", "Expand all diff cards"))
+            let mut opt_tags: Vec<&str> = Vec::new();
+            if self.settings.ignore_whitespace {
+                opt_tags.push("-w");
+            }
+            if self.changes.status_filter != "ALL" {
+                opt_tags.push(self.changes.status_filter.as_str());
+            }
+            let opts_label = if compact_toolbar {
+                icons::GEAR.to_string()
+            } else if opt_tags.is_empty() {
+                format!("{} {}", icons::GEAR, t("Opciones", "Options"))
             } else {
-                (icons::CHEVRON_DOWN, t("Colapsar todo", "Collapse all"),
-                    t("Colapsar todas las tarjetas de diff", "Collapse all diff cards"))
+                format!(
+                    "{} {} · {}",
+                    icons::GEAR,
+                    t("Opciones", "Options"),
+                    opt_tags.join(" ")
+                )
             };
-            let toggle_label = if compact_toolbar { icon.to_owned() } else { format!("{icon} {label}") };
-            let stage_choices = [
-                (StageFilter::All, t("Todos", "All")),
-                (StageFilter::Unstaged, t("Pendientes", "Unstaged")),
-                (StageFilter::Staged, t("Preparados", "Staged")),
-            ];
-            let label_width = |text: &str| {
-                egui::WidgetText::from(text)
-                    .into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Button)
-                    .size().x
-            };
-            let mut group_width = label_width(&toggle_label) + 2.0 * ui.spacing().button_padding.x;
-            if self.settings.show_staged_feature {
-                // Include each button's padding, the two internal gaps, and the frame margin.
-                let stage_width: f32 = stage_choices.iter().map(|(_, text)| label_width(text) + 2.0 * ui::tokens::SM).sum();
-                group_width += stage_width + 2.0 * ui::tokens::XS + ui.spacing().item_spacing.x;
+            let popup_id = egui::Id::new("diff_view_options_popup");
+            let opts_resp = ui
+                .add(ui::Button::new(opts_label, ui::Variant::Secondary).compact())
+                .on_hover_text(t(
+                    "Ajustes de vista y filtro de estado Git",
+                    "View settings and Git status filter",
+                ));
+            if opts_resp.clicked() {
+                ui.memory_mut(|m| m.toggle_popup(popup_id));
             }
-            if ui.available_size_before_wrap().x < group_width {
-                ui.end_row();
-            }
-
-            ui.horizontal_wrapped(|ui| {
-                if ui
-                    .add(egui::Button::new(toggle_label).selected(all_collapsed))
-                    .on_hover_text(tooltip)
-                    .clicked()
-                {
-                    self.set_filtered_diffs_collapsed(filtered_indices, !all_collapsed);
-                }
-                if self.settings.show_staged_feature {
-                    ui::segmented(ui, &mut self.changes.stage_filter, stage_choices);
-                }
-            });
+            egui::popup_below_widget(
+                ui,
+                popup_id,
+                &opts_resp,
+                egui::PopupCloseBehavior::CloseOnClickOutside,
+                |ui| {
+                    ui.set_min_width(210.0);
+                    if ui
+                        .checkbox(
+                            &mut self.settings.word_wrap,
+                            t("Ajustar líneas", "Word wrap"),
+                        )
+                        .changed()
+                    {
+                        let _ = self
+                            .db
+                            .set_setting("word_wrap", &self.settings.word_wrap.to_string());
+                    }
+                    if ui
+                        .checkbox(
+                            &mut self.settings.ignore_whitespace,
+                            t("Ignorar espacios (-w)", "Ignore whitespace (-w)"),
+                        )
+                        .changed()
+                    {
+                        let _ = self.db.set_setting(
+                            "ignore_whitespace",
+                            &self.settings.ignore_whitespace.to_string(),
+                        );
+                        self.refresh_current_project(true, Some(ctx));
+                    }
+                    let mut is_auto_mode = self.settings.diff_view_mode == DiffViewMode::Auto;
+                    if ui
+                        .checkbox(
+                            &mut is_auto_mode,
+                            t("Modo de vista automático", "Auto view mode"),
+                        )
+                        .changed()
+                    {
+                        self.settings.diff_view_mode = if is_auto_mode {
+                            DiffViewMode::Auto
+                        } else if effective_unified {
+                            DiffViewMode::Unified
+                        } else {
+                            DiffViewMode::SideBySide
+                        };
+                        self.settings_ui.draft_diff_view_mode = self.settings.diff_view_mode;
+                        let _ = self
+                            .db
+                            .set_setting("diff_view_mode", self.settings.diff_view_mode.as_str());
+                    }
+                    ui.separator();
+                    ui.label(
+                        RichText::new(t("Estado Git", "Git status"))
+                            .small()
+                            .color(pal.text_muted),
+                    );
+                    for (code, label) in [
+                        ("ALL", t("Todos los estados", "All statuses")),
+                        ("M", t("Modificados (M)", "Modified (M)")),
+                        ("A", t("Agregados (A)", "Added (A)")),
+                        ("D", t("Eliminados (D)", "Deleted (D)")),
+                        ("??", t("Nuevos sin seguimiento (??)", "Untracked (??)")),
+                    ] {
+                        ui.selectable_value(
+                            &mut self.changes.status_filter,
+                            code.to_string(),
+                            label,
+                        );
+                    }
+                },
+            );
+            self.render_github_account_row(ctx, ui);
         });
     }
 
@@ -299,6 +321,27 @@ impl GitDiffApp {
         filtered_indices: &[usize],
     ) {
         let pal = theme::palette(self.settings.theme);
+
+        let (has_unstaged, all_selected, selected_count) = if self.settings.show_staged_feature {
+            let mut has_unstaged = false;
+            let mut all_selected = true;
+            for file in &self.changes.working_files {
+                if file.is_unstaged() || file.index_status == '?' {
+                    has_unstaged = true;
+                    if !self.staging.selected_files.contains(&file.path) {
+                        all_selected = false;
+                        break;
+                    }
+                }
+            }
+            (
+                has_unstaged,
+                all_selected,
+                self.staging.selected_files.len(),
+            )
+        } else {
+            (false, true, 0)
+        };
 
         ui.horizontal(|ui| {
             let count = self.changes.working_files.len();
@@ -322,66 +365,10 @@ impl GitDiffApp {
             } else if ui.small_button(t("Ver todos", "View all")).clicked() {
                 self.changes.show_files_dialog = true;
             }
-        });
-        ui.add_space(4.0);
 
-        if self.settings.show_staged_feature {
-            let mut has_unstaged = false;
-            let mut all_selected = true;
-            for file in &self.changes.working_files {
-                if file.is_unstaged() || file.index_status == '?' {
-                    has_unstaged = true;
-                    if !self.staging.selected_files.contains(&file.path) {
-                        all_selected = false;
-                        break;
-                    }
-                }
-            }
-            let selected_count = self.staging.selected_files.len();
-            if has_unstaged || selected_count > 0 {
-                ui.horizontal_wrapped(|ui| {
+            if self.settings.show_staged_feature && (has_unstaged || selected_count > 0) {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = ui::tokens::XS;
-                    if selected_count > 0 {
-                        ui.label(
-                            RichText::new(if i18n::is_es() {
-                                format!("{selected_count} seleccionados")
-                            } else {
-                                format!("{selected_count} selected")
-                            })
-                            .small()
-                            .color(pal.text_muted),
-                        );
-                        if ui
-                            .add_enabled(
-                                !self.is_running_git_action,
-                                ui::Button::primary(
-                                    if i18n::is_es() {
-                                        format!("{} Preparar selección", icons::ADD)
-                                    } else {
-                                        format!("{} Stage selection", icons::ADD)
-                                    },
-                                    &pal,
-                                )
-                                .compact(),
-                            )
-                            .clicked()
-                        {
-                            self.spawn_stage_selected(ctx);
-                        }
-                        if ui
-                            .add_enabled(
-                                !self.is_running_git_action,
-                                ui::Button::new(
-                                    t("Limpiar selección", "Clear selection"),
-                                    ui::Variant::Ghost,
-                                )
-                                .compact(),
-                            )
-                            .clicked()
-                        {
-                            self.staging.selected_files.clear();
-                        }
-                    }
                     if has_unstaged
                         && !all_selected
                         && ui
@@ -401,10 +388,51 @@ impl GitDiffApp {
                             }
                         }
                     }
+                    if selected_count > 0 {
+                        if ui
+                            .add_enabled(
+                                !self.is_running_git_action,
+                                ui::Button::new(
+                                    t("Limpiar selección", "Clear selection"),
+                                    ui::Variant::Ghost,
+                                )
+                                .compact(),
+                            )
+                            .clicked()
+                        {
+                            self.staging.selected_files.clear();
+                        }
+                        if ui
+                            .add_enabled(
+                                !self.is_running_git_action,
+                                ui::Button::primary(
+                                    if i18n::is_es() {
+                                        format!("{} Preparar selección", icons::ADD)
+                                    } else {
+                                        format!("{} Stage selection", icons::ADD)
+                                    },
+                                    &pal,
+                                )
+                                .compact(),
+                            )
+                            .clicked()
+                        {
+                            self.spawn_stage_selected(ctx);
+                        }
+                        ui.label(
+                            RichText::new(if i18n::is_es() {
+                                format!("{selected_count} seleccionados")
+                            } else {
+                                format!("{selected_count} selected")
+                            })
+                            .small()
+                            .color(pal.text_muted),
+                        );
+                    }
                 });
-                ui.add_space(2.0);
             }
-        }
+        });
+        ui.add_space(4.0);
 
         self.ensure_diff_match_counts(Some(ctx));
 

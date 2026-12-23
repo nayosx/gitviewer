@@ -1,7 +1,7 @@
 use eframe::egui;
 
 pub(crate) const APP_NAME: &str = "GitViewerRust";
-pub(crate) const APP_VERSION: &str = "1.16.19.2026";
+pub(crate) const APP_VERSION: &str = "1.16.20.2026";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MainWorkspaceView {

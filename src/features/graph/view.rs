@@ -104,6 +104,7 @@ pub fn render_branch_graph(
     pal: &ThemePalette,
     git_action_busy: bool,
     compact_buttons: bool,
+    render_account: impl FnOnce(&mut egui::Ui),
 ) -> Option<GraphViewAction> {
     let mut action: Option<GraphViewAction> = None;
     let avail_w = ui.available_width();
@@ -112,11 +113,13 @@ pub fn render_branch_graph(
     // 1. Toolbar
     ui.horizontal_wrapped(|ui| {
         if ui
-            .button(format!(
-                "{} {}",
-                icons::CHEVRON_LEFT,
-                t("Volver a cambios", "Back to changes")
-            ))
+            .add(
+                ui::Button::icon(
+                    icons::CHEVRON_LEFT,
+                    t("Volver a cambios", "Back to changes"),
+                )
+                .compact(),
+            )
             .clicked()
         {
             action = Some(GraphViewAction::BackToChanges);
@@ -137,7 +140,7 @@ pub fn render_branch_graph(
             action = Some(GraphViewAction::ChangeScope(*scope));
         }
 
-        let filter_w = if compact { 150.0 } else { 230.0 };
+        let filter_w = if compact { 110.0 } else { 140.0 };
         ui.add(
             ui::search_input(
                 search_query,
@@ -191,6 +194,7 @@ pub fn render_branch_graph(
                     .color(pal.text_muted),
             );
         }
+        render_account(ui);
     });
 
     if let Some(err) = error {

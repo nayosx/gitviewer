@@ -137,11 +137,13 @@ impl GitDiffApp {
                                 open_resolver = true;
                             }
                         } else if ui
-                            .small_button(format!(
-                                "{} {}",
-                                icons::CHEVRON_LEFT,
-                                t("Volver a cambios", "Back to changes")
-                            ))
+                            .add(
+                                ui::Button::icon(
+                                    icons::CHEVRON_LEFT,
+                                    t("Volver a cambios", "Back to changes"),
+                                )
+                                .compact(),
+                            )
                             .clicked()
                         {
                             back_to_changes = true;

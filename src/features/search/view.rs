@@ -20,6 +20,170 @@ struct SearchListActions<'a> {
     open_editor_path: &'a mut Option<String>,
 }
 
+fn split_display_path(path: &str) -> (&str, &str) {
+    match path.rsplit_once(['/', '\\']) {
+        Some((dir, file)) if !file.is_empty() => (file, dir),
+        _ => (path, ""),
+    }
+}
+
+struct PreviewHeaderOutput {
+    path_rect: egui::Rect,
+    line_badge_rect: egui::Rect,
+    open_editor: bool,
+    open_explorer: bool,
+    copy_loc: bool,
+    go_to_diff: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_preview_header_bar(
+    ui: &mut egui::Ui,
+    pal: &theme::ThemePalette,
+    file_path: &str,
+    target_line_num: Option<usize>,
+    total_lines_opt: Option<usize>,
+    in_diff: bool,
+    copied_path: &str,
+    editor_name: Option<&str>,
+) -> PreviewHeaderOutput {
+    let mut out = PreviewHeaderOutput {
+        path_rect: egui::Rect::NOTHING,
+        line_badge_rect: egui::Rect::NOTHING,
+        open_editor: false,
+        open_explorer: false,
+        copy_loc: false,
+        go_to_diff: false,
+    };
+    let header_bg = if ui.visuals().dark_mode {
+        pal.card_header_bg
+    } else {
+        pal.card_bg
+    };
+    let frame_resp = egui::Frame::NONE
+        .fill(header_bg)
+        .corner_radius(egui::CornerRadius {
+            nw: ui::tokens::CONTROL_RADIUS,
+            ne: ui::tokens::CONTROL_RADIUS,
+            sw: 0,
+            se: 0,
+        })
+        .inner_margin(egui::Margin::symmetric(10, 5))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let loc_str = match target_line_num {
+                    Some(n) => format!("{file_path}:{n}"),
+                    None => file_path.to_string(),
+                };
+
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    if let Some(ed_name) = editor_name {
+                        let ed_hover = if i18n::is_es() {
+                            format!("Abrir {file_path} en {ed_name}")
+                        } else {
+                            format!("Open {file_path} in {ed_name}")
+                        };
+                        if ui
+                            .add(ui::Button::icon(icons::LINK_EXTERNAL, ed_hover).compact())
+                            .clicked()
+                        {
+                            out.open_editor = true;
+                        }
+                    }
+                    if ui
+                        .add(
+                            ui::Button::icon(
+                                icons::FOLDER,
+                                format!("{} ({file_path})", file_manager_label()),
+                            )
+                            .compact(),
+                        )
+                        .clicked()
+                    {
+                        out.open_explorer = true;
+                    }
+                    let copy_lbl = if copied_path == loc_str {
+                        icons::CHECK
+                    } else {
+                        icons::COPY
+                    };
+                    let copy_hover = if i18n::is_es() {
+                        format!("Copiar {loc_str}")
+                    } else {
+                        format!("Copy {loc_str}")
+                    };
+                    if ui
+                        .add(ui::Button::icon(copy_lbl, copy_hover).compact())
+                        .clicked()
+                    {
+                        out.copy_loc = true;
+                    }
+                    if in_diff
+                        && ui
+                            .add(
+                                ui::Button::new(
+                                    format!("{} {}", icons::DIFF, t("Ir al diff", "Go to diff")),
+                                    ui::Variant::Secondary,
+                                )
+                                .compact(),
+                            )
+                            .on_hover_text(t(
+                                "Volver a Cambios y saltar a la tarjeta del diff",
+                                "Return to Changes and jump to the diff card",
+                            ))
+                            .clicked()
+                    {
+                        out.go_to_diff = true;
+                    }
+                    if let Some(total) = total_lines_opt {
+                        let lines_lbl = if i18n::is_es() {
+                            format!("{total} líneas")
+                        } else {
+                            format!("{total} lines")
+                        };
+                        ui.label(
+                            RichText::new(lines_lbl)
+                                .small()
+                                .monospace()
+                                .color(pal.text_muted),
+                        );
+                    }
+                    if let Some(n) = target_line_num {
+                        out.line_badge_rect = ui::badge(
+                            ui,
+                            RichText::new(format!("L{n}")).monospace().strong(),
+                            pal.diff_hunk_bg,
+                            pal.diff_hunk_fg,
+                        )
+                        .rect;
+                    }
+
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        let resp = ui
+                            .add(
+                                egui::Label::new(RichText::new(file_path).monospace().strong())
+                                    .truncate(),
+                            )
+                            .on_hover_text(file_path);
+                        out.path_rect = resp.rect;
+                    });
+                });
+            });
+        });
+
+    let r = frame_resp.response.rect;
+    ui.painter().line_segment(
+        [
+            egui::pos2(r.left(), r.bottom()),
+            egui::pos2(r.right(), r.bottom()),
+        ],
+        Stroke::new(1.0_f32, pal.divider),
+    );
+    out
+}
+
 impl GitDiffApp {
     fn render_search_results_list(
         &mut self,
@@ -68,275 +232,411 @@ impl GitDiffApp {
             }
         }
 
-        if display_rows.is_empty() && !self.search.is_searching {
-            ui.centered_and_justified(|ui| {
-                let msg = if self.search.query.trim().is_empty() {
-                    t(
-                        "Escribe texto arriba para buscar en los cambios o en todo el proyecto.",
-                        "Type text above to search in changes or across the whole project.",
-                    )
-                } else {
-                    t("Sin coincidencias para mostrar.", "No matches to display.")
+        egui::Frame::NONE
+            .fill(pal.file_preview_bg)
+            .stroke(Stroke::new(1.0_f32, pal.card_border))
+            .corner_radius(egui::CornerRadius::same(ui::tokens::CONTROL_RADIUS))
+            .inner_margin(egui::Margin::ZERO)
+            .show(ui, |ui| {
+                ui.set_min_size(ui.available_size());
+
+                if display_rows.is_empty() && !self.search.is_searching {
+                    ui.centered_and_justified(|ui| {
+                        let msg = if self.search.query.trim().is_empty() {
+                            t(
+                                "Escribe texto arriba para buscar en los cambios o en todo el proyecto.",
+                                "Type text above to search in changes or across the whole project.",
+                            )
+                        } else {
+                            t("Sin coincidencias para mostrar.", "No matches to display.")
+                        };
+                        ui.label(RichText::new(msg).color(pal.text_muted));
+                    });
+                    return;
+                }
+
+                let active_query = self.search.results.query.as_str();
+                let hl_opts = diff_view::SearchHighlight {
+                    query: active_query,
+                    case_sensitive: self.search.results.options.case_sensitive,
+                    whole_word: self.search.results.options.whole_word,
                 };
-                ui.label(RichText::new(msg).color(pal.text_muted));
-            });
-            return;
-        }
+                let mono_font = egui::FontId::monospace(11.5);
+                let row_h = 24.0_f32;
+                let row_step = row_h;
+                let header_bg = if ui.visuals().dark_mode {
+                    pal.card_header_bg
+                } else {
+                    pal.card_bg
+                };
 
-        let active_query = self.search.results.query.as_str();
-        let hl_opts = diff_view::SearchHighlight {
-            query: active_query,
-            case_sensitive: self.search.results.options.case_sensitive,
-            whole_word: self.search.results.options.whole_word,
-        };
-        let mono_font = egui::FontId::monospace(11.5);
-        let row_h = 22.0_f32;
-        let row_step = row_h + 2.0;
-
-        ui.scope(|ui| {
-            if self.search.is_searching {
-                ui.multiply_opacity(0.55);
-            }
-            ui.spacing_mut().item_spacing.y = 2.0;
-            ScrollArea::vertical()
-                .id_salt("text_search_results_scroll")
-                .auto_shrink([false, false])
-                .show_rows(ui, row_h, display_rows.len(), |ui, row_range| {
-                    if self.search.pending_scroll_panel {
-                        self.search.pending_scroll_panel = false;
-                        if let Some(target_row) = active_display_row {
-                            let target_rect = egui::Rect::from_min_size(
-                                egui::pos2(
-                                    ui.min_rect().left(),
-                                    ui.min_rect().top() + target_row as f32 * row_step,
-                                ),
-                                egui::vec2(ui.available_width().max(100.0), row_h),
-                            );
-                            ui.scroll_to_rect(target_rect, None);
-                        }
+                ui.scope(|ui| {
+                    if self.search.is_searching {
+                        ui.multiply_opacity(0.55);
                     }
-
-                    for row_idx in row_range {
-                        match display_rows[row_idx] {
-                            SearchDisplayRow::GroupHeader(g_idx) => {
-                                let group = &self.search.results.groups[g_idx];
-                                let key = (group.is_staged, group.file_path.clone());
-                                let is_collapsed = self.search.collapsed_groups.contains(&key);
-                                let arrow = if is_collapsed {
-                                    icons::CHEVRON_RIGHT
-                                } else {
-                                    icons::CHEVRON_DOWN
-                                };
-
-                                ui.horizontal(|ui| {
-                                    ui.set_height(row_h);
-                                    if ui.small_button(arrow).clicked() {
-                                        *toggle_group = Some(key.clone());
-                                    }
-                                    if ui
-                                        .selectable_label(
-                                            false,
-                                            RichText::new(&group.file_path).strong(),
-                                        )
-                                        .clicked()
-                                    {
-                                        *toggle_group = Some(key);
-                                    }
-                                    ui.label(
-                                        RichText::new(format!("{}", group.matches.len()))
-                                            .small()
-                                            .strong()
-                                            .color(pal.search_match_fg)
-                                            .background_color(pal.search_match_bg),
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    ScrollArea::vertical()
+                        .id_salt("text_search_results_scroll")
+                        .auto_shrink([false, false])
+                        .show_rows(ui, row_h, display_rows.len(), |ui, row_range| {
+                            if self.search.pending_scroll_panel {
+                                self.search.pending_scroll_panel = false;
+                                if let Some(target_row) = active_display_row {
+                                    let target_rect = egui::Rect::from_min_size(
+                                        egui::pos2(
+                                            ui.min_rect().left(),
+                                            ui.min_rect().top() + target_row as f32 * row_step,
+                                        ),
+                                        egui::vec2(ui.available_width().max(100.0), row_h),
                                     );
-                                    if group.in_diff {
-                                        let lbl = if group.is_staged {
-                                            t("En diff (Staged)", "In diff (Staged)")
-                                        } else {
-                                            t("En diff", "In diff")
-                                        };
-                                        ui.label(
-                                            RichText::new(lbl)
-                                                .small()
-                                                .color(pal.badge_local_fg)
-                                                .background_color(pal.badge_local_bg),
-                                        );
-                                    } else {
-                                        ui.label(
-                                            RichText::new(t("Sin cambios", "Unchanged"))
-                                                .small()
-                                                .color(pal.text_muted)
-                                                .background_color(pal.sub_box_bg),
-                                        );
-                                    }
-                                });
+                                    ui.scroll_to_rect(target_rect, None);
+                                }
                             }
-                            SearchDisplayRow::MatchRow {
-                                group_idx,
-                                match_idx,
-                                flat_idx,
-                            } => {
-                                let m = &self.search.results.groups[group_idx].matches[match_idx];
-                                let is_active = Some(flat_idx) == self.search.active_match_idx;
-                                let row_bg = if is_active {
-                                    pal.card_selected_bg
-                                } else {
-                                    Color32::TRANSPARENT
-                                };
 
-                                let frame_resp = egui::Frame::NONE
-                                    .fill(row_bg)
-                                    .corner_radius(3.0)
-                                    .inner_margin(egui::Margin::symmetric(6, 1))
-                                    .show(ui, |ui| {
-                                        ui.set_height(row_h - 2.0);
-                                        ui.horizontal(|ui| {
-                                            ui.add_space(16.0);
-                                            let line_lbl = match m.line_number {
-                                                Some(n) => format!("L{n:<4}"),
-                                                None => "L-   ".to_string(),
-                                            };
-                                            ui.label(
-                                                RichText::new(line_lbl)
-                                                    .monospace()
-                                                    .size(11.5)
-                                                    .color(pal.line_num_fg),
-                                            );
+                            for row_idx in row_range {
+                                match display_rows[row_idx] {
+                                    SearchDisplayRow::GroupHeader(g_idx) => {
+                                        let group = &self.search.results.groups[g_idx];
+                                        let key = (group.is_staged, group.file_path.clone());
+                                        let is_collapsed =
+                                            self.search.collapsed_groups.contains(&key);
+                                        let arrow = if is_collapsed {
+                                            icons::CHEVRON_RIGHT
+                                        } else {
+                                            icons::CHEVRON_DOWN
+                                        };
+                                        let (file_name, parent_dir) =
+                                            split_display_path(&group.file_path);
 
-                                            match m.origin {
-                                                MatchOrigin::DiffAdd => {
-                                                    ui.label(
-                                                        RichText::new("+")
-                                                            .monospace()
-                                                            .strong()
-                                                            .color(pal.status_added),
-                                                    );
-                                                }
-                                                MatchOrigin::DiffDel => {
-                                                    ui.label(
-                                                        RichText::new("-")
-                                                            .monospace()
-                                                            .strong()
-                                                            .color(pal.status_deleted),
-                                                    );
-                                                }
-                                                MatchOrigin::DiffCtx => {
-                                                    ui.label(
-                                                        RichText::new("·")
-                                                            .monospace()
-                                                            .color(pal.text_muted),
-                                                    );
-                                                }
-                                                MatchOrigin::RepoFile => {}
-                                            }
-
-                                            let snippet = engine::build_centered_snippet(
-                                                &m.line_text,
-                                                hl_opts.query,
-                                                hl_opts.case_sensitive,
-                                                hl_opts.whole_word,
-                                                140,
-                                            );
-                                            let mut job = egui::text::LayoutJob::default();
-                                            diff_view::append_with_search_highlights(
-                                                &mut job,
-                                                &snippet,
-                                                &mono_font,
-                                                pal.diff_ctx_fg,
-                                                Color32::TRANSPARENT,
-                                                hl_opts,
-                                                pal,
-                                            );
-
-                                            let loc_str = match m.line_number {
-                                                Some(n) => format!("{}:{n}", m.file_path),
-                                                None => m.file_path.clone(),
-                                            };
-
-                                            ui.with_layout(
-                                                egui::Layout::right_to_left(egui::Align::Center),
-                                                |ui| {
-                                                    if !self.search.show_preview
-                                                        && let Some((ed_name, _, _)) = editor_info
-                                                    {
-                                                        let ed_hover = if i18n::is_es() {
-                                                            format!(
-                                                                "Abrir {} en {ed_name}",
-                                                                m.file_path
-                                                            )
-                                                        } else {
-                                                            format!(
-                                                                "Open {} in {ed_name}",
-                                                                m.file_path
-                                                            )
-                                                        };
-                                                        if ui
-                                                            .small_button(format!(
-                                                                "{} {ed_name}",
-                                                                icons::LINK_EXTERNAL
-                                                            ))
-                                                            .on_hover_text(ed_hover)
-                                                            .clicked()
-                                                        {
-                                                            *open_editor_path =
-                                                                Some(m.file_path.clone());
-                                                        }
-                                                    }
-                                                    let copy_lbl = if self.copied_path == loc_str {
-                                                        icons::CHECK
-                                                    } else {
-                                                        icons::COPY
-                                                    };
-                                                    let copy_hover = if i18n::is_es() {
-                                                        format!("Copiar {loc_str}")
-                                                    } else {
-                                                        format!("Copy {loc_str}")
-                                                    };
-                                                    if ui
-                                                        .small_button(copy_lbl)
-                                                        .on_hover_text(copy_hover)
-                                                        .clicked()
-                                                    {
-                                                        *copy_location = Some(loc_str);
-                                                    }
-
+                                        let frame_resp = egui::Frame::NONE
+                                            .fill(header_bg)
+                                            .inner_margin(egui::Margin::symmetric(8, 0))
+                                            .show(ui, |ui| {
+                                                ui.set_height(row_h);
+                                                ui.horizontal(|ui| {
+                                                    ui.spacing_mut().item_spacing.x = 6.0;
                                                     ui.with_layout(
-                                                        egui::Layout::left_to_right(
+                                                        egui::Layout::right_to_left(
                                                             egui::Align::Center,
                                                         ),
                                                         |ui| {
-                                                            let snippet_resp = ui.add(
-                                                                egui::Label::new(job)
-                                                                    .truncate()
-                                                                    .sense(egui::Sense::click()),
+                                                            ui.spacing_mut().item_spacing.x = 4.0;
+                                                            ui::count_badge(
+                                                                ui,
+                                                                group.matches.len(),
+                                                                false,
+                                                                pal,
                                                             );
-                                                            if snippet_resp.double_clicked()
-                                                                && m.in_diff
-                                                            {
-                                                                *jump_to_diff = Some((
-                                                                    m.is_staged,
-                                                                    m.file_path.clone(),
-                                                                ));
-                                                            } else if snippet_resp.clicked() {
-                                                                *select_match_idx = Some(flat_idx);
+                                                            if group.in_diff {
+                                                                let lbl = if group.is_staged {
+                                                                    t("Staged", "Staged")
+                                                                } else {
+                                                                    t("En diff", "In diff")
+                                                                };
+                                                                ui::badge(
+                                                                    ui,
+                                                                    lbl,
+                                                                    pal.diff_hunk_bg,
+                                                                    pal.diff_hunk_fg,
+                                                                );
                                                             }
+
+                                                            ui.with_layout(
+                                                                egui::Layout::left_to_right(
+                                                                    egui::Align::Center,
+                                                                ),
+                                                                |ui| {
+                                                                    ui.spacing_mut()
+                                                                        .item_spacing
+                                                                        .x = 5.0;
+                                                                    if ui
+                                                                        .add(
+                                                                            ui::Button::icon(
+                                                                                arrow,
+                                                                                t(
+                                                                                    "Expandir o colapsar archivo",
+                                                                                    "Expand or collapse file",
+                                                                                ),
+                                                                            )
+                                                                            .compact(),
+                                                                        )
+                                                                        .clicked()
+                                                                    {
+                                                                        *toggle_group =
+                                                                            Some(key.clone());
+                                                                    }
+                                                                    if ui
+                                                                        .add(
+                                                                            egui::Label::new(
+                                                                                RichText::new(
+                                                                                    file_name,
+                                                                                )
+                                                                                .monospace()
+                                                                                .strong(),
+                                                                            )
+                                                                            .truncate()
+                                                                            .sense(
+                                                                                egui::Sense::click(
+                                                                                ),
+                                                                            ),
+                                                                        )
+                                                                        .on_hover_text(
+                                                                            &group.file_path,
+                                                                        )
+                                                                        .clicked()
+                                                                    {
+                                                                        *toggle_group = Some(key);
+                                                                    }
+                                                                    if !parent_dir.is_empty() {
+                                                                        ui.add(
+                                                                            egui::Label::new(
+                                                                                RichText::new(
+                                                                                    parent_dir,
+                                                                                )
+                                                                                .small()
+                                                                                .color(
+                                                                                    pal.text_muted,
+                                                                                ),
+                                                                            )
+                                                                            .truncate(),
+                                                                        )
+                                                                        .on_hover_text(
+                                                                            &group.file_path,
+                                                                        );
+                                                                    }
+                                                                },
+                                                            );
                                                         },
                                                     );
-                                                },
+                                                });
+                                            });
+                                        let r = frame_resp.response.rect;
+                                        ui.painter().line_segment(
+                                            [
+                                                egui::pos2(r.left(), r.bottom()),
+                                                egui::pos2(r.right(), r.bottom()),
+                                            ],
+                                            Stroke::new(1.0_f32, pal.divider),
+                                        );
+                                    }
+                                    SearchDisplayRow::MatchRow {
+                                        group_idx,
+                                        match_idx,
+                                        flat_idx,
+                                    } => {
+                                        let m = &self.search.results.groups[group_idx].matches
+                                            [match_idx];
+                                        let is_active =
+                                            Some(flat_idx) == self.search.active_match_idx;
+                                        let row_w = ui.available_width().max(100.0);
+                                        let probe_rect = egui::Rect::from_min_size(
+                                            ui.cursor().min,
+                                            egui::vec2(row_w, row_h),
+                                        );
+                                        let row_hovered = ui.rect_contains_pointer(probe_rect);
+                                        let row_bg = if is_active {
+                                            pal.card_selected_bg
+                                        } else if row_hovered {
+                                            ui.visuals().widgets.hovered.weak_bg_fill
+                                        } else {
+                                            Color32::TRANSPARENT
+                                        };
+                                        let show_row_actions = is_active || row_hovered;
+
+                                        let frame_resp = egui::Frame::NONE
+                                            .fill(row_bg)
+                                            .inner_margin(egui::Margin::symmetric(8, 0))
+                                            .show(ui, |ui| {
+                                                ui.set_height(row_h);
+                                                ui.horizontal(|ui| {
+                                                    ui.add_space(10.0);
+                                                    let line_lbl = match m.line_number {
+                                                        Some(n) => format!("L{n:<4}"),
+                                                        None => "L-   ".to_string(),
+                                                    };
+                                                    let line_color = if is_active {
+                                                        pal.accent_blue
+                                                    } else {
+                                                        pal.line_num_fg
+                                                    };
+                                                    let mut line_rt = RichText::new(line_lbl)
+                                                        .monospace()
+                                                        .size(11.5)
+                                                        .color(line_color);
+                                                    if is_active {
+                                                        line_rt = line_rt.strong();
+                                                    }
+                                                    ui.label(line_rt);
+
+                                                    match m.origin {
+                                                        MatchOrigin::DiffAdd => {
+                                                            ui.label(
+                                                                RichText::new("+")
+                                                                    .monospace()
+                                                                    .strong()
+                                                                    .color(pal.status_added),
+                                                            );
+                                                        }
+                                                        MatchOrigin::DiffDel => {
+                                                            ui.label(
+                                                                RichText::new("-")
+                                                                    .monospace()
+                                                                    .strong()
+                                                                    .color(pal.status_deleted),
+                                                            );
+                                                        }
+                                                        MatchOrigin::DiffCtx => {
+                                                            ui.label(
+                                                                RichText::new("·")
+                                                                    .monospace()
+                                                                    .color(pal.text_muted),
+                                                            );
+                                                        }
+                                                        MatchOrigin::RepoFile => {}
+                                                    }
+
+                                                    let snippet = engine::build_centered_snippet(
+                                                        &m.line_text,
+                                                        hl_opts.query,
+                                                        hl_opts.case_sensitive,
+                                                        hl_opts.whole_word,
+                                                        140,
+                                                    );
+                                                    let mut job = egui::text::LayoutJob::default();
+                                                    diff_view::append_with_search_highlights(
+                                                        &mut job,
+                                                        &snippet,
+                                                        &mono_font,
+                                                        pal.diff_ctx_fg,
+                                                        Color32::TRANSPARENT,
+                                                        hl_opts,
+                                                        pal,
+                                                    );
+
+                                                    let loc_str = match m.line_number {
+                                                        Some(n) => {
+                                                            format!("{}:{n}", m.file_path)
+                                                        }
+                                                        None => m.file_path.clone(),
+                                                    };
+
+                                                    ui.with_layout(
+                                                        egui::Layout::right_to_left(
+                                                            egui::Align::Center,
+                                                        ),
+                                                        |ui| {
+                                                            if show_row_actions {
+                                                                if !self.search.show_preview
+                                                                    && let Some((ed_name, _, _)) =
+                                                                        editor_info
+                                                                {
+                                                                    let ed_hover = if i18n::is_es()
+                                                                    {
+                                                                        format!(
+                                                                            "Abrir {} en {ed_name}",
+                                                                            m.file_path
+                                                                        )
+                                                                    } else {
+                                                                        format!(
+                                                                            "Open {} in {ed_name}",
+                                                                            m.file_path
+                                                                        )
+                                                                    };
+                                                                    if ui
+                                                                        .add(
+                                                                            ui::Button::icon(
+                                                                                icons::LINK_EXTERNAL,
+                                                                                ed_hover,
+                                                                            )
+                                                                            .compact(),
+                                                                        )
+                                                                        .clicked()
+                                                                    {
+                                                                        *open_editor_path = Some(
+                                                                            m.file_path.clone(),
+                                                                        );
+                                                                    }
+                                                                }
+                                                                let copy_lbl =
+                                                                    if self.copied_path == loc_str {
+                                                                        icons::CHECK
+                                                                    } else {
+                                                                        icons::COPY
+                                                                    };
+                                                                let copy_hover = if i18n::is_es() {
+                                                                    format!("Copiar {loc_str}")
+                                                                } else {
+                                                                    format!("Copy {loc_str}")
+                                                                };
+                                                                if ui
+                                                                    .add(
+                                                                        ui::Button::icon(
+                                                                            copy_lbl, copy_hover,
+                                                                        )
+                                                                        .compact(),
+                                                                    )
+                                                                    .clicked()
+                                                                {
+                                                                    *copy_location = Some(loc_str);
+                                                                }
+                                                            }
+
+                                                            ui.with_layout(
+                                                                egui::Layout::left_to_right(
+                                                                    egui::Align::Center,
+                                                                ),
+                                                                |ui| {
+                                                                    let snippet_resp = ui.add(
+                                                                        egui::Label::new(job)
+                                                                            .truncate()
+                                                                            .sense(
+                                                                                egui::Sense::click(
+                                                                                ),
+                                                                            ),
+                                                                    );
+                                                                    if snippet_resp.double_clicked()
+                                                                        && m.in_diff
+                                                                    {
+                                                                        *jump_to_diff = Some((
+                                                                            m.is_staged,
+                                                                            m.file_path.clone(),
+                                                                        ));
+                                                                    } else if snippet_resp.clicked()
+                                                                    {
+                                                                        *select_match_idx =
+                                                                            Some(flat_idx);
+                                                                    }
+                                                                },
+                                                            );
+                                                        },
+                                                    );
+                                                });
+                                            });
+                                        if is_active {
+                                            let r = frame_resp.response.rect;
+                                            ui.painter().rect_filled(
+                                                egui::Rect::from_min_size(
+                                                    r.min,
+                                                    egui::vec2(2.0, r.height()),
+                                                ),
+                                                0.0,
+                                                pal.accent_blue,
                                             );
-                                        });
-                                    });
-                                let row_resp = frame_resp.response.interact(egui::Sense::click());
-                                if row_resp.double_clicked() && m.in_diff {
-                                    *jump_to_diff = Some((m.is_staged, m.file_path.clone()));
-                                } else if row_resp.clicked() {
-                                    *select_match_idx = Some(flat_idx);
+                                        }
+                                        let row_resp =
+                                            frame_resp.response.interact(egui::Sense::click());
+                                        if row_resp.double_clicked() && m.in_diff {
+                                            *jump_to_diff =
+                                                Some((m.is_staged, m.file_path.clone()));
+                                        } else if row_resp.clicked() {
+                                            *select_match_idx = Some(flat_idx);
+                                        }
+                                    }
                                 }
                             }
-                        }
-                    }
+                        });
                 });
-        });
+            });
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -356,7 +656,7 @@ impl GitDiffApp {
         egui::Frame::NONE
             .fill(preview_bg)
             .stroke(Stroke::new(1.0_f32, pal.card_border))
-            .corner_radius(egui::CornerRadius::same(6))
+            .corner_radius(egui::CornerRadius::same(ui::tokens::CONTROL_RADIUS))
             .inner_margin(egui::Margin::ZERO)
             .show(ui, |ui| {
                 ui.set_min_size(ui.available_size());
@@ -389,124 +689,32 @@ impl GitDiffApp {
                     _ => None,
                 });
 
-                // Preview header bar
-                egui::Frame::NONE
-                    .fill(pal.card_header_bg)
-                    .corner_radius(egui::CornerRadius {
-                        nw: 5,
-                        ne: 5,
-                        sw: 0,
-                        se: 0,
-                    })
-                    .inner_margin(egui::Margin::symmetric(10, 6))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            let loc_str = match target_line_num {
-                                Some(n) => format!("{file_path}:{n}"),
-                                None => file_path.clone(),
-                            };
-
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if let Some((ed_name, _, _)) = editor_info {
-                                    let ed_hover = if i18n::is_es() {
-                                        format!("Abrir {file_path} en {ed_name}")
-                                    } else {
-                                        format!("Open {file_path} in {ed_name}")
-                                    };
-                                    if ui
-                                        .small_button(format!(
-                                            "{} {ed_name}",
-                                            icons::LINK_EXTERNAL
-                                        ))
-                                        .on_hover_text(ed_hover)
-                                        .clicked()
-                                    {
-                                        *open_editor_path = Some(file_path.clone());
-                                    }
-                                }
-                                if ui
-                                    .small_button(icons::FOLDER)
-                                    .on_hover_text(format!(
-                                        "{} ({file_path})",
-                                        file_manager_label()
-                                    ))
-                                    .clicked()
-                                {
-                                    *open_explorer_path = Some(file_path.clone());
-                                }
-                                let copy_lbl = if self.copied_path == loc_str {
-                                    icons::CHECK
-                                } else {
-                                    icons::COPY
-                                };
-                                let copy_hover = if i18n::is_es() {
-                                    format!("Copiar {loc_str}")
-                                } else {
-                                    format!("Copy {loc_str}")
-                                };
-                                if ui
-                                    .small_button(copy_lbl)
-                                    .on_hover_text(copy_hover)
-                                    .clicked()
-                                {
-                                    *copy_location = Some(loc_str);
-                                }
-                                if in_diff
-                                    && ui
-                                        .small_button(format!(
-                                            "{} {}",
-                                            icons::DIFF,
-                                            t("Ir al diff", "Go to diff")
-                                        ))
-                                        .on_hover_text(t(
-                                            "Volver a Cambios y saltar a la tarjeta del diff",
-                                            "Return to Changes and jump to the diff card",
-                                        ))
-                                        .clicked()
-                                {
-                                    *jump_to_diff = Some((is_staged, file_path.clone()));
-                                }
-
-                                ui.with_layout(
-                                    egui::Layout::left_to_right(egui::Align::Center),
-                                    |ui| {
-                                        ui.add(
-                                            egui::Label::new(
-                                                RichText::new(&file_path)
-                                                    .monospace()
-                                                    .strong(),
-                                            )
-                                            .truncate(),
-                                        )
-                                        .on_hover_text(&file_path);
-
-                                        if let Some(n) = target_line_num {
-                                            ui.label(
-                                                RichText::new(format!("L{n}"))
-                                                    .small()
-                                                    .monospace()
-                                                    .strong()
-                                                    .color(pal.badge_local_fg)
-                                                    .background_color(pal.badge_local_bg),
-                                            );
-                                        }
-                                        if let Some(total) = total_lines_opt {
-                                            let lines_lbl = if i18n::is_es() {
-                                                format!("{total} líneas")
-                                            } else {
-                                                format!("{total} lines")
-                                            };
-                                            ui.label(
-                                                RichText::new(lines_lbl)
-                                                    .small()
-                                                    .color(pal.text_muted),
-                                            );
-                                        }
-                                    },
-                                );
-                            });
-                        });
-                    });
+                let loc_str = match target_line_num {
+                    Some(n) => format!("{file_path}:{n}"),
+                    None => file_path.clone(),
+                };
+                let hdr = render_preview_header_bar(
+                    ui,
+                    pal,
+                    &file_path,
+                    target_line_num,
+                    total_lines_opt,
+                    in_diff,
+                    &self.copied_path,
+                    editor_info.as_ref().map(|(n, _, _)| n.as_str()),
+                );
+                if hdr.open_editor {
+                    *open_editor_path = Some(file_path.clone());
+                }
+                if hdr.open_explorer {
+                    *open_explorer_path = Some(file_path.clone());
+                }
+                if hdr.copy_loc {
+                    *copy_location = Some(loc_str);
+                }
+                if hdr.go_to_diff {
+                    *jump_to_diff = Some((is_staged, file_path.clone()));
+                }
 
                 let Some(preview) = preview_arc.as_deref() else {
                     return;
@@ -555,6 +763,7 @@ impl GitDiffApp {
                         let preview_lang = syntax::detect_language(&file_path);
                         let scroll_salt = file_path.clone();
                         let mut pending_scroll = self.search.pending_scroll_preview_line.take();
+                        let is_dark = ui.visuals().dark_mode;
 
                         ScrollArea::both()
                             .id_salt(("search_file_preview_scroll", scroll_salt))
@@ -562,8 +771,9 @@ impl GitDiffApp {
                             .show_rows(ui, line_h, lines.len(), |ui, row_range| {
                                 ui.spacing_mut().item_spacing = egui::vec2(8.0, 0.0);
                                 if let Some(target_line) = pending_scroll.take() {
-                                    let target_idx =
-                                        target_line.saturating_sub(1).min(lines.len().saturating_sub(1));
+                                    let target_idx = target_line
+                                        .saturating_sub(1)
+                                        .min(lines.len().saturating_sub(1));
                                     let target_rect = egui::Rect::from_min_size(
                                         egui::pos2(
                                             ui.min_rect().left(),
@@ -578,13 +788,19 @@ impl GitDiffApp {
                                     let line_num = idx + 1;
                                     let is_target = target_line_num == Some(line_num);
                                     let row_bg = if is_target {
-                                        pal.card_selected_bg
+                                        if is_dark {
+                                            pal.card_selected_bg
+                                        } else {
+                                            pal.diff_hunk_bg
+                                        }
                                     } else {
                                         Color32::TRANSPARENT
                                     };
                                     let line_text: std::borrow::Cow<'_, str> =
                                         if lines[idx].contains('\t') {
-                                            std::borrow::Cow::Owned(lines[idx].replace('\t', "    "))
+                                            std::borrow::Cow::Owned(
+                                                lines[idx].replace('\t', "    "),
+                                            )
                                         } else {
                                             std::borrow::Cow::Borrowed(&lines[idx])
                                         };
@@ -611,14 +827,15 @@ impl GitDiffApp {
                                                 } else {
                                                     pal.line_num_fg
                                                 };
-                                                ui.label(
-                                                    RichText::new(format!(
-                                                        "{line_num:>digits$}"
-                                                    ))
-                                                    .monospace()
-                                                    .size(11.5)
-                                                    .color(num_col),
-                                                );
+                                                let mut num_rt =
+                                                    RichText::new(format!("{line_num:>digits$}"))
+                                                        .monospace()
+                                                        .size(11.5)
+                                                        .color(num_col);
+                                                if is_target {
+                                                    num_rt = num_rt.strong();
+                                                }
+                                                ui.label(num_rt);
 
                                                 let mut job = egui::text::LayoutJob::default();
                                                 syntax::append_syntax_highlighted_line(
@@ -664,7 +881,10 @@ impl GitDiffApp {
                         ui.centered_and_justified(|ui| {
                             ui.colored_label(
                                 pal.error_fg,
-                                format!("{}: {err}", t("Error al leer archivo", "Error reading file")),
+                                format!(
+                                    "{}: {err}",
+                                    t("Error al leer archivo", "Error reading file")
+                                ),
                             );
                         });
                     }
@@ -698,14 +918,17 @@ impl GitDiffApp {
 
         let editor_info = self.settings.resolved_editor();
 
-        // Row 1: Top bar — navigation, scope, diff filters, status, and preview toggle
+        // Row 1: Top bar — navigation, scope, diff filters, status, and account control
         ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
             if ui
-                .button(format!(
-                    "{} {}",
-                    icons::CHEVRON_LEFT,
-                    t("Volver a cambios", "Back to changes")
-                ))
+                .add(
+                    ui::Button::icon(
+                        icons::CHEVRON_LEFT,
+                        t("Volver a cambios", "Back to changes"),
+                    )
+                    .compact(),
+                )
                 .clicked()
             {
                 back_to_changes = true;
@@ -713,10 +936,17 @@ impl GitDiffApp {
 
             ui.separator();
 
-            scope_changed |= ui::segmented(ui, &mut self.search.options.scope, [
-                (SearchScope::DiffOnly, t("En cambios", "In changes")),
-                (SearchScope::WholeRepo, t("Todo el proyecto", "Whole project")),
-            ]);
+            scope_changed |= ui::segmented(
+                ui,
+                &mut self.search.options.scope,
+                [
+                    (SearchScope::DiffOnly, t("En cambios", "In changes")),
+                    (
+                        SearchScope::WholeRepo,
+                        t("Todo el proyecto", "Whole project"),
+                    ),
+                ],
+            );
             if self.search.options.scope == SearchScope::DiffOnly {
                 ui.separator();
                 let prev_line_filter = self.search.options.diff_line_filter;
@@ -761,29 +991,26 @@ impl GitDiffApp {
             }
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui
-                    .selectable_label(
-                        self.search.show_preview,
-                        format!("{} {}", icons::DIFF, t("Vista previa", "Preview")),
-                    )
-                    .on_hover_text(t(
-                        "Mostrar u ocultar el visualizador dividido de archivos (se guarda en Configuración)",
-                        "Show or hide the split file preview viewer (saved in Settings)",
-                    ))
-                    .clicked()
-                {
-                    self.search.show_preview = !self.search.show_preview;
-                    self.settings.search_file_preview = self.search.show_preview;
-                    let _ = self
-                        .db
-                        .set_setting("search_file_preview", &self.search.show_preview.to_string());
-                }
+                ui.spacing_mut().item_spacing.x = 6.0;
+                self.render_github_account(ctx, ui, true);
 
                 if !self.search.results.groups.is_empty() {
-                    if ui.small_button(t("Colapsar", "Collapse")).clicked() {
+                    if ui
+                        .add(
+                            ui::Button::new(t("Colapsar", "Collapse"), ui::Variant::Secondary)
+                                .compact(),
+                        )
+                        .clicked()
+                    {
                         collapse_all_groups = true;
                     }
-                    if ui.small_button(t("Expandir", "Expand")).clicked() {
+                    if ui
+                        .add(
+                            ui::Button::new(t("Expandir", "Expand"), ui::Variant::Secondary)
+                                .compact(),
+                        )
+                        .clicked()
+                    {
                         expand_all_groups = true;
                     }
                 }
@@ -801,13 +1028,13 @@ impl GitDiffApp {
                     if self.search.results.total_matches == 0 {
                         let zero_lbl = if i18n::is_es() {
                             format!(
-                                "{} 0 coincidencias ({} ms)",
+                                "{} 0 coincidencias · {} ms",
                                 icons::CHECK,
                                 self.search.results.elapsed_ms
                             )
                         } else {
                             format!(
-                                "{} 0 matches ({} ms)",
+                                "{} 0 matches · {} ms",
                                 icons::CHECK,
                                 self.search.results.elapsed_ms
                             )
@@ -820,12 +1047,7 @@ impl GitDiffApp {
                         );
                     } else {
                         if let Some(notice) = &self.search.results.incomplete_notice {
-                            ui.label(
-                                RichText::new(notice)
-                                    .small()
-                                    .color(pal.warn_box_fg)
-                                    .background_color(pal.warn_box_bg),
-                            );
+                            ui::badge(ui, notice.as_str(), pal.warn_box_bg, pal.warn_box_fg);
                         }
                         if self.search.results.truncated {
                             let trunc_lbl = if i18n::is_es() {
@@ -833,23 +1055,18 @@ impl GitDiffApp {
                             } else {
                                 format!("Limit {} reached", engine::MAX_SEARCH_RESULTS)
                             };
-                            ui.label(
-                                RichText::new(trunc_lbl)
-                                    .small()
-                                    .color(pal.warn_box_fg)
-                                    .background_color(pal.warn_box_bg),
-                            );
+                            ui::badge(ui, trunc_lbl, pal.warn_box_bg, pal.warn_box_fg);
                         }
                         let summary_lbl = if i18n::is_es() {
                             format!(
-                                "{} coincidencia(s) en {} archivo(s) ({} ms)",
+                                "{} coincidencia(s) en {} archivo(s) · {} ms",
                                 self.search.results.total_matches,
                                 self.search.results.total_files,
                                 self.search.results.elapsed_ms
                             )
                         } else {
                             format!(
-                                "{} match(es) in {} file(s) ({} ms)",
+                                "{} matches in {} files · {} ms",
                                 self.search.results.total_matches,
                                 self.search.results.total_files,
                                 self.search.results.elapsed_ms
@@ -863,12 +1080,11 @@ impl GitDiffApp {
 
         ui.add_space(4.0);
 
-        // Row 2-3: Wide, pixel-aligned Search + Exclude rows
+        // Row 2: Unified Search + Options + Exclusions + Preview toggle
         let avail_w = ui.available_width();
-        let label_col_w = 92.0_f32;
-        let right_controls_w = 220.0_f32;
-        let input_w = (avail_w - label_col_w - right_controls_w).clamp(120.0, 720.0);
-        let input_h = ui::tokens::INPUT_HEIGHT;
+        let label_col_w = 72.0_f32;
+        let input_w = (avail_w - 490.0_f32).clamp(140.0, 420.0);
+        let input_h = ui::tokens::COMPACT_HEIGHT;
         let total = self.search.results.total_matches;
         let cur_num = self.search.active_match_idx.map_or(0, |i| i + 1);
         let has_patterns = !self.search.options.exclude_patterns.trim().is_empty();
@@ -880,30 +1096,20 @@ impl GitDiffApp {
         }
         let compiled_rules = self.search.cached_exclude_rule_count.1;
 
-        // Row A: Search
         ui.horizontal_wrapped(|ui| {
-            ui.allocate_ui_with_layout(
-                egui::vec2(label_col_w, input_h),
-                egui::Layout::left_to_right(egui::Align::Center),
-                |ui| {
-                    ui.label(
-                        RichText::new(format!("{} {}", icons::SEARCH, t("Buscar:", "Search:")))
-                            .strong(),
-                    );
-                },
-            );
-
-            let search_resp = ui.add_sized(
-                egui::vec2(input_w, input_h),
-                ui::search_input(
-                    &mut self.search.query,
-                    t(
-                        "Buscar texto exacto (ej. OldClass)...",
-                        "Search exact text (e.g. OldClass)...",
-                    ),
-                )
-                .id(egui::Id::new("text_search_panel_input"))
-                .desired_width(input_w),
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let search_resp = ui::search_input_with_icon(
+                ui,
+                egui::Id::new("text_search_panel_input"),
+                &mut self.search.query,
+                t(
+                    "Buscar texto exacto (ej. OldClass)...",
+                    "Search exact text (e.g. OldClass)...",
+                ),
+                input_w,
+                input_h,
+                None,
+                &pal,
             );
             if self.search.pending_focus {
                 search_resp.request_focus();
@@ -942,125 +1148,175 @@ impl GitDiffApp {
                 self.search.options.whole_word = !self.search.options.whole_word;
                 options_changed = true;
             }
-            if ui
-                .add_enabled(total > 0, egui::Button::new(icons::ARROW_UP).small())
-                .on_hover_text(t(
-                    "Coincidencia anterior (Shift+Enter)",
-                    "Previous match (Shift+Enter)",
-                ))
-                .clicked()
-            {
-                nav_delta = -1;
-            }
-            if ui
-                .add_enabled(total > 0, egui::Button::new(icons::ARROW_DOWN).small())
-                .on_hover_text(t("Siguiente coincidencia (Enter)", "Next match (Enter)"))
-                .clicked()
-            {
-                nav_delta = 1;
-            }
             ui.label(
                 RichText::new(format!("{cur_num} / {total}"))
                     .small()
                     .monospace()
                     .color(pal.text_muted),
             );
+            if ui
+                .add_enabled(
+                    total > 0,
+                    ui::Button::icon(
+                        icons::ARROW_UP,
+                        t(
+                            "Coincidencia anterior (Shift+Enter)",
+                            "Previous match (Shift+Enter)",
+                        ),
+                    )
+                    .compact(),
+                )
+                .clicked()
+            {
+                nav_delta = -1;
+            }
+            if ui
+                .add_enabled(
+                    total > 0,
+                    ui::Button::icon(
+                        icons::ARROW_DOWN,
+                        t("Siguiente coincidencia (Enter)", "Next match (Enter)"),
+                    )
+                    .compact(),
+                )
+                .clicked()
+            {
+                nav_delta = 1;
+            }
             if !self.search.query.is_empty()
                 && ui
-                    .small_button(icons::CLOSE)
-                    .on_hover_text(t("Limpiar búsqueda", "Clear search"))
+                    .add(
+                        ui::Button::icon(icons::CLOSE, t("Limpiar búsqueda", "Clear search"))
+                            .compact(),
+                    )
                     .clicked()
             {
                 clear_clicked = true;
             }
-        });
 
-        ui.add_space(3.0);
-
-        // Row B: Exclude
-        ui.horizontal_wrapped(|ui| {
-            ui.allocate_ui_with_layout(
-                egui::vec2(label_col_w, input_h),
-                egui::Layout::left_to_right(egui::Align::Center),
+            let exclude_title = if !self.search.options.exclude_enabled && has_patterns {
+                t("Exclusiones · pausadas", "Exclusions · paused").to_owned()
+            } else if compiled_rules > 0 && self.search.options.exclude_enabled {
+                format!(
+                    "{} · {compiled_rules}",
+                    t("Exclusiones", "Exclusions")
+                )
+            } else {
+                t("Exclusiones", "Exclusions").to_owned()
+            };
+            let exclusions_id = egui::Id::new("text_search_exclusions_popup");
+            let exclusions_response =
+                ui.add(ui::Button::new(exclude_title, ui::Variant::Secondary).compact());
+            if exclusions_response.clicked() {
+                ui.memory_mut(|m| m.toggle_popup(exclusions_id));
+            }
+            egui::popup_below_widget(
+                ui,
+                exclusions_id,
+                &exclusions_response,
+                egui::PopupCloseBehavior::CloseOnClickOutside,
                 |ui| {
-                    if ui
-                        .checkbox(
-                            &mut self.search.options.exclude_enabled,
-                            t("Excluir:", "Exclude:"),
-                        )
-                        .on_hover_text(t(
-                            "Activar o pausar temporalmente las exclusiones sin borrar tus patrones guardados",
-                            "Temporarily enable or pause exclusions without erasing your saved patterns",
-                        ))
-                        .changed()
-                    {
-                        exclude_toggled = true;
-                    }
+                    ui.horizontal_wrapped(|ui| {
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(label_col_w, input_h),
+                            egui::Layout::left_to_right(egui::Align::Center),
+                            |ui| {
+                                if ui
+                                    .checkbox(
+                                        &mut self.search.options.exclude_enabled,
+                                        t("Excluir:", "Exclude:"),
+                                    )
+                                    .on_hover_text(t(
+                                        "Activar o pausar temporalmente las exclusiones sin borrar tus patrones guardados",
+                                        "Temporarily enable or pause exclusions without erasing your saved patterns",
+                                    ))
+                                    .changed()
+                                {
+                                    exclude_toggled = true;
+                                }
+                            },
+                        );
+
+                        let exclude_edit = ui
+                            .add_enabled_ui(self.search.options.exclude_enabled, |ui| {
+                                ui.add_sized(
+                                    egui::vec2(280.0, input_h),
+                                    egui::TextEdit::singleline(
+                                        &mut self.search.options.exclude_patterns,
+                                    )
+                                    .id(egui::Id::new("text_search_exclude_input"))
+                                    .hint_text(t(
+                                        "Ej: spec, mock, json, *.lock, dist/ (separados por coma)",
+                                        "e.g. spec, mock, json, *.lock, dist/ (comma-separated)",
+                                    ))
+                                    .desired_width(280.0),
+                                )
+                            })
+                            .inner;
+                        if exclude_edit.changed() {
+                            exclude_changed = true;
+                        }
+                        if exclude_edit.lost_focus() {
+                            exclude_lost_focus = true;
+                        }
+                        exclude_edit.on_hover_text(t(
+                            "Aplica en 'En cambios' y 'Todo el proyecto'. Acepta palabras clave (spec, mock), extensiones (.json), globs (*.spec.*, **/dist/**) y carpetas (dist/). Se guarda automáticamente.",
+                            "Applies to 'In changes' and 'Whole project'. Supports keywords (spec, mock), extensions (.json), globs (*.spec.*, **/dist/**) and folders (dist/). Saved automatically.",
+                        ));
+
+                        if has_patterns
+                            && ui
+                                .add(
+                                    ui::Button::icon(
+                                        icons::CLOSE,
+                                        t("Limpiar exclusiones", "Clear exclusions"),
+                                    )
+                                    .compact(),
+                                )
+                                .clicked()
+                        {
+                            clear_exclude_clicked = true;
+                        }
+                        if self.search.options.exclude_enabled && compiled_rules > 0 {
+                            ui::count_badge(ui, compiled_rules, true, &pal);
+                        } else if !self.search.options.exclude_enabled && has_patterns {
+                            ui.label(
+                                RichText::new(t("Pausado", "Paused"))
+                                    .small()
+                                    .italics()
+                                    .color(pal.text_muted),
+                            );
+                        }
+                    });
                 },
             );
 
-            let exclude_edit = ui
-                .add_enabled_ui(self.search.options.exclude_enabled, |ui| {
-                    ui.add_sized(
-                        egui::vec2(input_w, input_h),
-                        egui::TextEdit::singleline(&mut self.search.options.exclude_patterns)
-                            .id(egui::Id::new("text_search_exclude_input"))
-                            .hint_text(t(
-                                "Ej: spec, mock, json, *.lock, dist/ (separados por coma)",
-                                "e.g. spec, mock, json, *.lock, dist/ (comma-separated)",
-                            ))
-                            .desired_width(input_w),
-                    )
-                })
-                .inner;
-            if exclude_edit.changed() {
-                exclude_changed = true;
-            }
-            if exclude_edit.lost_focus() {
-                exclude_lost_focus = true;
-            }
-            exclude_edit.on_hover_text(t(
-                "Aplica en 'En cambios' y 'Todo el proyecto'. Acepta palabras clave (spec, mock), extensiones (.json), globs (*.spec.*, **/dist/**) y carpetas (dist/). Se guarda automáticamente.",
-                "Applies to 'In changes' and 'Whole project'. Supports keywords (spec, mock), extensions (.json), globs (*.spec.*, **/dist/**) and folders (dist/). Saved automatically.",
-            ));
-
-            if has_patterns
-                && ui
-                    .small_button(icons::CLOSE)
-                    .on_hover_text(t("Limpiar exclusiones", "Clear exclusions"))
-                    .clicked()
-            {
-                clear_exclude_clicked = true;
-            }
-            if self.search.options.exclude_enabled && compiled_rules > 0 {
-                let badge = if i18n::is_es() {
-                    if compiled_rules == 1 {
-                        "1 exclusión activa".to_string()
-                    } else {
-                        format!("{compiled_rules} exclusiones activas")
-                    }
-                } else if compiled_rules == 1 {
-                    "1 active exclusion".to_string()
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let preview_lbl = format!("{} {}", icons::DIFF, t("Vista previa", "Preview"));
+                let preview_btn = if self.search.show_preview {
+                    ui::Button::primary(preview_lbl, &pal).compact()
                 } else {
-                    format!("{compiled_rules} active exclusions")
+                    ui::Button::new(preview_lbl, ui::Variant::Secondary).compact()
                 };
-                ui.label(
-                    RichText::new(badge)
-                        .small()
-                        .color(pal.warn_box_fg)
-                        .background_color(pal.warn_box_bg),
-                );
-            } else if !self.search.options.exclude_enabled && has_patterns {
-                ui.label(
-                    RichText::new(t("Pausado", "Paused"))
-                        .small()
-                        .italics()
-                        .color(pal.text_muted),
-                );
-            }
+                if ui
+                    .add(preview_btn)
+                    .on_hover_text(t(
+                        "Mostrar u ocultar el visualizador dividido de archivos (se guarda en Configuración)",
+                        "Show or hide the split file preview viewer (saved in Settings)",
+                    ))
+                    .clicked()
+                {
+                    self.search.show_preview = !self.search.show_preview;
+                    self.settings.search_file_preview = self.search.show_preview;
+                    let _ = self.db.set_setting(
+                        "search_file_preview",
+                        &self.search.show_preview.to_string(),
+                    );
+                }
+            });
         });
 
-        ui.separator();
+        ui.add_space(4.0);
 
         // Populate preview cache asynchronously before split rendering
         if self.search.show_preview {
@@ -1179,6 +1435,13 @@ impl GitDiffApp {
         }
 
         if back_to_changes {
+            if self.search.pending_save_exclude_at.take().is_some() {
+                let _ = self.db.save_search_exclude(
+                    &self.settings.search_exclude_patterns,
+                    self.settings.search_exclude_enabled,
+                );
+            }
+            self.clear_text_search();
             self.active_view = MainWorkspaceView::Changes;
             return;
         }
@@ -1292,5 +1555,58 @@ impl GitDiffApp {
         } else if query_changed {
             self.schedule_text_search(ctx, false);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use eframe::egui::{self, Pos2, RawInput, Rect};
+
+    use super::{render_preview_header_bar, split_display_path};
+    use crate::persistence::ThemeMode;
+    use crate::theme::palette;
+
+    #[test]
+    fn split_display_path_handles_nested_and_root_files() {
+        assert_eq!(
+            split_display_path("src/app/modules/payment.ts"),
+            ("payment.ts", "src/app/modules")
+        );
+        assert_eq!(split_display_path("Cargo.toml"), ("Cargo.toml", ""));
+    }
+
+    #[test]
+    fn preview_header_never_overlaps_long_path() {
+        let ctx = egui::Context::default();
+        let pal = palette(ThemeMode::Light);
+        let long_path = "src/app/modules/payments/pages/payment-tcr/shared/services/very-long-payment-tcr-service-handler.ts";
+        let mut path_rect = Rect::NOTHING;
+        let mut line_badge_rect = Rect::NOTHING;
+
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(520.0, 120.0))),
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let hdr = render_preview_header_bar(
+                    ui,
+                    &pal,
+                    long_path,
+                    Some(188),
+                    Some(540),
+                    true,
+                    "",
+                    Some("VS Code"),
+                );
+                path_rect = hdr.path_rect;
+                line_badge_rect = hdr.line_badge_rect;
+            });
+        });
+
+        assert!(
+            path_rect.right() <= line_badge_rect.left() + 0.5,
+            "path overlaps line badge: path={path_rect:?}, badge={line_badge_rect:?}"
+        );
     }
 }

@@ -15,7 +15,7 @@ pub fn segmented<T: Copy + PartialEq, Label: Into<eframe::egui::WidgetText>>(
         .inner_margin(Margin::same(2))
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
-            ui.horizontal_wrapped(|ui| {
+            ui.horizontal(|ui| {
                 for (value, label) in choices {
                     let active = *selected == value;
                     if ui.add(Button::toggle(label, active).compact()).clicked() && !active {

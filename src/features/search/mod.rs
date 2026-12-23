@@ -96,4 +96,110 @@ impl SearchState {
             in_flight_preview_key: None,
         }
     }
+
+    pub(crate) fn clear_results_preserving_excludes(&mut self) {
+        self.in_flight_preview_key = None;
+        self.query.clear();
+        self.pending_at = None;
+        self.active_request_id = None;
+        self.is_searching = false;
+        self.results = TextSearchResults::default();
+        self.diff_per_file_counts.clear();
+        self.diff_counts_gen = self.diff_counts_gen.wrapping_add(1);
+        self.cached_diff_counts_key = None;
+        self.collapsed_groups.clear();
+        self.active_match_idx = None;
+        self.preview_cache.clear();
+        self.active_preview_fallback = None;
+        self.pending_scroll_preview_line = None;
+        self.pending_scroll_panel = false;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::time::Instant;
+
+    use super::{DiffLineFilter, FilePreviewData, SearchOptions, SearchScope, SearchState};
+    use crate::features::search::engine::FilePreviewContent;
+
+    #[test]
+    fn clear_results_preserving_excludes_keeps_ignored_patterns() {
+        let opts = SearchOptions {
+            scope: SearchScope::WholeRepo,
+            case_sensitive: true,
+            whole_word: true,
+            diff_line_filter: DiffLineFilter::AddedOnly,
+            exclude_patterns: "*.lock, dist/**".to_string(),
+            exclude_enabled: true,
+        };
+        let mut state = SearchState::new(opts, true);
+        state.cached_exclude_rule_count = ("*.lock, dist/**".to_string(), 2);
+        state.query = "needle".to_string();
+        state.in_flight_preview_key = Some((1, "src/main.rs".to_string()));
+        state.pending_at = Some(Instant::now());
+        state.active_request_id = Some(42);
+        state.is_searching = true;
+        state.results.query = "needle".to_string();
+        state.results.total_matches = 3;
+        state.results.total_files = 1;
+        state
+            .diff_per_file_counts
+            .insert((false, "src/main.rs".to_string()), 3);
+        state.cached_diff_counts_key = Some((
+            1,
+            "needle".to_string(),
+            true,
+            true,
+            DiffLineFilter::AddedOnly,
+            true,
+            "*.lock, dist/**".to_string(),
+        ));
+        state
+            .collapsed_groups
+            .insert((false, "src/main.rs".to_string()));
+        state.active_match_idx = Some(1);
+        state.pending_scroll_preview_line = Some(12);
+        state.pending_scroll_panel = true;
+        let preview = Arc::new(FilePreviewData {
+            repo_path: "/tmp/repo".to_string(),
+            rel_path: "src/main.rs".to_string(),
+            content: FilePreviewContent::Missing,
+        });
+        let cache_key = (1, 1, "src/main.rs".to_string());
+        let _ = state
+            .preview_cache
+            .insert_tracked(cache_key.clone(), Arc::clone(&preview), 64);
+        state.active_preview_fallback = Some((cache_key, preview));
+        let prev_gen = state.diff_counts_gen;
+
+        state.clear_results_preserving_excludes();
+
+        assert!(state.query.is_empty());
+        assert!(state.in_flight_preview_key.is_none());
+        assert!(state.pending_at.is_none());
+        assert!(state.active_request_id.is_none());
+        assert!(!state.is_searching);
+        assert!(state.results.query.is_empty());
+        assert_eq!(state.results.total_matches, 0);
+        assert_eq!(state.results.total_files, 0);
+        assert!(state.diff_per_file_counts.is_empty());
+        assert_eq!(state.diff_counts_gen, prev_gen.wrapping_add(1));
+        assert!(state.cached_diff_counts_key.is_none());
+        assert!(state.collapsed_groups.is_empty());
+        assert!(state.active_match_idx.is_none());
+        assert_eq!(state.preview_cache.len(), 0);
+        assert!(state.active_preview_fallback.is_none());
+        assert!(state.pending_scroll_preview_line.is_none());
+        assert!(!state.pending_scroll_panel);
+
+        // Excluded / ignored items must stay intact.
+        assert_eq!(state.options.exclude_patterns, "*.lock, dist/**");
+        assert!(state.options.exclude_enabled);
+        assert_eq!(
+            state.cached_exclude_rule_count,
+            ("*.lock, dist/**".to_string(), 2)
+        );
+    }
 }

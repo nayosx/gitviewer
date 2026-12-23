@@ -11,6 +11,7 @@ use crate::theme;
 pub(crate) enum SettingsModalTab {
     Ui,
     General,
+    Github,
     Tools,
 }
 
@@ -22,6 +23,7 @@ pub(crate) struct SettingsState {
     pub(crate) draft_auto_refresh: bool,
     pub(crate) draft_show_staged_feature: bool,
     pub(crate) draft_enable_remote_branch_actions: bool,
+    pub(crate) draft_show_github_cli_account: bool,
     pub(crate) draft_remember_session: bool,
     pub(crate) draft_language: AppLanguage,
     pub(crate) draft_theme: ThemeMode,
@@ -59,6 +61,7 @@ impl SettingsState {
             draft_auto_refresh: settings.auto_refresh,
             draft_show_staged_feature: settings.show_staged_feature,
             draft_enable_remote_branch_actions: settings.enable_remote_branch_actions,
+            draft_show_github_cli_account: settings.show_github_cli_account,
             draft_remember_session: settings.remember_session,
             draft_language: settings.language,
             draft_theme: settings.theme,

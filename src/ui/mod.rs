@@ -10,9 +10,9 @@ mod segmented_control;
 pub mod sidebar;
 pub mod toolbar;
 
-pub use badges::{badge, file_status};
+pub use badges::{badge, count_badge, file_status};
 pub use buttons::{Button, Variant};
-pub use search_input::search_input;
+pub use search_input::{search_input, search_input_with_icon};
 pub use segmented_control::segmented;
 
 pub mod tokens;

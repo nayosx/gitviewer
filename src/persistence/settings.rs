@@ -287,14 +287,6 @@ impl DiffViewMode {
         }
     }
 
-    pub fn short_label(&self) -> &'static str {
-        match self {
-            DiffViewMode::Auto => "Auto",
-            DiffViewMode::SideBySide => t("Lado a lado", "Side by side"),
-            DiffViewMode::Unified => t("Unificado", "Unified"),
-        }
-    }
-
     pub fn resolve_unified(self, available_width: f32) -> bool {
         match self {
             DiffViewMode::Unified => true,
@@ -496,6 +488,7 @@ pub struct AppSettings {
     pub auto_refresh: bool,
     pub show_staged_feature: bool,
     pub enable_remote_branch_actions: bool,
+    pub show_github_cli_account: bool,
     pub remember_session: bool,
     pub last_opened_project_id: Option<i64>,
     pub language: AppLanguage,
@@ -533,6 +526,7 @@ impl Default for AppSettings {
             auto_refresh: true,
             show_staged_feature: false,
             enable_remote_branch_actions: true,
+            show_github_cli_account: false,
             remember_session: true,
             last_opened_project_id: None,
             language: AppLanguage::Auto,
@@ -664,6 +658,7 @@ impl Database {
                 "enable_remote_branch_actions" => {
                     s.enable_remote_branch_actions = val != "false";
                 }
+                "show_github_cli_account" => s.show_github_cli_account = val == "true",
                 "last_opened_project_id" => {
                     s.last_opened_project_id = val.trim().parse::<i64>().ok();
                 }
@@ -747,7 +742,7 @@ impl Database {
             s.editor_custom_args.trim()
         };
 
-        let pairs: [(&str, String); 32] = [
+        let pairs: [(&str, String); 33] = [
             ("diff_page_size", page_size.to_string()),
             ("log_page_size", log_page_size.to_string()),
             ("ignore_whitespace", s.ignore_whitespace.to_string()),
@@ -757,6 +752,10 @@ impl Database {
             (
                 "enable_remote_branch_actions",
                 s.enable_remote_branch_actions.to_string(),
+            ),
+            (
+                "show_github_cli_account",
+                s.show_github_cli_account.to_string(),
             ),
             ("remember_session", s.remember_session.to_string()),
             ("last_opened_project_id", last_id),

@@ -68,6 +68,7 @@ pub(crate) struct GitDiffApp {
     pub(crate) splash_done: bool,
     pub(crate) last_window_size: Option<[f32; 2]>,
     pub(crate) last_window_maximized: bool,
+    pub(crate) window_title: String,
 
     // Interactive merge & conflict resolver state
     pub(crate) active_view: MainWorkspaceView,
@@ -88,6 +89,11 @@ pub(crate) struct GitDiffApp {
 
     // Visual branch graph view
     pub(crate) graph: GraphState,
+    pub(crate) github_account: Option<Result<String, ()>>,
+    pub(crate) github_account_rx: Option<Receiver<Result<String, ()>>>,
+    pub(crate) github_account_project_id: Option<i64>,
+    pub(crate) github_account_started: bool,
+    pub(crate) github_account_refresh_pending: bool,
 }
 
 impl GitDiffApp {
@@ -161,6 +167,7 @@ impl GitDiffApp {
             splash_done: false,
             last_window_size: saved_window_size,
             last_window_maximized: saved_window_maximized,
+            window_title: APP_NAME.to_owned(),
             active_view: MainWorkspaceView::Changes,
             conflicts: ConflictState::new(),
             task_coord: TaskCoordinator::default(),
@@ -175,6 +182,11 @@ impl GitDiffApp {
             running_git_action_label: None,
 
             graph: GraphState::new(),
+            github_account: None,
+            github_account_rx: None,
+            github_account_project_id: None,
+            github_account_started: false,
+            github_account_refresh_pending: false,
         };
 
         app.reload_projects();

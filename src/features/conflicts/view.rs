@@ -324,7 +324,7 @@ fn render_all_resolved_empty_state(
                     *action = Some(MergeViewAction::ContinueOperation);
                 }
                 if ui
-                    .button(t("Volver a cambios", "Back to changes"))
+                    .add(ui::Button::icon(icons::CHEVRON_LEFT, t("Volver a cambios", "Back to changes")).compact())
                     .clicked()
                 {
                     *action = Some(MergeViewAction::BackToChanges);
@@ -511,11 +511,13 @@ fn render_active_file_pane(
     // Top file bar
     ui.horizontal_wrapped(|ui| {
         if ui
-            .button(format!(
-                "{} {}",
-                icons::CHEVRON_LEFT,
-                t("Volver a cambios", "Back to changes")
-            ))
+            .add(
+                ui::Button::icon(
+                    icons::CHEVRON_LEFT,
+                    t("Volver a cambios", "Back to changes"),
+                )
+                .compact(),
+            )
             .clicked()
         {
             *action = Some(MergeViewAction::BackToChanges);

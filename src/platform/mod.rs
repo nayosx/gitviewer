@@ -1,8 +1,11 @@
 mod dialogs;
+mod github_cli;
 mod launcher;
 mod terminal;
 #[cfg(test)]
 mod tests;
+
+pub(crate) use github_cli::active_account as github_cli_active_account;
 
 pub(crate) use dialogs::{
     select_executable_dialog, select_export_shortcuts_path, select_export_theme_path,

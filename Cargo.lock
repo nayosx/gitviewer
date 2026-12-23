@@ -1230,7 +1230,7 @@ dependencies = [
 
 [[package]]
 name = "git_diff_ui"
-version = "1.16.19+2026"
+version = "1.16.20+2026"
 dependencies = [
  "eframe",
  "raw-window-handle",

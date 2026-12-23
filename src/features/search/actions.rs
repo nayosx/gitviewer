@@ -94,20 +94,7 @@ impl GitDiffApp {
     pub(crate) fn clear_text_search(&mut self) {
         self.task_coord.cancel_slot(ReadSlot::TextSearch);
         self.task_coord.cancel_slot(ReadSlot::FilePreview);
-        self.search.in_flight_preview_key = None;
-        self.search.query.clear();
-        self.search.pending_at = None;
-        self.search.active_request_id = None;
-        self.search.is_searching = false;
-        self.search.results = TextSearchResults::default();
-        self.search.diff_per_file_counts.clear();
-        self.search.diff_counts_gen = self.search.diff_counts_gen.wrapping_add(1);
-        self.search.cached_diff_counts_key = None;
-        self.search.collapsed_groups.clear();
-        self.search.active_match_idx = None;
-        self.search.preview_cache.clear();
-        self.search.active_preview_fallback = None;
-        self.search.pending_scroll_preview_line = None;
+        self.search.clear_results_preserving_excludes();
     }
 
     pub(crate) fn schedule_text_search(&mut self, ctx: &egui::Context, immediate: bool) {

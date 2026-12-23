@@ -25,6 +25,7 @@ impl GitDiffApp {
         self.settings_ui.draft_show_staged_feature = self.settings.show_staged_feature;
         self.settings_ui.draft_enable_remote_branch_actions =
             self.settings.enable_remote_branch_actions;
+        self.settings_ui.draft_show_github_cli_account = self.settings.show_github_cli_account;
         self.settings_ui.draft_remember_session = self.settings.remember_session;
         self.settings_ui.draft_language = self.settings.language;
         self.settings_ui.draft_theme = self.settings.theme;
@@ -88,6 +89,7 @@ impl GitDiffApp {
                 ui::segmented(ui, &mut self.settings_ui.tab, [
                     (SettingsModalTab::Ui, t("Interfaz", "Interface")),
                     (SettingsModalTab::General, "General"),
+                    (SettingsModalTab::Github, "GitHub"),
                     (SettingsModalTab::Tools, t("Herramientas", "Tools")),
                 ]);
                 ui.add_space(ui::tokens::MD);
@@ -677,6 +679,30 @@ impl GitDiffApp {
                                 );
                             });
                         }
+                        SettingsModalTab::Github => {
+                            ui.label(ui::typography::section("GitHub CLI"));
+                            ui.add_space(4.0);
+                            ui.add_enabled_ui(self.settings_ui.draft_enable_remote_branch_actions, |ui| {
+                                ui.checkbox(
+                                    &mut self.settings_ui.draft_show_github_cli_account,
+                                    t("Mostrar cuenta activa de GitHub CLI (github.com)", "Show active GitHub CLI account (github.com)"),
+                                ).on_hover_text(t(
+                                    "Consulta gh al recuperar el foco. Git puede usar credenciales diferentes, por ejemplo SSH.",
+                                    "Checks gh when the window regains focus. Git may use different credentials, for example SSH.",
+                                ));
+                            });
+
+                            ui.label(t(
+                                "La cuenta se consulta al recuperar el foco si el auto-refresco está activo, y también se puede actualizar manualmente. Git puede usar otras credenciales, como SSH.",
+                                "The account is checked on focus when auto-refresh is enabled and can also be refreshed manually. Git may use other credentials, such as SSH.",
+                            ));
+                            if !self.settings_ui.draft_enable_remote_branch_actions {
+                                ui.label(t(
+                                    "Activa las acciones de red en General para mostrar la cuenta.",
+                                    "Enable network actions in General to show the account.",
+                                ));
+                            }
+                        }
                         SettingsModalTab::Tools => {
                             ui.label(ui::typography::section(t("Editor externo", "External editor")));
                             ui.add_space(4.0);
@@ -924,6 +950,7 @@ impl GitDiffApp {
             self.settings.show_staged_feature = self.settings_ui.draft_show_staged_feature;
             self.settings.enable_remote_branch_actions =
                 self.settings_ui.draft_enable_remote_branch_actions;
+            self.settings.show_github_cli_account = self.settings_ui.draft_show_github_cli_account;
             if !self.settings.enable_remote_branch_actions {
                 self.branches.confirm_pull = None;
                 self.branches.confirm_push = None;

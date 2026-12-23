@@ -35,6 +35,7 @@ fn default_settings_values() {
     assert!(s.auto_refresh);
     assert!(!s.show_staged_feature);
     assert!(s.enable_remote_branch_actions);
+    assert!(!s.show_github_cli_account);
     assert_eq!(s.last_opened_project_id, None);
     assert_eq!(s.language, AppLanguage::Auto);
     assert_eq!(s.search_exclude_patterns, "");
@@ -109,6 +110,7 @@ fn settings_roundtrip_editor_and_session() {
     s.auto_refresh = false;
     s.show_staged_feature = true;
     s.enable_remote_branch_actions = false;
+    s.show_github_cli_account = true;
     s.language = AppLanguage::En;
     s.theme = ThemeMode::Light;
     s.custom_theme_id = "builtin:tokyo-night".to_string();

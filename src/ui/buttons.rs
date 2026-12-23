@@ -23,7 +23,6 @@ pub struct Button {
     selected: bool,
     compact: bool,
     loading: bool,
-    reveal: bool,
     emphasis: Option<Color32>,
     primary_colors: Option<(Color32, Color32)>,
 }
@@ -37,7 +36,6 @@ impl Button {
             selected: false,
             compact: false,
             loading: false,
-            reveal: true,
             emphasis: None,
             primary_colors: None,
         }
@@ -75,11 +73,6 @@ impl Button {
 
     pub fn loading(mut self, loading: bool) -> Self {
         self.loading = loading;
-        self
-    }
-
-    pub fn reveal(mut self, reveal: bool) -> Self {
-        self.reveal = reveal;
         self
     }
 }
@@ -137,7 +130,7 @@ impl Widget for Button {
             }
         });
 
-        if ui.is_rect_visible(rect) && (self.reveal || response.has_focus()) {
+        if ui.is_rect_visible(rect) {
             let visuals = ui.visuals();
             let widget = ui.style().interact(&response);
             let selected_fill = visuals.selection.bg_fill;

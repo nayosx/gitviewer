@@ -175,10 +175,17 @@ impl GitDiffApp {
             });
 
             ui.add_space(4.0);
-            ui.add(ui::search_input(
+            let search_w = ui.available_width();
+            ui::search_input_with_icon(
+                ui,
+                egui::Id::new("project_search_input"),
                 &mut self.workspace.repo_search,
                 t("Buscar proyectos", "Search projects"),
-            ))
+                search_w,
+                28.0,
+                None,
+                &pal,
+            )
             .on_hover_text(t(
                 "Buscar por alias, etiqueta, ruta o rama",
                 "Search by alias, tag, path, or branch",
@@ -290,52 +297,77 @@ impl GitDiffApp {
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
                                         ui.spacing_mut().item_spacing.x = 2.0;
-                                        if ui
-                                            .add(
-                                                ui::Button::icon(
-                                                    icons::CLOSE,
-                                                    t("Quitar de la lista", "Remove from list"),
+                                        if show_actions {
+                                            if ui
+                                                .add(
+                                                    ui::Button::icon(
+                                                        icons::CLOSE,
+                                                        t("Quitar de la lista", "Remove from list"),
+                                                    )
+                                                    .compact(),
                                                 )
-                                                .compact()
-                                                .reveal(show_actions),
-                                            )
-                                            .clicked()
-                                        {
-                                            to_confirm_delete = Some(rec.clone());
-                                        }
-                                        if ui
-                                            .add(
-                                                ui::Button::icon(
-                                                    icons::EDIT,
-                                                    t(
-                                                        "Editar alias y etiqueta",
-                                                        "Edit alias and tag",
-                                                    ),
+                                                .clicked()
+                                            {
+                                                to_confirm_delete = Some(rec.clone());
+                                            }
+                                            if ui
+                                                .add(
+                                                    ui::Button::icon(
+                                                        icons::EDIT,
+                                                        t(
+                                                            "Editar alias y etiqueta",
+                                                            "Edit alias and tag",
+                                                        ),
+                                                    )
+                                                    .compact(),
                                                 )
-                                                .compact()
-                                                .reveal(show_actions),
-                                            )
-                                            .clicked()
-                                        {
-                                            to_edit_meta = Some(rec.clone());
-                                        }
-                                        let star = if rec.is_favorite {
-                                            icons::STAR_FULL
+                                                .clicked()
+                                            {
+                                                to_edit_meta = Some(rec.clone());
+                                            }
+                                            let star = if rec.is_favorite {
+                                                icons::STAR_FULL
+                                            } else {
+                                                icons::STAR_EMPTY
+                                            };
+                                            if ui
+                                                .add(
+                                                    ui::Button::icon(
+                                                        star,
+                                                        t("Cambiar favorito", "Toggle favorite"),
+                                                    )
+                                                    .compact(),
+                                                )
+                                                .clicked()
+                                            {
+                                                to_toggle_fav = Some(rec.id);
+                                            }
                                         } else {
-                                            icons::STAR_EMPTY
-                                        };
-                                        if ui
-                                            .add(
-                                                ui::Button::icon(
-                                                    star,
-                                                    t("Cambiar favorito", "Toggle favorite"),
-                                                )
-                                                .compact()
-                                                .reveal(show_actions || rec.is_favorite),
-                                            )
-                                            .clicked()
-                                        {
-                                            to_toggle_fav = Some(rec.id);
+                                            if let Some(cnt) =
+                                                item.changed_count.filter(|&cnt| cnt > 0)
+                                            {
+                                                ui::count_badge(ui, cnt, is_selected, &pal)
+                                                    .on_hover_text(t(
+                                                        "Archivos con cambios",
+                                                        "Changed files",
+                                                    ));
+                                            }
+                                            if rec.is_favorite
+                                                && ui
+                                                    .add(
+                                                        ui::Button::icon(
+                                                            icons::STAR_FULL,
+                                                            t(
+                                                                "Cambiar favorito",
+                                                                "Toggle favorite",
+                                                            ),
+                                                        )
+                                                        .compact(),
+                                                    )
+                                                    .clicked()
+                                            {
+                                                to_toggle_fav = Some(rec.id);
+                                            }
                                         }
                                         ui.with_layout(
                                             egui::Layout::left_to_right(egui::Align::Center),
@@ -404,15 +436,6 @@ impl GitDiffApp {
                                     )
                                     .on_hover_text(branch);
                                 }
-                                if let Some(cnt) = item.changed_count.filter(|&cnt| cnt > 0) {
-                                    ui::badge(
-                                        ui,
-                                        RichText::new(cnt.to_string()),
-                                        pal.card_header_bg,
-                                        pal.status_modified,
-                                    )
-                                    .on_hover_text(t("Archivos con cambios", "Changed files"));
-                                }
                             });
                         },
                     )
@@ -480,16 +503,23 @@ impl GitDiffApp {
         let repo_path = rec.path.clone();
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = ui::tokens::XS;
-            ui.add(
-                egui::Label::new(
-                    RichText::new(project_display_title(
-                        rec,
-                        &self.workspace.cached_duplicate_names,
-                    ))
-                    .heading(),
+            let project_name = project_display_title(rec, &self.workspace.cached_duplicate_names);
+            if ui
+                .add(
+                    egui::Button::new(RichText::new(project_name).heading())
+                        .frame(false)
+                        .truncate(),
                 )
-                .truncate(),
-            );
+                .on_hover_text(format!(
+                    "{}\n{}",
+                    rec.path,
+                    t("Clic para copiar la ruta", "Click to copy path")
+                ))
+                .clicked()
+            {
+                ctx.copy_text(rec.path.clone());
+                self.show_toast(t("Ruta del repositorio copiada", "Repository path copied"));
+            }
             if !rec.tag.is_empty() {
                 let bg = parse_hex_color(&rec.color).unwrap_or(pal.ref_local_bg);
                 ui::badge(ui, RichText::new(&rec.tag), bg, theme::readable_on(bg));
@@ -604,8 +634,6 @@ impl GitDiffApp {
                 |ui| self.render_topbar_actions(ctx, ui, &repo_path, compact),
             );
         });
-        ui.add(egui::Label::new(RichText::new(&rec.path).small().color(pal.text_muted)).truncate())
-            .on_hover_text(&rec.path);
     }
 
     pub(crate) fn render_project_modal(&mut self, ctx: &egui::Context) {
