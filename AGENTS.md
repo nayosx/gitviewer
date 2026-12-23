@@ -2,21 +2,41 @@
 
 Guía de contexto rápido para agentes de IA que trabajen en `git_diff_ui`.
 
-## 1. Propósito y arquitectura
+## 1. Propósito y arquitectura modular
 
-Aplicación de escritorio en **Rust** (`edition = "2024"`) que funciona como **visor y gestor de repositorios Git**:
+Aplicación de escritorio en **Rust** (`edition = "2024"`) que funciona como **visor y gestor de repositorios Git**, estructurada en capas y módulos orientados a funcionalidades (`eframe`/`egui 0.31`, `rusqlite 0.44` bundled, `rfd 0.18`):
 
-- [src/main.rs](src/main.rs): UI principal en `eframe`/`egui` (`0.31`), estado global de la app, barra lateral de proyectos, visor de cambios locales, panel derecho de preparados/commit, banner de actividad/avisos remotos y coordinación de vistas/modales.
-- [src/search_view.rs](src/search_view.rs), [src/settings_modal.rs](src/settings_modal.rs), [src/shortcuts_modal.rs](src/shortcuts_modal.rs), [src/history_modals.rs](src/history_modals.rs) y [src/branch_modals.rs](src/branch_modals.rs): submódulos de UI para búsqueda híbrida en vista dividida con visor de código, configuración (con vista previa en vivo de temas), atajos globales, historial/stash/rollback/revert/cherry-pick y gestión de ramas/tags/Origins (`git remote`)/merge/pull/push.
-- [src/db.rs](src/db.rs): capa de persistencia en SQLite (`rusqlite 0.44` con `bundled`). Administra `settings` (incluyendo exclusiones de búsqueda, estado del visualizador de archivos y tema activo), `projects` y `git_shortcuts`, normalización de rutas en Windows y migración única desde el antiguo `config.txt`.
-- [src/git.rs](src/git.rs): ejecución de comandos `git` locales (`status`, `diff`, `add`, `restore --staged`/`rm --cached`, `commit`, `log` paginado y multi-rama, `diff-tree`/`show`, `reset`, `revert`, `cherry-pick`, `merge`/`rebase` estado, `stash`, gestión y validación SemVer de `tag`, gestión local de `remote` `add`/`set-url`/`rename`/`remove`) y acciones de red híbridas opcionales (`fetch --prune`, `pull`, `push` con `--follow-tags`, gestión remota de ramas y tags con `GIT_TERMINAL_PROMPT=0` y timeout), sin mostrar ventana de consola en Windows vía `CREATE_NO_WINDOW`, diálogos nativos con `rfd 0.18` y lanzamiento seguro de editor externo o terminal con atajos listos para confirmar.
-- [src/diff_parser.rs](src/diff_parser.rs), [src/diff_view.rs](src/diff_view.rs) y [src/syntax.rs](src/syntax.rs): parser de diffs unificados a filas side-by-side/unificadas, renderizado virtualizado de tarjetas con sintaxis a color en líneas de contexto (`syntax_*`), y tokenizador multilenguaje sin dependencias externas.
-- [src/merge_parser.rs](src/merge_parser.rs) y [src/merge_view.rs](src/merge_view.rs): parser de marcadores de conflicto (2-way y `diff3`) preservando `CRLF`/`LF` y resolvedor interactivo en panel completo con coloreado base (`HEAD` vs entrante), resaltado al pasar el mouse (*hover preview*), edición manual, navegación por conflicto y soporte de conflictos delete/modify o binarios.
-- [src/graph_layout.rs](src/graph_layout.rs) y [src/graph_view.rs](src/graph_view.rs): cálculo de carriles DAG y vista vectorial virtualizada (**Grafo**) con curvas Bézier, filtro por alcance (`Todas`, `Solo locales`, `Rama actual`), marcadores rápidos de ramas y acciones directas (`Ver detalle`, `Cambiar`, `Merge`, `Crear rama`, `Nuevo tag`, `Push`/`Eliminar` tag, `Cherry-pick`, `Revertir`, `Rollback`, `Hard Reset`).
-- [src/search.rs](src/search.rs): búsqueda híbrida de texto en diffs cargados y en todo el repositorio (`git grep`), motor de exclusión de archivos/patrones (`ExcludeMatcher`) y lector seguro de vista previa de archivos hasta `2 MB`.
-- [src/theme.rs](src/theme.rs) y [themes/](themes/README.md): paletas **Dark** y **Light**, **Theme Loader JSON** sin dependencias con herencia parcial y claves `syntax_*`, 6 *Creator Themes* integrados (`Tokyo Night`, `Dracula`, `Nord`, `Catppuccin Mocha`, `Gruvbox Dark`, `Catppuccin Latte`), importación/exportación de plantillas `.json` y cromado nativo de ventana en Windows (`#[cfg(windows)]`).
-- [src/i18n.rs](src/i18n.rs): localización sin crates externos (`es`/`en`) con detección automática del idioma del SO (fallback a `en`) y selector manual en Configuración (`AppLanguage::{Auto, Es, En}`).
-- [src/icons.rs](src/icons.rs): constantes de iconografía (`TAG`, `CLOUD_UPLOAD`, `GLOBE`, etc.) y registro de la fuente embebida [assets/codicon.ttf](assets/codicon.ttf) (`@vscode/codicons`, ~149 KB, sin dependencias externas).
+- [src/main.rs](src/main.rs): punto de entrada delgado (`80` líneas): declaraciones de módulos, lectura inicial de idioma/tamaño, verificación de Git instalado y arranque de `eframe::run_native`.
+- [src/app/](src/app/mod.rs): composición global de `GitDiffApp` (`mod.rs`), constantes/enum `MainWorkspaceView` e iconos (`state.rs`), y ciclo `eframe::App` + coordinación de topbar/modales/splash/toast (`runtime.rs`).
+- [src/features/](src/features/mod.rs): módulos de funcionalidad con su propio estado, acciones, vistas/modales y parsers puros.
+- [src/git/](src/git/mod.rs): motor Git modular con ejecución centralizada (`executor.rs`, `GitError`, `CancelToken`, timeouts, redacción de credenciales y `RepoLockManager` por `git-common-dir`), validación de rutas y escritura atómica (`paths.rs`), modelos (`models.rs`), parsers puros (`parsers.rs`) y operaciones por dominio (`status_diff.rs`, `staging.rs`, `commits.rs`, `branches.rs`, `tags.rs`, `remotes.rs`, `stash.rs`, `merge.rs`).
+- [src/jobs/mod.rs](src/jobs/mod.rs): `TaskCoordinator`, `ReadSlot` y `ConcurrencyGate` (cancelación de lecturas obsoletas sin cancelar escrituras, coalescing de `RepoLoad` y seguimiento de acciones por proyecto).
+- [src/persistence/](src/persistence/mod.rs): capa SQLite dividida en `paths.rs`, `settings.rs`, `projects.rs`, `shortcuts.rs`, `migration.rs` y `tests.rs` (esquema `settings`, `projects`, `git_shortcuts` y migración legacy).
+- [src/platform/](src/platform/mod.rs): integraciones de SO aisladas (`dialogs.rs` con `rfd`, `launcher.rs` para editor/explorador y `terminal.rs` para lanzamiento multiplataforma de terminal y `apply_macos_path`).
+- [src/syntax.rs](src/syntax.rs), [src/theme.rs](src/theme.rs), [src/i18n.rs](src/i18n.rs), [src/icons.rs](src/icons.rs) y [src/ui/](src/ui/): tokenizador de sintaxis sin dependencias, temas Dark/Light + JSON Loader (`themes/`), i18n `es`/`en` (`AppLanguage::{Auto, Es, En}`), fuente Codicon embebida ([assets/codicon.ttf](assets/codicon.ttf)) y componentes reutilizables de egui.
+
+### Mapa de funcionalidades para agentes de IA
+
+| Funcionalidad | Estado y coordinación | Vista / Modales | Parsers / Motor puro |
+|---|---|---|---|
+| Arranque / Runtime | [src/main.rs](src/main.rs), [src/app/mod.rs](src/app/mod.rs), [src/app/state.rs](src/app/state.rs) | [src/app/runtime.rs](src/app/runtime.rs) | — |
+| Workspace / Proyectos | [src/features/workspace/mod.rs](src/features/workspace/mod.rs), [actions.rs](src/features/workspace/actions.rs) | [src/features/workspace/view.rs](src/features/workspace/view.rs) | [src/persistence/projects.rs](src/persistence/projects.rs) |
+| Cambios locales / Staging / Discard | [src/features/changes/mod.rs](src/features/changes/mod.rs), [actions.rs](src/features/changes/actions.rs) | [view.rs](src/features/changes/view.rs), [diff_view.rs](src/features/changes/diff_view.rs) | [parser.rs](src/features/changes/parser.rs), [src/git/status_diff.rs](src/git/status_diff.rs), [staging.rs](src/git/staging.rs) |
+| Conflictos / Merge / Rebase | [src/features/conflicts/mod.rs](src/features/conflicts/mod.rs), [actions.rs](src/features/conflicts/actions.rs) | [view.rs](src/features/conflicts/view.rs), [modals.rs](src/features/conflicts/modals.rs) | [parser.rs](src/features/conflicts/parser.rs), [src/git/merge.rs](src/git/merge.rs), [src/git/paths.rs](src/git/paths.rs) |
+| Grafo DAG de commits | [src/features/graph/mod.rs](src/features/graph/mod.rs), [actions.rs](src/features/graph/actions.rs) | [src/features/graph/view.rs](src/features/graph/view.rs) | [layout.rs](src/features/graph/layout.rs), [src/git/commits.rs](src/git/commits.rs) |
+| Búsqueda híbrida y vista previa | [src/features/search/mod.rs](src/features/search/mod.rs), [actions.rs](src/features/search/actions.rs) | [src/features/search/view.rs](src/features/search/view.rs) | [engine.rs](src/features/search/engine.rs), [src/syntax.rs](src/syntax.rs) |
+| Historial / Rollback / Revert / Cherry-pick / Stash | [src/features/history/mod.rs](src/features/history/mod.rs), [actions.rs](src/features/history/actions.rs) | [src/features/history/modals.rs](src/features/history/modals.rs) | [src/git/commits.rs](src/git/commits.rs), [src/git/stash.rs](src/git/stash.rs) |
+| Ramas / Tags / Remotes / Pull / Push | [src/features/branches/mod.rs](src/features/branches/mod.rs), [actions.rs](src/features/branches/actions.rs) | [src/features/branches/modals.rs](src/features/branches/modals.rs) | [branches.rs](src/git/branches.rs), [tags.rs](src/git/tags.rs), [remotes.rs](src/git/remotes.rs) |
+| Configuración y temas | [src/features/settings/mod.rs](src/features/settings/mod.rs), [actions.rs](src/features/settings/actions.rs) | [src/features/settings/modal.rs](src/features/settings/modal.rs) | [src/persistence/settings.rs](src/persistence/settings.rs), [src/theme.rs](src/theme.rs) |
+| Atajos globales de Git | [src/features/shortcuts/mod.rs](src/features/shortcuts/mod.rs), [actions.rs](src/features/shortcuts/actions.rs) | [src/features/shortcuts/modal.rs](src/features/shortcuts/modal.rs) | [src/persistence/shortcuts.rs](src/persistence/shortcuts.rs), [src/platform/terminal.rs](src/platform/terminal.rs) |
+
+### Reglas de dependencia
+
+- `features/*` (views/modals) → `features/*/actions` → `git/`, `persistence/`, `platform/`, `jobs/`.
+- `git/`, `persistence/`, `jobs/` y los `parser.rs` / `layout.rs` / `engine.rs` **no dependen de `egui`/`eframe`**.
+- `git/` **no depende de `rfd`** ni de lanzadores de SO (`platform/dialogs.rs`, `platform/launcher.rs`, `platform/terminal.rs`).
+- Evitar `use super::*;` en código de producción (permitido solo en `#[cfg(test)]`).
+- Visibilidad mínima por defecto (`pub(crate)` solo para contratos internos compartidos).
 
 ## 2. Toolchain y compiladores
 

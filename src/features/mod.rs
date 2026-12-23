@@ -1,0 +1,9 @@
+pub(crate) mod branches;
+pub(crate) mod changes;
+pub(crate) mod conflicts;
+pub(crate) mod graph;
+pub(crate) mod history;
+pub(crate) mod search;
+pub(crate) mod settings;
+pub(crate) mod shortcuts;
+pub(crate) mod workspace;

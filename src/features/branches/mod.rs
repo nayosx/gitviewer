@@ -1,0 +1,197 @@
+pub(crate) mod actions;
+pub(crate) mod modals;
+
+use std::sync::mpsc::{self, Receiver, Sender};
+
+use crate::git::{BranchCatalog, BranchSyncStatus};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BranchModalTab {
+    Local,
+    Remote,
+    Tags,
+    Origins,
+}
+
+pub(crate) struct SwitchBranchConfirmState {
+    pub(crate) target_branch: String,
+    pub(crate) stash_first: bool,
+}
+
+pub(crate) struct MergeBranchConfirmState {
+    pub(crate) source_ref: String,
+    pub(crate) no_ff: bool,
+}
+
+pub(crate) struct PullConfirmState {
+    pub(crate) rebase: bool,
+}
+
+pub(crate) struct PushConfirmState {
+    pub(crate) set_upstream_remote: Option<String>,
+    pub(crate) follow_tags: bool,
+}
+
+pub(crate) struct CreateTagModalState {
+    pub(crate) name: String,
+    pub(crate) target_ref: Option<String>,
+    pub(crate) annotation: String,
+    pub(crate) require_semver: bool,
+    pub(crate) push_after_create: bool,
+    pub(crate) remote_name: String,
+    pub(crate) suggested_tags: (String, String, String),
+}
+
+pub(crate) struct DeleteTagModalState {
+    pub(crate) tag_name: String,
+    pub(crate) remote_name: Option<String>,
+    pub(crate) also_delete_remote: bool,
+}
+
+pub(crate) enum PushTagConfirmState {
+    Single {
+        tag_name: String,
+        remote_name: String,
+    },
+    All {
+        remote_name: String,
+        tag_count: usize,
+    },
+}
+
+pub(crate) struct RemoteFormModalState {
+    pub(crate) editing_name: Option<String>,
+    pub(crate) name: String,
+    pub(crate) fetch_url: String,
+    pub(crate) custom_push_url: bool,
+    pub(crate) push_url: String,
+}
+
+pub(crate) struct DeleteRemoteConfirmState {
+    pub(crate) remote_name: String,
+    pub(crate) fetch_url: String,
+}
+
+pub(crate) struct CreateBranchModalState {
+    pub(crate) name: String,
+    pub(crate) base_ref: Option<String>,
+    pub(crate) track_remote: bool,
+    pub(crate) switch_after_create: bool,
+    pub(crate) stash_first: bool,
+}
+
+pub(crate) enum RenameBranchModalState {
+    Local {
+        old_name: String,
+        new_name: String,
+        upstream_remote: Option<(String, String)>,
+        also_rename_remote: bool,
+    },
+    Remote {
+        remote: String,
+        old_branch: String,
+        new_branch: String,
+    },
+}
+
+pub(crate) enum DeleteBranchModalState {
+    Local {
+        branch: String,
+        upstream_remote: Option<(String, String)>,
+        force: bool,
+        also_delete_remote: bool,
+        unmerged_hint: bool,
+    },
+    Remote {
+        remote: String,
+        branch: String,
+    },
+}
+
+pub(crate) struct BranchListResult {
+    pub(crate) request_id: u64,
+    pub(crate) project_id: i64,
+    pub(crate) catalog: Result<BranchCatalog, String>,
+}
+
+pub(crate) struct BranchActionResult {
+    pub(crate) project_id: i64,
+    pub(crate) success_toast: Option<String>,
+    pub(crate) error: Option<String>,
+    pub(crate) fallback_command: Option<String>,
+    pub(crate) offer_force_delete: Option<(String, Option<(String, String)>, bool)>,
+    pub(crate) refresh_repo: bool,
+    pub(crate) refresh_branches: bool,
+    pub(crate) open_conflict_resolver: bool,
+    pub(crate) target_workspace_notice: bool,
+}
+
+pub(crate) struct BranchState {
+    pub(crate) show_modal: bool,
+    pub(crate) modal_tab: BranchModalTab,
+    pub(crate) search: String,
+    pub(crate) catalog: BranchCatalog,
+    pub(crate) is_loading: bool,
+    pub(crate) error: Option<String>,
+    pub(crate) fallback_cmd: Option<String>,
+    pub(crate) create_branch_modal: Option<CreateBranchModalState>,
+    pub(crate) rename_branch_modal: Option<RenameBranchModalState>,
+    pub(crate) delete_branch_modal: Option<DeleteBranchModalState>,
+    pub(crate) create_tag_modal: Option<CreateTagModalState>,
+    pub(crate) delete_tag_modal: Option<DeleteTagModalState>,
+    pub(crate) confirm_push_tag: Option<PushTagConfirmState>,
+    pub(crate) remote_form_modal: Option<RemoteFormModalState>,
+    pub(crate) confirm_delete_remote: Option<DeleteRemoteConfirmState>,
+    pub(crate) confirm_switch_branch: Option<SwitchBranchConfirmState>,
+    pub(crate) confirm_merge_branch: Option<MergeBranchConfirmState>,
+    pub(crate) confirm_pull: Option<PullConfirmState>,
+    pub(crate) confirm_push: Option<PushConfirmState>,
+    pub(crate) sync: BranchSyncStatus,
+    pub(crate) remote_sync_error: Option<String>,
+    pub(crate) remote_sync_fallback_cmd: Option<String>,
+
+    pub(crate) list_tx: Sender<BranchListResult>,
+    pub(crate) list_rx: Receiver<BranchListResult>,
+    pub(crate) next_list_req_id: u64,
+    pub(crate) active_list_req_id: Option<u64>,
+
+    pub(crate) action_tx: Sender<(u64, BranchActionResult)>,
+    pub(crate) action_rx: Receiver<(u64, BranchActionResult)>,
+}
+
+impl BranchState {
+    pub(crate) fn new() -> Self {
+        let (list_tx, list_rx) = mpsc::channel();
+        let (action_tx, action_rx) = mpsc::channel();
+        Self {
+            show_modal: false,
+            modal_tab: BranchModalTab::Local,
+            search: String::new(),
+            catalog: BranchCatalog::default(),
+            is_loading: false,
+            error: None,
+            fallback_cmd: None,
+            create_branch_modal: None,
+            rename_branch_modal: None,
+            delete_branch_modal: None,
+            create_tag_modal: None,
+            delete_tag_modal: None,
+            confirm_push_tag: None,
+            remote_form_modal: None,
+            confirm_delete_remote: None,
+            confirm_switch_branch: None,
+            confirm_merge_branch: None,
+            confirm_pull: None,
+            confirm_push: None,
+            sync: BranchSyncStatus::default(),
+            remote_sync_error: None,
+            remote_sync_fallback_cmd: None,
+            list_tx,
+            list_rx,
+            next_list_req_id: 0,
+            active_list_req_id: None,
+            action_tx,
+            action_rx,
+        }
+    }
+}

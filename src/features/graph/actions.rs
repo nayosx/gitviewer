@@ -1,0 +1,238 @@
+use eframe::egui;
+
+use crate::app::{GitDiffApp, MainWorkspaceView};
+use crate::features::branches::{
+    CreateBranchModalState, DeleteTagModalState, MergeBranchConfirmState, PushTagConfirmState,
+    SwitchBranchConfirmState,
+};
+use crate::features::graph::{GraphLayout, GraphLoadResult, GraphViewAction, layout};
+use crate::features::history::{
+    CherryPickConfirmState, RevertConfirmState, RollbackConfirmState, RollbackRemoteResult,
+};
+use crate::git;
+use crate::i18n::t;
+use crate::jobs::ReadSlot;
+
+impl GitDiffApp {
+    pub(crate) fn spawn_graph_load(&mut self, ctx: &egui::Context) {
+        let Some((project_id, repo_path)) = self
+            .selected_project()
+            .map(|p| (p.record.id, p.record.path.clone()))
+        else {
+            return;
+        };
+
+        let (request_id, cancel) = self.task_coord.begin_read(ReadSlot::GraphLoad, project_id);
+        self.graph.next_req_id = request_id;
+        self.graph.active_req_id = Some(request_id);
+        self.graph.is_loading = true;
+        self.graph.error = None;
+
+        let scope = self.graph.scope;
+        let limit = self.graph.limit.clamp(40, 1000);
+        let tx = self.graph.tx.clone();
+        let ctx_clone = ctx.clone();
+        let gate = self.task_coord.read_gate();
+
+        std::thread::spawn(move || {
+            let _permit = gate.acquire();
+            if cancel.is_cancelled() {
+                return;
+            }
+            let res = match git::get_commit_graph_log(&repo_path, scope, limit) {
+                Ok((commits, has_more)) => {
+                    let layout = layout::compute_graph_layout(&commits);
+                    GraphLoadResult {
+                        request_id,
+                        project_id,
+                        commits,
+                        layout,
+                        has_more,
+                        error: None,
+                    }
+                }
+                Err(e) => GraphLoadResult {
+                    request_id,
+                    project_id,
+                    commits: Vec::new(),
+                    layout: GraphLayout::default(),
+                    has_more: false,
+                    error: Some(e),
+                },
+            };
+            if cancel.is_cancelled() {
+                return;
+            }
+            let _ = tx.send(res);
+            ctx_clone.request_repaint();
+        });
+    }
+
+    pub(crate) fn drain_graph_loads(&mut self) {
+        while let Ok(res) = self.graph.rx.try_recv() {
+            if !self.task_coord.is_read_current(
+                ReadSlot::GraphLoad,
+                res.request_id,
+                self.workspace.selected_project_id,
+                res.project_id,
+            ) {
+                continue;
+            }
+            self.task_coord
+                .complete_read(ReadSlot::GraphLoad, res.request_id);
+            self.graph.is_loading = false;
+            self.graph.error = res.error;
+            if self.graph.error.is_none() {
+                self.graph.commits = res.commits;
+                self.graph.layout = res.layout;
+                self.graph.has_more = res.has_more;
+                if self
+                    .graph
+                    .selected_hash
+                    .as_deref()
+                    .is_none_or(|h| !self.graph.commits.iter().any(|c| c.full_hash == h))
+                {
+                    self.graph.selected_hash = self
+                        .graph
+                        .commits
+                        .iter()
+                        .find(|c| c.is_head)
+                        .or_else(|| self.graph.commits.first())
+                        .map(|c| c.full_hash.clone());
+                }
+            }
+        }
+    }
+
+    pub(crate) fn handle_graph_view_action(
+        &mut self,
+        ctx: &egui::Context,
+        action: GraphViewAction,
+    ) {
+        match action {
+            GraphViewAction::BackToChanges => {
+                self.active_view = MainWorkspaceView::Changes;
+            }
+            GraphViewAction::ChangeScope(scope) => {
+                self.graph.scope = scope;
+                self.graph.limit = 120;
+                self.spawn_graph_load(ctx);
+            }
+            GraphViewAction::Refresh => {
+                self.spawn_graph_load(ctx);
+            }
+            GraphViewAction::LoadMore => {
+                self.graph.limit = (self.graph.limit + 120).min(1000);
+                self.spawn_graph_load(ctx);
+            }
+            GraphViewAction::OpenCommitDetail(commit) => {
+                self.open_commit_detail(ctx, commit);
+            }
+            GraphViewAction::SwitchBranch(target_branch) => {
+                if self.changes.working_files.is_empty() {
+                    self.spawn_switch_branch(ctx, target_branch, false);
+                } else {
+                    self.branches.confirm_switch_branch = Some(SwitchBranchConfirmState {
+                        target_branch,
+                        stash_first: true,
+                    });
+                }
+            }
+            GraphViewAction::MergeRef(source_ref) => {
+                self.branches.confirm_merge_branch = Some(MergeBranchConfirmState {
+                    source_ref,
+                    no_ff: false,
+                });
+            }
+            GraphViewAction::CreateBranchAt {
+                base_ref,
+                suggested_name,
+                track_remote,
+            } => {
+                self.branches.create_branch_modal = Some(CreateBranchModalState {
+                    name: suggested_name,
+                    base_ref: Some(base_ref),
+                    track_remote,
+                    switch_after_create: true,
+                    stash_first: !self.changes.working_files.is_empty(),
+                });
+            }
+            GraphViewAction::CreateTagAt { target_ref } => {
+                self.open_create_tag_modal(ctx, Some(target_ref));
+            }
+            GraphViewAction::PushTag(tag_name) => {
+                let remote_name = self
+                    .default_remote_name()
+                    .unwrap_or_else(|| "origin".to_string());
+                self.branches.confirm_push_tag = Some(PushTagConfirmState::Single {
+                    tag_name,
+                    remote_name,
+                });
+            }
+            GraphViewAction::DeleteTag(tag_name) => {
+                self.branches.delete_tag_modal = Some(DeleteTagModalState {
+                    tag_name,
+                    remote_name: self.default_remote_name(),
+                    also_delete_remote: false,
+                });
+            }
+            GraphViewAction::RollbackTo { commit, mode } => {
+                let full_hash = commit.full_hash.clone();
+                self.history.confirm_rollback = Some(RollbackConfirmState {
+                    commit,
+                    mode,
+                    stash_first: !self.changes.working_files.is_empty(),
+                    on_remote: Vec::new(),
+                });
+                if let Some((project_id, repo_path)) = self
+                    .selected_project()
+                    .map(|p| (p.record.id, p.record.path.clone()))
+                {
+                    let (request_id, cancel) = self
+                        .task_coord
+                        .begin_read(ReadSlot::RollbackRemoteCheck, project_id);
+                    let tx = self.history.rollback_remote_tx.clone();
+                    let ctx_clone = ctx.clone();
+                    let gate = self.task_coord.read_gate();
+                    std::thread::spawn(move || {
+                        let _permit = gate.acquire();
+                        if cancel.is_cancelled() {
+                            return;
+                        }
+                        let on_remote =
+                            git::remote_branches_containing_commit(&repo_path, &full_hash);
+                        if cancel.is_cancelled() {
+                            return;
+                        }
+                        let _ = tx.send(RollbackRemoteResult {
+                            request_id,
+                            project_id,
+                            full_hash,
+                            on_remote,
+                        });
+                        ctx_clone.request_repaint();
+                    });
+                }
+            }
+            GraphViewAction::RevertCommit(commit) => {
+                self.history.confirm_revert = Some(RevertConfirmState {
+                    commit,
+                    stash_first: !self.changes.working_files.is_empty(),
+                });
+            }
+            GraphViewAction::CherryPickCommit(commit) => {
+                self.history.confirm_cherry_pick = Some(CherryPickConfirmState {
+                    commit,
+                    stash_first: !self.changes.working_files.is_empty(),
+                });
+            }
+            GraphViewAction::CopyHash(hash) => {
+                ctx.copy_text(hash);
+                self.show_toast(t(
+                    "Hash copiado al portapapeles",
+                    "Hash copied to clipboard",
+                ));
+            }
+        }
+    }
+}

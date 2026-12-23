@@ -7,8 +7,8 @@ use std::sync::RwLock;
 use eframe::egui;
 use eframe::egui::{Color32, CornerRadius, Shadow, Stroke};
 
-use crate::db::ThemeMode;
 use crate::i18n::{self, t};
+use crate::persistence::ThemeMode;
 use crate::ui::tokens;
 
 const MAX_THEME_FILE_BYTES: usize = 256 * 1024;

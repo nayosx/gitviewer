@@ -1,8 +1,8 @@
 use eframe::egui::text::LayoutJob;
 use eframe::egui::{Color32, FontId, TextFormat};
 
-use crate::diff_view::SearchHighlight;
-use crate::search::find_match_ranges;
+use crate::features::changes::diff_view::SearchHighlight;
+use crate::features::search::engine::find_match_ranges;
 use crate::theme::ThemePalette;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

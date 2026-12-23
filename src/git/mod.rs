@@ -1,0 +1,63 @@
+pub(crate) mod branches;
+pub(crate) mod commits;
+pub(crate) mod executor;
+pub(crate) mod merge;
+pub(crate) mod models;
+pub(crate) mod parsers;
+pub(crate) mod paths;
+pub(crate) mod remotes;
+pub(crate) mod runner;
+pub(crate) mod staging;
+pub(crate) mod stash;
+pub(crate) mod status_diff;
+pub(crate) mod tags;
+#[cfg(test)]
+mod tests;
+
+pub(crate) use branches::{
+    create_local_branch, delete_local_and_remote_branch, delete_local_branch, delete_remote_branch,
+    fetch_remote_prune, list_branch_catalog, load_repo_branch_summary, pull_current_branch,
+    push_current_branch_with_options, rename_branch_with_remote, rename_local_branch,
+    rename_remote_branch_only, switch_branch,
+};
+#[cfg(test)]
+pub(crate) use branches::{get_branch_sync_status, get_current_branch, list_local_branches};
+#[cfg(test)]
+pub(crate) use commits::commit_staged;
+pub(crate) use commits::{
+    cherry_pick_commit, commit_staged_with_options, get_commit_details, get_commit_graph_log,
+    get_commit_log, get_last_commit_message, remote_branches_containing_commit, revert_commit,
+    rollback_to_commit,
+};
+pub(crate) use merge::{
+    abort_merge_operation, continue_merge_operation, get_repo_merge_state, merge_branch,
+    resolve_delete_modify_conflict, resolve_file_write_and_stage_checked,
+};
+pub(crate) use models::{
+    BranchCatalog, BranchSyncStatus, CherryPickOutcome, CommitDetails, ConflictResolveError,
+    DeleteModifyResolution, GraphBranchScope, LogCommit, MergeOperationKind, MergeOutcome,
+    PullOutcome, RemoteActionError, RemoteEntry, RepoMergeState, ResetMode, StashEntry,
+    UntrackedFile, WorkingDiff, WorkingFile,
+};
+pub(crate) use parsers::{
+    build_fetch_prune_command, build_pull_command, build_push_all_tags_command,
+    build_push_command_with_options, build_push_tag_command, build_remote_delete_command,
+    build_remote_delete_tag_command, build_remote_rename_command, is_unmerged_delete_error,
+    parse_semver_tag, parse_upstream_remote, suggest_next_semver_tags,
+};
+pub(crate) use remotes::{
+    add_remote, remove_remote, update_remote, validate_remote_name, validate_remote_url,
+};
+pub(crate) use runner::check_git_installed;
+#[cfg(test)]
+pub(crate) use runner::run_git;
+pub(crate) use staging::{
+    discard_file_changes, stage_all, stage_file, stage_files, unstage_all, unstage_file,
+};
+pub(crate) use stash::{apply_stash, create_manual_stash, drop_stash, list_stashes};
+#[cfg(test)]
+pub(crate) use status_diff::get_file_diff;
+#[cfg(test)]
+pub(crate) use status_diff::get_working_diff;
+pub(crate) use status_diff::{get_working_diff_with_cancel, validate_single_repo};
+pub(crate) use tags::{create_tag, delete_local_tag, delete_remote_tag, push_all_tags, push_tag};

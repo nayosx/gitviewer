@@ -1,0 +1,427 @@
+use std::collections::HashMap;
+
+use crate::git::executor::{GitCommandSpec, GitExecutor, GitOpKind, lock_repo_write};
+use crate::git::merge::get_repo_merge_state;
+use crate::git::models::{
+    CherryPickOutcome, CommitDetails, CommitFileChange, GraphBranchScope, LogCommit,
+    MergeOperationKind, ResetMode,
+};
+use crate::git::parsers::{
+    parse_commit_log_output, parse_commit_log_output_with_head, parse_porcelain_z,
+};
+use crate::git::runner::run_git;
+use crate::git::stash::stash_working_tree;
+use crate::git::status_diff::has_head_checked;
+use crate::i18n::{self, t};
+
+pub fn get_last_commit_message(repo_path: &str) -> Result<String, String> {
+    if !has_head_checked(repo_path)? {
+        return Err("No existe un commit previo para enmendar.".to_string());
+    }
+    let msg = run_git(repo_path, &["log", "-1", "--format=%B"])?;
+    Ok(msg.trim_end_matches(['\r', '\n']).to_string())
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn commit_staged(repo_path: &str, message: &str) -> Result<String, String> {
+    commit_staged_with_options(repo_path, message, false)
+}
+
+pub fn commit_staged_with_options(
+    repo_path: &str,
+    message: &str,
+    amend: bool,
+) -> Result<String, String> {
+    let trimmed = message.trim();
+    if trimmed.is_empty() {
+        return Err("Escribe un mensaje de commit antes de confirmar.".to_string());
+    }
+    let _guard = lock_repo_write(repo_path);
+    if amend && !has_head_checked(repo_path)? {
+        return Err("No existe un commit previo para enmendar.".to_string());
+    }
+
+    let args: &[&str] = if amend {
+        &["commit", "--amend", "-F", "-"]
+    } else {
+        &["commit", "-F", "-"]
+    };
+    let spec = GitCommandSpec::new(GitOpKind::Write)
+        .in_repo(repo_path)
+        .args(args.iter().copied())
+        .stdin_bytes(trimmed.as_bytes().to_vec());
+
+    let output = GitExecutor.run(&spec).map_err(|e| e.to_string())?;
+    let summary = output
+        .stdout
+        .trim()
+        .lines()
+        .next()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Commit creado")
+        .to_string();
+    Ok(summary)
+}
+
+pub fn get_commit_log(
+    repo_path: &str,
+    skip: usize,
+    limit: usize,
+) -> Result<(Vec<LogCommit>, bool), String> {
+    if !has_head_checked(repo_path)? {
+        return Ok((Vec::new(), false));
+    }
+
+    let limit = limit.clamp(1, 200);
+    let skip_arg = format!("--skip={skip}");
+    let limit_arg = format!("{}", limit + 1);
+    let out = run_git(
+        repo_path,
+        &[
+            "log",
+            &skip_arg,
+            "-n",
+            &limit_arg,
+            "--date=format:%Y-%m-%d %H:%M",
+            "--format=%H%x1f%h%x1f%s%x1f%b%x1f%an%x1f%ae%x1f%ar%x1f%ad%x1f%D%x1f%P%x1e",
+        ],
+    )?;
+
+    Ok(parse_commit_log_output(&out, skip, limit))
+}
+
+pub fn get_commit_graph_log(
+    repo_path: &str,
+    scope: GraphBranchScope,
+    limit: usize,
+) -> Result<(Vec<LogCommit>, bool), String> {
+    if !has_head_checked(repo_path)? {
+        return Ok((Vec::new(), false));
+    }
+
+    let head_hash = run_git(repo_path, &["rev-parse", "HEAD"])
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    let limit = limit.clamp(1, 1000);
+    let limit_arg = format!("{}", limit + 1);
+    let mut args: Vec<&str> = vec!["log", "--topo-order", "--decorate=full"];
+    match scope {
+        GraphBranchScope::All => args.push("--all"),
+        GraphBranchScope::LocalOnly => {
+            args.push("--branches");
+            args.push("--tags");
+        }
+        GraphBranchScope::CurrentOnly => {}
+    }
+    args.extend([
+        "-n",
+        &limit_arg,
+        "--date=format:%Y-%m-%d %H:%M",
+        "--format=%H%x1f%h%x1f%s%x1f%b%x1f%an%x1f%ae%x1f%ar%x1f%ad%x1f%D%x1f%P%x1e",
+    ]);
+
+    let out = run_git(repo_path, &args)?;
+    Ok(parse_commit_log_output_with_head(
+        &out,
+        0,
+        limit,
+        head_hash.as_deref(),
+        false,
+    ))
+}
+
+pub fn get_commit_details(repo_path: &str, full_hash: &str) -> Result<CommitDetails, String> {
+    let name_status_out = run_git(
+        repo_path,
+        &[
+            "-c",
+            "core.quotepath=false",
+            "diff-tree",
+            "--no-commit-id",
+            "--name-status",
+            "-r",
+            "--root",
+            "--first-parent",
+            "-m",
+            full_hash,
+        ],
+    )?;
+
+    let numstat_out = run_git(
+        repo_path,
+        &[
+            "-c",
+            "core.quotepath=false",
+            "diff-tree",
+            "--no-commit-id",
+            "--numstat",
+            "-r",
+            "--root",
+            "--first-parent",
+            "-m",
+            full_hash,
+        ],
+    )?;
+
+    let mut stats_by_path: HashMap<String, (Option<usize>, Option<usize>)> = HashMap::new();
+    for line in numstat_out.lines() {
+        let mut parts = line.splitn(3, '\t');
+        let Some(add_s) = parts.next() else {
+            continue;
+        };
+        let Some(del_s) = parts.next() else {
+            continue;
+        };
+        let Some(path_s) = parts.next() else {
+            continue;
+        };
+        let adds = add_s.trim().parse::<usize>().ok();
+        let dels = del_s.trim().parse::<usize>().ok();
+        stats_by_path.insert(path_s.trim().to_string(), (adds, dels));
+    }
+
+    let mut files = Vec::new();
+    for line in name_status_out.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let cols: Vec<&str> = trimmed.split('\t').collect();
+        if cols.len() < 2 {
+            continue;
+        }
+        let raw_status = cols[0].trim();
+        let status = raw_status
+            .chars()
+            .next()
+            .map(|c| c.to_string())
+            .unwrap_or_else(|| "M".to_string());
+        let path = if (status == "R" || status == "C") && cols.len() >= 3 {
+            cols[2].trim().to_string()
+        } else {
+            cols[1].trim().to_string()
+        };
+
+        let (additions, deletions) = stats_by_path.get(&path).copied().unwrap_or((None, None));
+        files.push(CommitFileChange {
+            status,
+            path,
+            additions,
+            deletions,
+        });
+    }
+
+    let diff_raw = run_git(
+        repo_path,
+        &[
+            "-c",
+            "core.quotepath=false",
+            "show",
+            "--format=",
+            "--first-parent",
+            "-m",
+            full_hash,
+        ],
+    )?;
+
+    let (on_remote_branches, remote_check_error) =
+        match try_remote_branches_containing_commit(repo_path, full_hash) {
+            Ok(list) => (list, None),
+            Err(e) => (Vec::new(), Some(e)),
+        };
+
+    Ok(CommitDetails {
+        files,
+        diff_raw,
+        on_remote_branches,
+        remote_check_error,
+    })
+}
+
+pub fn try_remote_branches_containing_commit(
+    repo_path: &str,
+    full_hash: &str,
+) -> Result<Vec<String>, String> {
+    let remote_out = run_git(repo_path, &["branch", "-r", "--contains", full_hash])?;
+    Ok(remote_out
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.contains("->"))
+        .map(str::to_string)
+        .collect())
+}
+
+pub fn remote_branches_containing_commit(repo_path: &str, full_hash: &str) -> Vec<String> {
+    try_remote_branches_containing_commit(repo_path, full_hash).unwrap_or_default()
+}
+
+pub fn rollback_to_commit(
+    repo_path: &str,
+    target_hash: &str,
+    short_hash: &str,
+    mode: ResetMode,
+    stash_first: bool,
+) -> Result<String, String> {
+    let _guard = lock_repo_write(repo_path);
+    let stashed = if stash_first {
+        let label = format!("Respaldo antes de rollback -> {short_hash}");
+        stash_working_tree(repo_path, &label)?
+    } else {
+        false
+    };
+
+    run_git(repo_path, &["reset", mode.flag(), target_hash])?;
+
+    if stashed {
+        Ok(format!(
+            "Rollback ({}) a {short_hash}. Tus cambios previos quedaron guardados en Respaldos (Stash).",
+            mode.label()
+        ))
+    } else {
+        Ok(format!("Rollback ({}) a {short_hash}.", mode.label()))
+    }
+}
+
+pub fn revert_commit(
+    repo_path: &str,
+    target_hash: &str,
+    short_hash: &str,
+    is_merge: bool,
+    stash_first: bool,
+) -> Result<String, String> {
+    let _guard = lock_repo_write(repo_path);
+    let stashed = if stash_first {
+        let label = format!("Respaldo antes de revert -> {short_hash}");
+        stash_working_tree(repo_path, &label)?
+    } else {
+        false
+    };
+
+    let res = if is_merge {
+        run_git(repo_path, &["revert", "--no-edit", "-m", "1", target_hash])
+    } else {
+        run_git(repo_path, &["revert", "--no-edit", target_hash])
+    };
+
+    if let Err(err) = res {
+        return match run_git(repo_path, &["revert", "--abort"]) {
+            Ok(_) => Err(if i18n::is_es() {
+                format!(
+                    "No se pudo revertir {short_hash} automáticamente (se abortó para mantener el repo limpio): {err}"
+                )
+            } else {
+                format!(
+                    "Could not revert {short_hash} automatically (aborted to keep the repo clean): {err}"
+                )
+            }),
+            Err(abort_err) => Err(if i18n::is_es() {
+                format!(
+                    "No se pudo revertir {short_hash} automáticamente y además falló 'git revert --abort' ({abort_err}): {err}"
+                )
+            } else {
+                format!(
+                    "Could not revert {short_hash} automatically and 'git revert --abort' also failed ({abort_err}): {err}"
+                )
+            }),
+        };
+    }
+
+    if stashed {
+        Ok(if i18n::is_es() {
+            format!(
+                "Commit {short_hash} revertido. Tus cambios previos quedaron guardados en Respaldos (Stash)."
+            )
+        } else {
+            format!("Commit {short_hash} reverted. Your previous changes were saved to Stash.")
+        })
+    } else {
+        Ok(if i18n::is_es() {
+            format!("Commit {short_hash} revertido con un nuevo commit.")
+        } else {
+            format!("Commit {short_hash} reverted with a new commit.")
+        })
+    }
+}
+
+pub fn cherry_pick_commit(
+    repo_path: &str,
+    target_hash: &str,
+    short_hash: &str,
+    is_merge: bool,
+    stash_first: bool,
+) -> Result<CherryPickOutcome, String> {
+    let target = target_hash.trim();
+    if target.is_empty() || target.starts_with('-') {
+        return Err(t(
+            "Hash de commit inválido para cherry-pick.",
+            "Invalid commit hash for cherry-pick.",
+        )
+        .to_string());
+    }
+    let _guard = lock_repo_write(repo_path);
+
+    let stashed = if stash_first {
+        let label = format!("Respaldo antes de cherry-pick -> {short_hash}");
+        stash_working_tree(repo_path, &label)?
+    } else {
+        false
+    };
+
+    let res = if is_merge {
+        run_git(repo_path, &["cherry-pick", "-m", "1", target])
+    } else {
+        run_git(repo_path, &["cherry-pick", target])
+    };
+
+    match res {
+        Ok(_) => {
+            let message = if stashed {
+                if i18n::is_es() {
+                    format!(
+                        "Cherry-pick de {short_hash} aplicado. Tus cambios previos quedaron en Respaldos (Stash)."
+                    )
+                } else {
+                    format!(
+                        "Cherry-picked {short_hash}. Your previous changes were saved to Stash."
+                    )
+                }
+            } else if i18n::is_es() {
+                format!("Cherry-pick de {short_hash} aplicado.")
+            } else {
+                format!("Cherry-picked commit {short_hash}.")
+            };
+            Ok(CherryPickOutcome::Applied { message })
+        }
+        Err(err) => {
+            let status_out = run_git(
+                repo_path,
+                &[
+                    "-c",
+                    "core.quotepath=false",
+                    "status",
+                    "--porcelain",
+                    "-uall",
+                    "-z",
+                ],
+            )
+            .unwrap_or_default();
+            let files = parse_porcelain_z(&status_out);
+            let state = get_repo_merge_state(repo_path, &files);
+            if state.operation == Some(MergeOperationKind::CherryPick)
+                || !state.conflicted_files.is_empty()
+            {
+                let n = state.conflicted_files.len();
+                let message = if i18n::is_es() {
+                    format!("Cherry-pick de {short_hash} con {n} archivo(s) en conflicto.")
+                } else {
+                    format!("Cherry-pick of {short_hash} has {n} conflicted file(s).")
+                };
+                return Ok(CherryPickOutcome::Conflicts { message });
+            }
+            Err(err)
+        }
+    }
+}
