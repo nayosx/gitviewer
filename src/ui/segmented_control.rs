@@ -11,7 +11,7 @@ pub fn segmented<T: Copy + PartialEq, Label: Into<eframe::egui::WidgetText>>(
     Frame::NONE
         .fill(ui.visuals().faint_bg_color)
         .stroke(ui.visuals().widgets.inactive.bg_stroke)
-        .corner_radius(tokens::CARD_RADIUS)
+        .corner_radius(tokens::CONTROL_RADIUS)
         .inner_margin(Margin::same(2))
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.x = 2.0;

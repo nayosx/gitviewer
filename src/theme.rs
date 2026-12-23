@@ -61,9 +61,11 @@ pub struct ThemePalette {
     pub diff_del_bg: Color32,
     pub diff_del_fg: Color32,
     pub diff_del_inline: Color32,
+    pub diff_del_bar: Color32,
     pub diff_add_bg: Color32,
     pub diff_add_fg: Color32,
     pub diff_add_inline: Color32,
+    pub diff_add_bar: Color32,
     pub diff_hunk_bg: Color32,
     pub diff_hunk_fg: Color32,
     pub diff_empty_bg: Color32,
@@ -97,16 +99,29 @@ pub struct ThemePalette {
 
 impl ThemePalette {
     pub fn graph_lane(&self, index: usize) -> Color32 {
-        let colors = [
-            self.accent_blue,
-            self.status_added,
-            self.status_modified,
-            self.status_renamed,
-            self.status_deleted,
-            self.syntax_type,
-            self.syntax_function,
-            self.syntax_number,
-        ];
+        let colors = if self.canvas_bg.r() > 180 {
+            // WCAG 1.4.11 light branch-lane palette (≥ 3.0:1 on #FFFFFF and #EDEDF9)
+            [
+                Color32::from_rgb(59, 130, 246),  // Main / HEAD (#3B82F6)
+                Color32::from_rgb(13, 148, 136),  // Feature A / Teal (#0D9488)
+                Color32::from_rgb(168, 85, 247),  // Feature B / Purple (#A855F7)
+                Color32::from_rgb(234, 88, 12),   // Bugfix / Orange (#EA580C)
+                Color32::from_rgb(22, 152, 72),   // Release / Emerald (#169848)
+                Color32::from_rgb(100, 116, 139), // Stash / Slate (#64748B)
+                Color32::from_rgb(239, 68, 68),   // Revert / Coral (#EF4444)
+            ]
+        } else {
+            // WCAG AA+ dark branch-lane palette
+            [
+                Color32::from_rgb(96, 165, 250),  // Main / HEAD (#60A5FA)
+                Color32::from_rgb(45, 212, 191),  // Feature A / Mint (#2DD4BF)
+                Color32::from_rgb(192, 132, 252), // Feature B / Lavender (#C084FC)
+                Color32::from_rgb(251, 191, 36),  // Bugfix / Amber (#FBBF24)
+                Color32::from_rgb(74, 222, 128),  // Release / Tag (#4ADE80)
+                Color32::from_rgb(148, 163, 184), // Stash / Local (#94A3B8)
+                Color32::from_rgb(248, 113, 113), // Revert / Hotfix (#F87171)
+            ]
+        };
         colors[index % colors.len()]
     }
 
@@ -173,86 +188,88 @@ fn base_palette(mode: ThemeMode) -> ThemePalette {
         return inherited_palette(mode);
     }
 
-    // Snow Silver palette for the built-in Light theme.
+    // Modern Technical Minimalism palette for the built-in Light theme.
     ThemePalette {
-        card_bg: Color32::from_rgb(241, 241, 241),
-        card_selected_bg: Color32::from_rgb(228, 238, 248),
-        card_header_bg: Color32::from_rgb(240, 240, 240),
-        toolbar_bg: Color32::from_rgb(237, 237, 237),
-        window_header_bg: Color32::from_rgb(237, 237, 237),
-        card_border: Color32::from_rgb(215, 215, 215),
-        card_selected_border: Color32::from_rgb(57, 123, 196),
+        card_bg: Color32::from_rgb(243, 243, 254),
+        card_selected_bg: Color32::from_rgb(228, 235, 255),
+        card_header_bg: Color32::from_rgb(237, 237, 249),
+        toolbar_bg: Color32::from_rgb(250, 248, 255),
+        window_header_bg: Color32::from_rgb(243, 243, 254),
+        card_border: Color32::from_rgb(195, 198, 215),
+        card_selected_border: Color32::from_rgb(0, 74, 198),
         diff_card_bg: Color32::from_rgb(255, 255, 255),
-        canvas_bg: Color32::from_rgb(237, 237, 237),
+        canvas_bg: Color32::from_rgb(250, 248, 255),
         graph_surface_bg: Color32::WHITE,
-        graph_row_alt_bg: Color32::from_rgb(250, 250, 250),
+        graph_row_alt_bg: Color32::from_rgb(250, 248, 255),
         file_preview_bg: Color32::WHITE,
-        sub_box_bg: Color32::from_rgb(242, 242, 242),
-        text_muted: Color32::from_rgb(100, 100, 100),
+        sub_box_bg: Color32::from_rgb(237, 237, 249),
+        text_muted: Color32::from_rgb(67, 70, 85),
         disabled_text_target_bg: Color32::WHITE,
-        accent_blue: Color32::from_rgb(57, 123, 196),
-        button_pressed_bg: Color32::from_rgb(225, 225, 225),
-        badge_local_bg: Color32::from_rgb(242, 242, 242),
-        badge_local_fg: Color32::from_rgb(37, 37, 37),
-        staged_badge_bg: Color32::from_rgb(225, 240, 226),
-        staged_badge_fg: Color32::from_rgb(34, 107, 53),
-        ref_remote_bg: Color32::from_rgb(242, 242, 242),
-        ref_local_bg: Color32::from_rgb(241, 241, 241),
-        ref_fg: Color32::from_rgb(37, 37, 37),
-        warn_box_bg: Color32::from_rgb(248, 244, 232),
-        warn_box_border: Color32::from_rgb(150, 101, 0),
-        warn_box_fg: Color32::from_rgb(150, 101, 0),
-        error_fg: Color32::from_rgb(191, 48, 48),
-        success_fg: Color32::from_rgb(40, 125, 60),
-        star_active: Color32::from_rgb(150, 101, 0),
-        star_inactive: Color32::from_rgb(146, 146, 146),
-        status_added: Color32::from_rgb(34, 107, 53),
-        status_deleted: Color32::from_rgb(165, 38, 48),
-        status_renamed: Color32::from_rgb(57, 123, 196),
-        status_modified: Color32::from_rgb(150, 101, 0),
-        commit_btn_enabled: Color32::from_rgb(57, 123, 196),
-        commit_btn_disabled: Color32::from_rgb(242, 242, 242),
+        accent_blue: Color32::from_rgb(0, 74, 198),
+        button_pressed_bg: Color32::from_rgb(225, 226, 237),
+        badge_local_bg: Color32::from_rgb(237, 237, 249),
+        badge_local_fg: Color32::from_rgb(57, 76, 132),
+        staged_badge_bg: Color32::from_rgb(236, 253, 243),
+        staged_badge_fg: Color32::from_rgb(22, 101, 52),
+        ref_remote_bg: Color32::from_rgb(228, 235, 255),
+        ref_local_bg: Color32::from_rgb(237, 237, 249),
+        ref_fg: Color32::from_rgb(25, 27, 35),
+        warn_box_bg: Color32::from_rgb(255, 237, 230),
+        warn_box_border: Color32::from_rgb(148, 55, 0),
+        warn_box_fg: Color32::from_rgb(148, 55, 0),
+        error_fg: Color32::from_rgb(186, 26, 26),
+        success_fg: Color32::from_rgb(22, 101, 52),
+        star_active: Color32::from_rgb(148, 55, 0),
+        star_inactive: Color32::from_rgb(115, 118, 134),
+        status_added: Color32::from_rgb(22, 101, 52),
+        status_deleted: Color32::from_rgb(153, 27, 27),
+        status_renamed: Color32::from_rgb(73, 92, 149),
+        status_modified: Color32::from_rgb(148, 55, 0),
+        commit_btn_enabled: Color32::from_rgb(0, 74, 198),
+        commit_btn_disabled: Color32::from_rgb(231, 231, 243),
         commit_btn_fg: Color32::WHITE,
-        toast_bg: Color32::from_rgb(40, 125, 60),
-        line_num_fg: Color32::from_rgb(146, 146, 146),
-        divider: Color32::from_rgb(225, 225, 225),
-        search_match_bg: Color32::from_rgb(228, 238, 248),
-        search_match_fg: Color32::from_rgb(37, 37, 37),
-        diff_del_bg: Color32::from_rgb(248, 234, 234),
-        diff_del_fg: Color32::from_rgb(165, 38, 48),
-        diff_del_inline: Color32::from_rgb(239, 218, 218),
-        diff_add_bg: Color32::from_rgb(241, 247, 241),
-        diff_add_fg: Color32::from_rgb(34, 107, 53),
-        diff_add_inline: Color32::from_rgb(216, 233, 218),
-        diff_hunk_bg: Color32::from_rgb(247, 247, 247),
-        diff_hunk_fg: Color32::from_rgb(57, 123, 196),
-        diff_empty_bg: Color32::from_rgb(250, 250, 250),
-        diff_empty_fg: Color32::from_rgb(146, 146, 146),
-        diff_ctx_fg: Color32::from_rgb(37, 37, 37),
-        conflict_dim_fg: Color32::from_rgb(100, 100, 100),
-        conflict_dim_bg: Color32::from_rgb(242, 242, 242),
-        conflict_resolved_bg: Color32::from_rgb(241, 247, 241),
-        conflict_resolved_border: Color32::from_rgb(40, 125, 60),
-        conflict_resolved_fg: Color32::from_rgb(34, 107, 53),
-        conflict_current_bg: Color32::from_rgb(228, 238, 248),
-        conflict_current_fg: Color32::from_rgb(37, 37, 37),
-        conflict_current_border: Color32::from_rgb(57, 123, 196),
-        conflict_current_hover_bg: Color32::from_rgb(238, 244, 250),
-        conflict_current_hover_border: Color32::from_rgb(57, 123, 196),
-        conflict_incoming_bg: Color32::from_rgb(225, 240, 226),
-        conflict_incoming_fg: Color32::from_rgb(34, 107, 53),
-        conflict_incoming_border: Color32::from_rgb(40, 125, 60),
-        conflict_incoming_hover_bg: Color32::from_rgb(240, 247, 241),
-        conflict_incoming_hover_border: Color32::from_rgb(40, 125, 60),
-        conflict_base_bg: Color32::from_rgb(242, 242, 242),
-        conflict_base_fg: Color32::from_rgb(100, 100, 100),
-        syntax_keyword: Color32::from_rgb(191, 48, 48),
-        syntax_string: Color32::from_rgb(34, 107, 53),
-        syntax_comment: Color32::from_rgb(100, 100, 100),
-        syntax_number: Color32::from_rgb(57, 123, 196),
-        syntax_type: Color32::from_rgb(150, 101, 0),
-        syntax_function: Color32::from_rgb(111, 74, 150),
-        syntax_operator: Color32::from_rgb(57, 123, 196),
+        toast_bg: Color32::from_rgb(22, 101, 52),
+        line_num_fg: Color32::from_rgb(115, 118, 134),
+        divider: Color32::from_rgb(195, 198, 215),
+        search_match_bg: Color32::from_rgb(223, 231, 255),
+        search_match_fg: Color32::from_rgb(25, 27, 35),
+        diff_del_bg: Color32::from_rgb(254, 242, 242),
+        diff_del_fg: Color32::from_rgb(153, 27, 27),
+        diff_del_inline: Color32::from_rgb(254, 202, 202),
+        diff_del_bar: Color32::from_rgb(239, 68, 68),
+        diff_add_bg: Color32::from_rgb(236, 253, 243),
+        diff_add_fg: Color32::from_rgb(22, 101, 52),
+        diff_add_inline: Color32::from_rgb(187, 247, 208),
+        diff_add_bar: Color32::from_rgb(34, 197, 94),
+        diff_hunk_bg: Color32::from_rgb(239, 246, 255),
+        diff_hunk_fg: Color32::from_rgb(29, 78, 216),
+        diff_empty_bg: Color32::from_rgb(250, 248, 255),
+        diff_empty_fg: Color32::from_rgb(115, 118, 134),
+        diff_ctx_fg: Color32::from_rgb(25, 27, 35),
+        conflict_dim_fg: Color32::from_rgb(67, 70, 85),
+        conflict_dim_bg: Color32::from_rgb(243, 243, 254),
+        conflict_resolved_bg: Color32::from_rgb(236, 253, 243),
+        conflict_resolved_border: Color32::from_rgb(34, 197, 94),
+        conflict_resolved_fg: Color32::from_rgb(22, 101, 52),
+        conflict_current_bg: Color32::from_rgb(239, 246, 255),
+        conflict_current_fg: Color32::from_rgb(25, 27, 35),
+        conflict_current_border: Color32::from_rgb(0, 74, 198),
+        conflict_current_hover_bg: Color32::from_rgb(228, 235, 255),
+        conflict_current_hover_border: Color32::from_rgb(0, 74, 198),
+        conflict_incoming_bg: Color32::from_rgb(236, 253, 243),
+        conflict_incoming_fg: Color32::from_rgb(22, 101, 52),
+        conflict_incoming_border: Color32::from_rgb(34, 197, 94),
+        conflict_incoming_hover_bg: Color32::from_rgb(220, 252, 231),
+        conflict_incoming_hover_border: Color32::from_rgb(22, 101, 52),
+        conflict_base_bg: Color32::from_rgb(237, 237, 249),
+        conflict_base_fg: Color32::from_rgb(67, 70, 85),
+        syntax_keyword: Color32::from_rgb(186, 26, 26),
+        syntax_string: Color32::from_rgb(22, 101, 52),
+        syntax_comment: Color32::from_rgb(67, 70, 85),
+        syntax_number: Color32::from_rgb(29, 78, 216),
+        syntax_type: Color32::from_rgb(148, 55, 0),
+        syntax_function: Color32::from_rgb(73, 92, 149),
+        syntax_operator: Color32::from_rgb(0, 74, 198),
     }
 }
 
@@ -306,9 +323,11 @@ fn inherited_palette(mode: ThemeMode) -> ThemePalette {
             diff_del_bg: Color32::from_rgb(48, 22, 25),
             diff_del_fg: Color32::from_rgb(255, 161, 152),
             diff_del_inline: Color32::from_rgb(110, 35, 40),
+            diff_del_bar: Color32::from_rgb(248, 81, 73),
             diff_add_bg: Color32::from_rgb(18, 42, 26),
             diff_add_fg: Color32::from_rgb(126, 231, 135),
             diff_add_inline: Color32::from_rgb(32, 92, 48),
+            diff_add_bar: Color32::from_rgb(63, 185, 80),
             diff_hunk_bg: Color32::from_rgb(28, 36, 48),
             diff_hunk_fg: Color32::from_rgb(121, 192, 255),
             diff_empty_bg: Color32::from_rgb(16, 20, 26),
@@ -386,9 +405,11 @@ fn inherited_palette(mode: ThemeMode) -> ThemePalette {
             diff_del_bg: Color32::from_rgb(253, 232, 234),
             diff_del_fg: Color32::from_rgb(140, 24, 34),
             diff_del_inline: Color32::from_rgb(246, 190, 196),
+            diff_del_bar: Color32::from_rgb(207, 34, 46),
             diff_add_bg: Color32::from_rgb(228, 247, 233),
             diff_add_fg: Color32::from_rgb(18, 96, 42),
             diff_add_inline: Color32::from_rgb(176, 232, 190),
+            diff_add_bar: Color32::from_rgb(26, 127, 55),
             diff_hunk_bg: Color32::from_rgb(223, 233, 246),
             diff_hunk_fg: Color32::from_rgb(30, 92, 178),
             diff_empty_bg: Color32::from_rgb(235, 237, 241),
@@ -454,15 +475,15 @@ fn base_visual_colors(mode: ThemeMode) -> VisualColors {
     }
 
     VisualColors {
-        panel_fill: Color32::from_rgb(233, 233, 233),
-        window_fill: Color32::from_rgb(237, 237, 237),
+        panel_fill: Color32::from_rgb(243, 243, 254),
+        window_fill: Color32::from_rgb(250, 248, 255),
         extreme_bg: Color32::from_rgb(255, 255, 255),
-        text_primary: Color32::from_rgb(37, 37, 37),
-        selection_bg: Color32::from_rgb(228, 238, 248),
-        hover_bg: Color32::from_rgb(234, 234, 234),
-        chrome_caption: Color32::from_rgb(243, 243, 243),
-        chrome_text: Color32::from_rgb(37, 37, 37),
-        chrome_border: Color32::from_rgb(215, 215, 215),
+        text_primary: Color32::from_rgb(25, 27, 35),
+        selection_bg: Color32::from_rgb(228, 235, 255),
+        hover_bg: Color32::from_rgb(231, 231, 243),
+        chrome_caption: Color32::from_rgb(243, 243, 254),
+        chrome_text: Color32::from_rgb(25, 27, 35),
+        chrome_border: Color32::from_rgb(195, 198, 215),
     }
 }
 
@@ -1158,9 +1179,11 @@ pub fn parse_theme_json(
     }
     if let Some(c) = parse_color_field(&colors, "status_added")? {
         pal.status_added = c;
+        pal.diff_add_bar = c;
     }
     if let Some(c) = parse_color_field(&colors, "status_deleted")? {
         pal.status_deleted = c;
+        pal.diff_del_bar = c;
     }
     if let Some(c) = parse_color_field(&colors, "status_renamed")? {
         pal.status_renamed = c;
@@ -1201,6 +1224,9 @@ pub fn parse_theme_json(
     if let Some(c) = parse_color_field(&colors, "diff_del_inline")? {
         pal.diff_del_inline = c;
     }
+    if let Some(c) = parse_color_field(&colors, "diff_del_bar")? {
+        pal.diff_del_bar = c;
+    }
     if let Some(c) = parse_color_field(&colors, "diff_add_bg")? {
         pal.diff_add_bg = c;
     }
@@ -1209,6 +1235,9 @@ pub fn parse_theme_json(
     }
     if let Some(c) = parse_color_field(&colors, "diff_add_inline")? {
         pal.diff_add_inline = c;
+    }
+    if let Some(c) = parse_color_field(&colors, "diff_add_bar")? {
+        pal.diff_add_bar = c;
     }
     if let Some(c) = parse_color_field(&colors, "diff_hunk_bg")? {
         pal.diff_hunk_bg = c;
@@ -1410,9 +1439,11 @@ pub fn export_theme_template_json(
         ("diff_del_bg", pal.diff_del_bg),
         ("diff_del_fg", pal.diff_del_fg),
         ("diff_del_inline", pal.diff_del_inline),
+        ("diff_del_bar", pal.diff_del_bar),
         ("diff_add_bg", pal.diff_add_bg),
         ("diff_add_fg", pal.diff_add_fg),
         ("diff_add_inline", pal.diff_add_inline),
+        ("diff_add_bar", pal.diff_add_bar),
         ("diff_hunk_bg", pal.diff_hunk_bg),
         ("diff_hunk_fg", pal.diff_hunk_fg),
         ("diff_empty_bg", pal.diff_empty_bg),
@@ -1643,7 +1674,7 @@ fn build_custom_visuals(base: ThemeMode, vc: &VisualColors, pal: &ThemePalette) 
         offset: [0, 4],
         blur: 16,
         spread: 0,
-        color: Color32::from_black_alpha(if v.dark_mode { 85 } else { 36 }),
+        color: Color32::from_black_alpha(if v.dark_mode { 85 } else { 24 }),
     };
     v.popup_shadow = v.window_shadow;
     v.warn_fg_color = pal.warn_box_fg;
@@ -1894,7 +1925,7 @@ mod tests {
     fn builtin_light_leaves_partial_json_themes_on_their_original_palette() {
         let (mode, builtin, _, _) = resolve_draft_theme(ThemeMode::Light, "", &[]);
         assert_eq!(mode, ThemeMode::Light);
-        assert_eq!(builtin.panel_fill, Color32::from_rgb(233, 233, 233));
+        assert_eq!(builtin.panel_fill, Color32::from_rgb(243, 243, 254));
 
         let theme = parse_theme_json(
             "test:partial-light",
@@ -1964,58 +1995,121 @@ mod tests {
     }
 
     #[test]
-    fn builtin_light_uses_snow_silver_colors_and_widget_states() {
+    fn builtin_light_uses_design_system_colors_and_widget_states() {
         let palette = base_palette(ThemeMode::Light);
         let colors = base_visual_colors(ThemeMode::Light);
         let visuals = build_custom_visuals(ThemeMode::Light, &colors, &palette);
 
-        assert_eq!(palette.canvas_bg, Color32::from_rgb(237, 237, 237));
-        assert_eq!(colors.panel_fill, Color32::from_rgb(233, 233, 233));
+        assert_eq!(palette.canvas_bg, Color32::from_rgb(250, 248, 255));
+        assert_eq!(colors.panel_fill, Color32::from_rgb(243, 243, 254));
         assert_eq!(palette.toolbar_bg, palette.canvas_bg);
-        assert_eq!(palette.window_header_bg, Color32::from_rgb(237, 237, 237));
-        assert_eq!(palette.card_header_bg, Color32::from_rgb(240, 240, 240));
-        assert_eq!(colors.window_fill, Color32::from_rgb(237, 237, 237));
-        assert_eq!(palette.sub_box_bg, Color32::from_rgb(242, 242, 242));
-        assert_eq!(colors.hover_bg, Color32::from_rgb(234, 234, 234));
-        assert_eq!(palette.button_pressed_bg, Color32::from_rgb(225, 225, 225));
-        assert_eq!(palette.card_border, Color32::from_rgb(215, 215, 215));
-        assert_eq!(palette.divider, Color32::from_rgb(225, 225, 225));
-        assert_eq!(palette.accent_blue, Color32::from_rgb(57, 123, 196));
-        assert_eq!(colors.selection_bg, Color32::from_rgb(228, 238, 248));
-        assert_eq!(colors.text_primary, Color32::from_rgb(37, 37, 37));
-        assert_eq!(palette.text_muted, Color32::from_rgb(100, 100, 100));
-        // egui 0.31's integer gray-out tint lands one RGB step below #929292.
-        assert_eq!(visuals.weak_text_color(), Color32::from_rgb(145, 145, 145));
+        assert_eq!(palette.window_header_bg, Color32::from_rgb(243, 243, 254));
+        assert_eq!(palette.card_header_bg, Color32::from_rgb(237, 237, 249));
+        assert_eq!(colors.window_fill, Color32::from_rgb(250, 248, 255));
+        assert_eq!(palette.sub_box_bg, Color32::from_rgb(237, 237, 249));
+        assert_eq!(colors.hover_bg, Color32::from_rgb(231, 231, 243));
+        assert_eq!(palette.button_pressed_bg, Color32::from_rgb(225, 226, 237));
+        assert_eq!(palette.card_border, Color32::from_rgb(195, 198, 215));
+        assert_eq!(palette.divider, Color32::from_rgb(195, 198, 215));
+        assert_eq!(palette.accent_blue, Color32::from_rgb(0, 74, 198));
+        assert_eq!(colors.selection_bg, Color32::from_rgb(228, 235, 255));
+        assert_eq!(colors.text_primary, Color32::from_rgb(25, 27, 35));
+        assert_eq!(palette.text_muted, Color32::from_rgb(67, 70, 85));
         assert_eq!(colors.extreme_bg, Color32::WHITE);
         assert_eq!(palette.diff_card_bg, Color32::WHITE);
         assert_eq!(palette.graph_surface_bg, Color32::WHITE);
         assert_eq!(palette.file_preview_bg, Color32::WHITE);
-        assert_eq!(palette.graph_row_alt_bg, Color32::from_rgb(250, 250, 250));
-        assert_eq!(palette.diff_add_bg, Color32::from_rgb(241, 247, 241));
-        assert_eq!(palette.diff_add_fg, Color32::from_rgb(34, 107, 53));
-        assert_eq!(palette.diff_hunk_bg, Color32::from_rgb(247, 247, 247));
-        assert_eq!(palette.diff_empty_bg, Color32::from_rgb(250, 250, 250));
-        assert_eq!(palette.diff_del_bg, Color32::from_rgb(248, 234, 234));
-        assert_eq!(palette.diff_del_fg, Color32::from_rgb(165, 38, 48));
-        assert_eq!(palette.success_fg, Color32::from_rgb(40, 125, 60));
-        assert_eq!(palette.warn_box_fg, Color32::from_rgb(150, 101, 0));
-        assert_eq!(palette.error_fg, Color32::from_rgb(191, 48, 48));
+        assert_eq!(palette.graph_row_alt_bg, Color32::from_rgb(250, 248, 255));
+        assert_eq!(palette.diff_add_bg, Color32::from_rgb(236, 253, 243));
+        assert_eq!(palette.diff_add_inline, Color32::from_rgb(187, 247, 208));
+        assert_eq!(palette.diff_add_fg, Color32::from_rgb(22, 101, 52));
+        assert_eq!(palette.diff_add_bar, Color32::from_rgb(34, 197, 94));
+        assert_eq!(palette.diff_hunk_bg, Color32::from_rgb(239, 246, 255));
+        assert_eq!(palette.diff_hunk_fg, Color32::from_rgb(29, 78, 216));
+        assert_eq!(palette.diff_empty_bg, Color32::from_rgb(250, 248, 255));
+        assert_eq!(palette.diff_del_bg, Color32::from_rgb(254, 242, 242));
+        assert_eq!(palette.diff_del_inline, Color32::from_rgb(254, 202, 202));
+        assert_eq!(palette.diff_del_fg, Color32::from_rgb(153, 27, 27));
+        assert_eq!(palette.diff_del_bar, Color32::from_rgb(239, 68, 68));
+        assert_eq!(palette.success_fg, Color32::from_rgb(22, 101, 52));
+        assert_eq!(palette.warn_box_fg, Color32::from_rgb(148, 55, 0));
+        assert_eq!(palette.error_fg, Color32::from_rgb(186, 26, 26));
         assert_eq!(
             visuals.widgets.inactive.bg_fill,
-            Color32::from_rgb(242, 242, 242)
+            Color32::from_rgb(237, 237, 249)
         );
         assert_eq!(
             visuals.widgets.hovered.bg_fill,
-            Color32::from_rgb(234, 234, 234)
+            Color32::from_rgb(231, 231, 243)
         );
         assert_eq!(
             visuals.widgets.active.bg_fill,
-            Color32::from_rgb(225, 225, 225)
+            Color32::from_rgb(225, 226, 237)
         );
         assert_eq!(
             visuals.widgets.open.weak_bg_fill,
-            Color32::from_rgb(237, 237, 237)
+            Color32::from_rgb(243, 243, 254)
         );
+    }
+
+    #[test]
+    fn graph_lanes_use_wcag_palette_in_light_and_dark() {
+        let luminance = |color| {
+            let rgb = egui::Rgba::from(color);
+            0.2126 * rgb.r() + 0.7152 * rgb.g() + 0.0722 * rgb.b()
+        };
+        let contrast = |fg, bg| {
+            let l1 = luminance(fg);
+            let l2 = luminance(bg);
+            (l1.max(l2) + 0.05) / (l1.min(l2) + 0.05)
+        };
+
+        let light = base_palette(ThemeMode::Light);
+        let expected_light = [
+            Color32::from_rgb(59, 130, 246),
+            Color32::from_rgb(13, 148, 136),
+            Color32::from_rgb(168, 85, 247),
+            Color32::from_rgb(234, 88, 12),
+            Color32::from_rgb(22, 152, 72),
+            Color32::from_rgb(100, 116, 139),
+            Color32::from_rgb(239, 68, 68),
+        ];
+        for (i, expected) in expected_light.iter().enumerate() {
+            let actual = light.graph_lane(i);
+            assert_eq!(actual, *expected);
+            assert!(
+                contrast(actual, Color32::WHITE) >= 3.0,
+                "light lane {i} contrast on #FFFFFF < 3.0: {}",
+                contrast(actual, Color32::WHITE)
+            );
+            assert!(
+                contrast(actual, Color32::from_rgb(237, 237, 249)) >= 3.0,
+                "light lane {i} contrast on #EDEDF9 < 3.0: {}",
+                contrast(actual, Color32::from_rgb(237, 237, 249))
+            );
+        }
+        assert_eq!(light.graph_lane(7), expected_light[0]);
+
+        let dark = base_palette(ThemeMode::Dark);
+        let expected_dark = [
+            Color32::from_rgb(96, 165, 250),
+            Color32::from_rgb(45, 212, 191),
+            Color32::from_rgb(192, 132, 252),
+            Color32::from_rgb(251, 191, 36),
+            Color32::from_rgb(74, 222, 128),
+            Color32::from_rgb(148, 163, 184),
+            Color32::from_rgb(248, 113, 113),
+        ];
+        for (i, expected) in expected_dark.iter().enumerate() {
+            let actual = dark.graph_lane(i);
+            assert_eq!(actual, *expected);
+            assert!(
+                contrast(actual, Color32::from_rgb(17, 19, 27)) >= 3.0,
+                "dark lane {i} contrast on #11131B < 3.0: {}",
+                contrast(actual, Color32::from_rgb(17, 19, 27))
+            );
+        }
+        assert_eq!(dark.graph_lane(7), expected_dark[0]);
     }
 
     #[test]
@@ -2049,7 +2143,7 @@ mod tests {
         let dark = window_chrome_colors(ThemeMode::Dark);
         let light = window_chrome_colors(ThemeMode::Light);
         assert_eq!(dark.0, Color32::from_rgb(13, 17, 23));
-        assert_eq!(light.0, Color32::from_rgb(243, 243, 243));
+        assert_eq!(light.0, Color32::from_rgb(243, 243, 254));
         assert_ne!(dark, light);
     }
 

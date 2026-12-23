@@ -6,8 +6,8 @@ use crate::theme::ThemePalette;
 pub fn badge(ui: &mut Ui, text: impl Into<RichText>, bg: Color32, fg: Color32) -> Response {
     Frame::NONE
         .fill(bg)
-        .corner_radius(tokens::CONTROL_RADIUS)
-        .inner_margin(Margin::symmetric(6, 1))
+        .corner_radius(tokens::PILL_RADIUS)
+        .inner_margin(Margin::symmetric(8, 2))
         .show(ui, |ui| {
             ui.add(Label::new(text.into().small().color(fg)).truncate())
         })

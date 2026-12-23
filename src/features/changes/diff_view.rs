@@ -16,6 +16,7 @@ use crate::ui::{self, Button, Variant, tokens, typography};
 
 const ROW_HEIGHT: f32 = 18.0;
 const LAZY_LOOKAHEAD_PX: f32 = 400.0;
+const WRAP_OVERSCAN_PX: f32 = 180.0;
 const MAX_WRAPPED_FILE_ROWS: usize = 250;
 
 pub enum DiffCardAction {
@@ -107,12 +108,12 @@ fn row_colors(row_type: RowType, pal: &ThemePalette) -> (Color32, Color32, Color
 
 fn paint_change_marker(painter: &egui::Painter, rect: Rect, kind: RowType, pal: &ThemePalette) {
     let color = match kind {
-        RowType::Add => pal.status_added,
-        RowType::Del => pal.status_deleted,
+        RowType::Add => pal.diff_add_bar,
+        RowType::Del => pal.diff_del_bar,
         _ => return,
     };
     painter.rect_filled(
-        Rect::from_min_size(rect.min, egui::vec2(2.0, rect.height())),
+        Rect::from_min_size(rect.min, egui::vec2(3.0, rect.height())),
         0.0,
         color,
     );
@@ -606,8 +607,14 @@ pub fn render_file_cards(
         };
         let lang = detect_language(&file.file_path);
 
+        let card_stroke = if ui.visuals().dark_mode {
+            Stroke::NONE
+        } else {
+            Stroke::new(1.0_f32, pal.card_border)
+        };
         egui::Frame::NONE
             .fill(pal.diff_card_bg)
+            .stroke(card_stroke)
             .corner_radius(tokens::CARD_RADIUS)
             .show(ui, |ui| {
                 let header_resp = egui::Frame::NONE
@@ -708,8 +715,14 @@ pub fn render_lazy_file_cards(
             None => (meta.additions, meta.deletions),
         };
 
+        let card_stroke = if ui.visuals().dark_mode {
+            Stroke::NONE
+        } else {
+            Stroke::new(1.0_f32, pal.card_border)
+        };
         let frame_resp = egui::Frame::NONE
             .fill(pal.diff_card_bg)
+            .stroke(card_stroke)
             .corner_radius(tokens::CARD_RADIUS)
             .show(ui, |ui| {
                 let header_resp = egui::Frame::NONE
@@ -1036,19 +1049,22 @@ fn render_loaded_diff_body(
             );
         }
 
-        egui::ScrollArea::horizontal()
-            .id_salt((opts.scroll_salt_prefix, file.is_staged, &file.file_path))
-            .auto_shrink([false, true])
-            .show(ui, |ui| {
+        if opts.word_wrap {
+            ui.scope(|ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 ui.spacing_mut().interact_size.y = 0.0;
-
-                if !opts.word_wrap {
-                    render_virtualized_rows(ui, file, lang, col_w, pal, search);
-                } else {
-                    render_wrapped_rows(ui, file, lang, col_w, expanded_large_files, pal, search);
-                }
+                render_wrapped_rows(ui, file, lang, col_w, expanded_large_files, pal, search);
             });
+        } else {
+            egui::ScrollArea::horizontal()
+                .id_salt((opts.scroll_salt_prefix, file.is_staged, &file.file_path))
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    ui.spacing_mut().interact_size.y = 0.0;
+                    render_virtualized_rows(ui, file, lang, col_w, pal, search);
+                });
+        }
     }
 }
 
@@ -1286,9 +1302,9 @@ fn render_virtualized_unified_rows(
     }
 }
 
-fn estimate_wrapped_height(chars: usize, chars_per_line: usize) -> f32 {
+fn estimate_wrapped_height(chars: usize, chars_per_line: usize, line_h: f32) -> f32 {
     let lines = chars.max(1).div_ceil(chars_per_line.max(1));
-    (lines as f32 * ROW_HEIGHT).max(ROW_HEIGHT)
+    (lines as f32 * line_h).max(line_h)
 }
 
 fn render_wrapped_unified_rows(
@@ -1309,40 +1325,37 @@ fn render_wrapped_unified_rows(
         MAX_WRAPPED_FILE_ROWS
     };
 
-    let char_w = ui
-        .fonts(|f| f.glyph_width(&FontId::monospace(typography::CODE), '0'))
-        .max(4.0);
-    let text_w = (row_w - char_w * 12.0 - 24.0).max(40.0);
+    let code_font = FontId::monospace(typography::CODE);
+    let num_font = FontId::monospace(11.5);
+    let line_h = ui.fonts(|f| f.row_height(&code_font)).max(12.0);
+    let char_w = ui.fonts(|f| f.glyph_width(&code_font, '0')).max(4.0);
+    let num_char_w = ui.fonts(|f| f.glyph_width(&num_font, '0')).max(4.0);
+    let text_w = (row_w - num_char_w * 11.0 - char_w - 16.0).max(40.0);
     let chars_per_line = ((text_w / char_w).floor() as usize).max(16);
 
     let start_y = ui.cursor().top();
     let clip = ui.clip_rect();
+    let vis_min = clip.min.y - WRAP_OVERSCAN_PX;
+    let vis_max = clip.max.y + WRAP_OVERSCAN_PX;
     let mut top_spacer = 0.0f32;
-    let mut bottom_spacer = 0.0f32;
-    let mut visible_range: Option<(usize, usize)> = None;
+    let mut first = 0usize;
     let mut y = start_y;
 
-    // Virtualize variable-height wrapped rows using fast character-count estimates.
-    for idx in 0..limit {
-        let text = file.unified_row(idx).text;
+    while first < limit {
+        let text = file.unified_row(first).text;
         let char_count = if text.is_ascii() {
             text.len()
         } else {
             text.chars().count()
         };
-        let est_h = estimate_wrapped_height(char_count, chars_per_line);
-        let row_bottom = y + est_h;
-        if row_bottom < clip.min.y {
+        let est_h = estimate_wrapped_height(char_count, chars_per_line, line_h);
+        if y + est_h < vis_min {
             top_spacer += est_h;
-        } else if y > clip.max.y {
-            bottom_spacer += est_h;
+            y += est_h;
+            first += 1;
         } else {
-            match &mut visible_range {
-                Some((_, end)) => *end = idx + 1,
-                None => visible_range = Some((idx, idx + 1)),
-            }
+            break;
         }
-        y = row_bottom;
     }
 
     if top_spacer > 0.0 {
@@ -1351,25 +1364,37 @@ fn render_wrapped_unified_rows(
 
     let mut old_buf = [0u8; 16];
     let mut new_buf = [0u8; 16];
+    let mut next_idx = first;
 
-    if let Some((first, last)) = visible_range {
-        for idx in first..last {
-            let row = file.unified_row(idx);
-            render_wrapped_unified_row(
-                ui,
-                row_w,
-                &mut old_buf,
-                &mut new_buf,
-                &row,
-                lang,
-                pal,
-                search,
-            );
-        }
+    while next_idx < limit && ui.cursor().top() <= vis_max {
+        let row = file.unified_row(next_idx);
+        render_wrapped_unified_row(
+            ui,
+            row_w,
+            &mut old_buf,
+            &mut new_buf,
+            &row,
+            lang,
+            pal,
+            search,
+        );
+        next_idx += 1;
     }
 
-    if bottom_spacer > 0.0 {
-        ui.allocate_space(egui::vec2(row_w, bottom_spacer));
+    if next_idx < limit {
+        let mut bottom_spacer = 0.0f32;
+        for idx in next_idx..limit {
+            let text = file.unified_row(idx).text;
+            let char_count = if text.is_ascii() {
+                text.len()
+            } else {
+                text.chars().count()
+            };
+            bottom_spacer += estimate_wrapped_height(char_count, chars_per_line, line_h);
+        }
+        if bottom_spacer > 0.0 {
+            ui.allocate_space(egui::vec2(row_w, bottom_spacer));
+        }
     }
 
     if limit < total_rows {
@@ -1468,21 +1493,24 @@ fn render_wrapped_rows(
         MAX_WRAPPED_FILE_ROWS
     };
 
-    let char_w = ui
-        .fonts(|f| f.glyph_width(&FontId::monospace(typography::CODE), '0'))
-        .max(4.0);
-    let text_w = (col_w - char_w * 5.0 - 18.0).max(40.0);
+    let code_font = FontId::monospace(typography::CODE);
+    let num_font = FontId::monospace(11.5);
+    let line_h = ui.fonts(|f| f.row_height(&code_font)).max(12.0);
+    let char_w = ui.fonts(|f| f.glyph_width(&code_font, '0')).max(4.0);
+    let num_char_w = ui.fonts(|f| f.glyph_width(&num_font, '0')).max(4.0);
+    let text_w = (col_w - num_char_w * 5.0 - 10.0).max(40.0);
     let chars_per_line = ((text_w / char_w).floor() as usize).max(12);
 
     let start_y = ui.cursor().top();
     let clip = ui.clip_rect();
+    let vis_min = clip.min.y - WRAP_OVERSCAN_PX;
+    let vis_max = clip.max.y + WRAP_OVERSCAN_PX;
     let mut top_spacer = 0.0f32;
-    let mut bottom_spacer = 0.0f32;
-    let mut visible_range: Option<(usize, usize)> = None;
+    let mut first = 0usize;
     let mut y = start_y;
 
-    for idx in 0..limit {
-        let row = file.sbs_row(idx);
+    while first < limit {
+        let row = file.sbs_row(first);
         let left_chars = if row.left_text.is_ascii() {
             row.left_text.len()
         } else {
@@ -1493,20 +1521,14 @@ fn render_wrapped_rows(
         } else {
             row.right_text.chars().count()
         };
-        let max_chars = left_chars.max(right_chars);
-        let est_h = estimate_wrapped_height(max_chars, chars_per_line);
-        let row_bottom = y + est_h;
-        if row_bottom < clip.min.y {
+        let est_h = estimate_wrapped_height(left_chars.max(right_chars), chars_per_line, line_h);
+        if y + est_h < vis_min {
             top_spacer += est_h;
-        } else if y > clip.max.y {
-            bottom_spacer += est_h;
+            y += est_h;
+            first += 1;
         } else {
-            match &mut visible_range {
-                Some((_, end)) => *end = idx + 1,
-                None => visible_range = Some((idx, idx + 1)),
-            }
+            break;
         }
-        y = row_bottom;
     }
 
     if top_spacer > 0.0 {
@@ -1514,55 +1536,73 @@ fn render_wrapped_rows(
     }
 
     let mut num_buf = [0u8; 16];
+    let mut next_idx = first;
 
-    if let Some((first, last)) = visible_range {
-        for idx in first..last {
-            let row = file.sbs_row(idx);
-            let inline_pair = (row.left_type == RowType::Del && row.right_type == RowType::Add)
-                .then(|| compute_inline_segments_borrowed(row.left_text, row.right_text));
+    while next_idx < limit && ui.cursor().top() <= vis_max {
+        let row = file.sbs_row(next_idx);
+        let inline_pair = (row.left_type == RowType::Del && row.right_type == RowType::Add)
+            .then(|| compute_inline_segments_borrowed(row.left_text, row.right_text));
 
-            let result = ui.allocate_ui_with_layout(
-                egui::vec2(col_w * 2.0 + 4.0, 0.0),
-                egui::Layout::left_to_right(egui::Align::Min),
-                |ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    render_wrapped_cell(
-                        ui,
-                        col_w,
-                        &mut num_buf,
-                        row.left_num,
-                        row.left_text,
-                        row.left_type,
-                        lang,
-                        inline_pair.as_ref().map(|(l, _)| l.as_slice()),
-                        search,
-                        pal,
-                    );
-                    render_wrapped_cell(
-                        ui,
-                        col_w,
-                        &mut num_buf,
-                        row.right_num,
-                        row.right_text,
-                        row.right_type,
-                        lang,
-                        inline_pair.as_ref().map(|(_, r)| r.as_slice()),
-                        search,
-                        pal,
-                    );
-                },
-            );
-            let rect = result.response.rect;
-            ui.painter().vline(
-                rect.left() + col_w + 2.0,
-                rect.y_range(),
-                Stroke::new(1.0_f32, pal.divider),
-            );
-        }
+        let result = ui.allocate_ui_with_layout(
+            egui::vec2(col_w * 2.0 + 4.0, 0.0),
+            egui::Layout::left_to_right(egui::Align::Min),
+            |ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                render_wrapped_cell(
+                    ui,
+                    col_w,
+                    &mut num_buf,
+                    row.left_num,
+                    row.left_text,
+                    row.left_type,
+                    lang,
+                    inline_pair.as_ref().map(|(l, _)| l.as_slice()),
+                    search,
+                    pal,
+                );
+                render_wrapped_cell(
+                    ui,
+                    col_w,
+                    &mut num_buf,
+                    row.right_num,
+                    row.right_text,
+                    row.right_type,
+                    lang,
+                    inline_pair.as_ref().map(|(_, r)| r.as_slice()),
+                    search,
+                    pal,
+                );
+            },
+        );
+        let rect = result.response.rect;
+        ui.painter().vline(
+            rect.left() + col_w + 2.0,
+            rect.y_range(),
+            Stroke::new(1.0_f32, pal.divider),
+        );
+        next_idx += 1;
     }
 
-    if bottom_spacer > 0.0 {
-        ui.allocate_space(egui::vec2(col_w * 2.0 + 4.0, bottom_spacer));
+    if next_idx < limit {
+        let mut bottom_spacer = 0.0f32;
+        for idx in next_idx..limit {
+            let row = file.sbs_row(idx);
+            let left_chars = if row.left_text.is_ascii() {
+                row.left_text.len()
+            } else {
+                row.left_text.chars().count()
+            };
+            let right_chars = if row.right_text.is_ascii() {
+                row.right_text.len()
+            } else {
+                row.right_text.chars().count()
+            };
+            bottom_spacer +=
+                estimate_wrapped_height(left_chars.max(right_chars), chars_per_line, line_h);
+        }
+        if bottom_spacer > 0.0 {
+            ui.allocate_space(egui::vec2(col_w * 2.0 + 4.0, bottom_spacer));
+        }
     }
 
     if limit < total_rows {
@@ -1631,7 +1671,15 @@ fn render_wrapped_cell(
 
 #[cfg(test)]
 mod tests {
-    use super::find_case_insensitive_ranges;
+    use super::{estimate_wrapped_height, find_case_insensitive_ranges};
+
+    #[test]
+    fn estimate_wrapped_height_uses_real_line_height() {
+        assert_eq!(estimate_wrapped_height(0, 40, 14.0), 14.0);
+        assert_eq!(estimate_wrapped_height(40, 40, 14.0), 14.0);
+        assert_eq!(estimate_wrapped_height(41, 40, 14.0), 28.0);
+        assert_eq!(estimate_wrapped_height(120, 40, 14.5), 43.5);
+    }
 
     #[test]
     fn finds_case_insensitive_ascii_and_utf8_matches() {
