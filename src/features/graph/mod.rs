@@ -4,11 +4,40 @@ pub(crate) mod view;
 
 use std::collections::HashMap;
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::Instant;
 
-use crate::git::{GraphBranchScope, GraphRefSnapshot, LogCommit};
+use crate::git::executor::CancelToken;
+use crate::git::{GraphBranchScope, GraphRefSnapshot, LogCommit, MergeAnalysisKind, MergeBlocker};
 
 pub(crate) use layout::{GraphLayout, GraphLayoutCursor};
 pub(crate) use view::GraphViewAction;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct HoverMergeCandidate {
+    pub(crate) source: String,
+    pub(crate) target: String,
+    pub(crate) is_active: bool,
+}
+
+#[derive(Clone)]
+pub(crate) enum HoverMergeStatus {
+    Pending,
+    Analyzing,
+    Ready(HoverMergeResult),
+    Unavailable,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct HoverMergeResult {
+    pub(crate) kind: MergeAnalysisKind,
+    pub(crate) blocker: Option<MergeBlocker>,
+}
+
+#[derive(Clone)]
+pub(crate) struct HoverMergeDisplay {
+    pub(crate) candidate: HoverMergeCandidate,
+    pub(crate) status: HoverMergeStatus,
+}
 
 pub(crate) struct GraphLoadResult {
     pub(crate) request_id: u64,
@@ -44,6 +73,12 @@ pub(crate) struct GraphState {
     pub(crate) error: Option<String>,
     pub(crate) selected_hash: Option<String>,
     pub(crate) pending_scroll_hash: Option<String>,
+    pub(crate) hover_merge: Option<HoverMergeDisplay>,
+    pub(crate) hover_deadline: Option<Instant>,
+    pub(crate) hover_cancel: Option<CancelToken>,
+    pub(crate) hover_rx: Option<Receiver<Result<HoverMergeResult, String>>>,
+    pub(crate) hover_generation: u64,
+    pub(crate) hover_cache: Option<(HoverMergeCandidate, u64, Instant, HoverMergeResult)>,
 }
 
 impl GraphState {
@@ -71,10 +106,23 @@ impl GraphState {
             error: None,
             selected_hash: None,
             pending_scroll_hash: None,
+            hover_merge: None,
+            hover_deadline: None,
+            hover_cancel: None,
+            hover_rx: None,
+            hover_generation: 0,
+            hover_cache: None,
         }
     }
 
     pub(crate) fn clear(&mut self) {
+        if let Some(cancel) = self.hover_cancel.take() {
+            cancel.cancel();
+        }
+        self.hover_rx = None;
+        self.hover_deadline = None;
+        self.hover_merge = None;
+        self.hover_cache = None;
         self.commits.clear();
         self.refs_snapshot = None;
         self.layout = GraphLayout::default();

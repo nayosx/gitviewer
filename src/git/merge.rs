@@ -49,15 +49,89 @@ pub enum AutomaticMergeMode {
     Unknown,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MergeExpected {
+    FastForward,
+    MergeCommit,
+    Squash,
+    AlreadyMerged,
+    NotPossible,
+    Unknown,
+}
+
+pub fn expected_merge_result(
+    kind: MergeAnalysisKind,
+    strategy: MergeStrategy,
+    automatic: AutomaticMergeMode,
+) -> MergeExpected {
+    use MergeAnalysisKind as K;
+    use MergeStrategy as S;
+    match (kind, strategy) {
+        (K::AlreadyMerged, _) => MergeExpected::AlreadyMerged,
+        (K::Unrelated, _) => MergeExpected::NotPossible,
+        (K::Unknown, _) => MergeExpected::Unknown,
+        (_, S::Automatic) if automatic == AutomaticMergeMode::Unknown => MergeExpected::Unknown,
+        (K::FastForward, S::Automatic) if automatic == AutomaticMergeMode::NoFastForward => {
+            MergeExpected::MergeCommit
+        }
+        (K::FastForward, S::Automatic | S::FastForwardOnly) => MergeExpected::FastForward,
+        (K::Clean | K::Conflicts, S::Automatic)
+            if automatic == AutomaticMergeMode::FastForwardOnly =>
+        {
+            MergeExpected::NotPossible
+        }
+        (K::Clean | K::Conflicts, S::FastForwardOnly) => MergeExpected::NotPossible,
+        (_, S::Squash) => MergeExpected::Squash,
+        _ => MergeExpected::MergeCommit,
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct MergeAnalysis {
     pub source_ref: String,
     pub source_oid: String,
     pub target_ref: String,
     pub target_oid: String,
+    pub active_ref: String,
     pub kind: MergeAnalysisKind,
     pub blocker: Option<MergeBlocker>,
     pub automatic_mode: AutomaticMergeMode,
+    pub incoming_commits: Option<u64>,
+    pub comparison: Option<MergeComparisonStats>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MergeComparisonStats {
+    pub files: u64,
+    pub additions: u64,
+    pub deletions: u64,
+    pub binary_files: u64,
+}
+
+fn parse_merge_numstat(output: &str) -> Option<MergeComparisonStats> {
+    let mut stats = MergeComparisonStats {
+        files: 0,
+        additions: 0,
+        deletions: 0,
+        binary_files: 0,
+    };
+    for entry in output.split('\0').filter(|entry| !entry.is_empty()) {
+        let mut fields = entry.splitn(3, '\t');
+        let added = fields.next()?;
+        let removed = fields.next()?;
+        let path = fields.next()?;
+        if path.is_empty() {
+            return None;
+        }
+        stats.files = stats.files.checked_add(1)?;
+        if added == "-" && removed == "-" {
+            stats.binary_files = stats.binary_files.checked_add(1)?;
+        } else {
+            stats.additions = stats.additions.checked_add(added.parse().ok()?)?;
+            stats.deletions = stats.deletions.checked_add(removed.parse().ok()?)?;
+        }
+    }
+    Some(stats)
 }
 
 fn operation_in_progress(git_dir: &Path) -> bool {
@@ -89,6 +163,33 @@ fn merge_tree_kind(result: Result<crate::git::executor::GitOutput, String>) -> M
     }
 }
 
+pub fn get_merge_comparison(
+    repo: &str,
+    target_oid: &str,
+    source_oid: &str,
+    cancel: &CancelToken,
+) -> Result<String, String> {
+    let range = format!("{target_oid}...{source_oid}");
+    let mut spec = GitCommandSpec::new(GitOpKind::Read)
+        .in_repo(repo)
+        .args([
+            "-c",
+            "core.quotepath=false",
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-renames",
+            &range,
+            "--",
+        ])
+        .timeout(std::time::Duration::from_secs(30));
+    spec.max_output_bytes = Some(8 * 1024 * 1024);
+    GitExecutor
+        .run_cancellable(&spec, Some(cancel))
+        .map(|output| output.stdout)
+        .map_err(|error| error.to_string())
+}
+
 /// A preview may write unreachable tree objects, but never updates refs, index or worktree.
 #[cfg(test)]
 pub fn analyze_merge(repo: &str, source: &str) -> Result<MergeAnalysis, String> {
@@ -99,6 +200,34 @@ pub fn analyze_merge_cancellable(
     repo: &str,
     source: &str,
     cancel: Option<&CancelToken>,
+) -> Result<MergeAnalysis, String> {
+    analyze_merge_impl(repo, source, None, cancel, true)
+}
+
+pub fn analyze_merge_hover_cancellable(
+    repo: &str,
+    source: &str,
+    target: &str,
+    cancel: &CancelToken,
+) -> Result<MergeAnalysis, String> {
+    analyze_merge_impl(repo, source, Some(target), Some(cancel), false)
+}
+
+pub fn analyze_merge_target_cancellable(
+    repo: &str,
+    source: &str,
+    target: &str,
+    cancel: &CancelToken,
+) -> Result<MergeAnalysis, String> {
+    analyze_merge_impl(repo, source, Some(target), Some(cancel), true)
+}
+
+fn analyze_merge_impl(
+    repo: &str,
+    source: &str,
+    requested_target: Option<&str>,
+    cancel: Option<&CancelToken>,
+    include_statistics: bool,
 ) -> Result<MergeAnalysis, String> {
     if source.is_empty() || source.starts_with('-') {
         return Err(t("Referencia origen inválida.", "Invalid source reference.").into());
@@ -115,9 +244,15 @@ pub fn analyze_merge_cancellable(
             .map(|o| o.stdout)
             .map_err(|e| e.to_string())
     };
-    let target_ref = read(&["symbolic-ref", "--quiet", "--short", "HEAD"])?;
-    let target_ref = target_ref.trim().to_owned();
-    let target_oid = read(&["rev-parse", "--verify", "HEAD^{commit}"])?
+    let active_ref = read(&["symbolic-ref", "--quiet", "--short", "HEAD"])?;
+    let active_ref = active_ref.trim().to_owned();
+    let target_ref = requested_target.unwrap_or(&active_ref).to_owned();
+    let target_spec = if requested_target.is_some() {
+        format!("refs/heads/{target_ref}^{{commit}}")
+    } else {
+        "HEAD^{commit}".to_owned()
+    };
+    let target_oid = read(&["rev-parse", "--verify", "--end-of-options", &target_spec])?
         .trim()
         .to_owned();
     let source_oid = read(&[
@@ -204,14 +339,42 @@ pub fn analyze_merge_cancellable(
             ]))
         }
     };
+    let range = format!("{target_oid}..{source_oid}");
+    let comparison_range = format!("{target_oid}...{source_oid}");
+    let incoming_commits = if include_statistics {
+        read(&["rev-list", "--count", &range])
+            .ok()
+            .and_then(|count| count.trim().parse().ok())
+    } else {
+        None
+    };
+    let comparison = if include_statistics {
+        read(&[
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-renames",
+            "--numstat",
+            "-z",
+            &comparison_range,
+            "--",
+        ])
+        .ok()
+        .and_then(|output| parse_merge_numstat(&output))
+    } else {
+        None
+    };
     Ok(MergeAnalysis {
         source_ref: source.to_owned(),
         source_oid,
         target_ref,
         target_oid,
+        active_ref,
         kind,
         blocker,
         automatic_mode,
+        incoming_commits,
+        comparison,
     })
 }
 
@@ -661,7 +824,7 @@ pub fn abort_merge_operation(repo_path: &str, op: MergeOperationKind) -> Result<
 
 #[cfg(test)]
 mod preview_tests {
-    use super::{MergeAnalysisKind, merge_tree_kind};
+    use super::{MergeAnalysisKind, merge_tree_kind, parse_merge_numstat};
     use crate::git::executor::GitOutput;
 
     #[test]
@@ -682,5 +845,21 @@ mod preview_tests {
             stderr: String::new(),
         };
         assert_eq!(merge_tree_kind(Ok(output)), MergeAnalysisKind::Conflicts);
+    }
+
+    #[test]
+    fn comparison_stats_count_binary_and_paths_with_tabs() {
+        let stats = parse_merge_numstat("12\t3\tsrc/a\tname.rs\0-\t-\timage.bin\0").unwrap();
+        assert_eq!(
+            (
+                stats.files,
+                stats.additions,
+                stats.deletions,
+                stats.binary_files
+            ),
+            (2, 12, 3, 1)
+        );
+        assert!(parse_merge_numstat("garbage\0").is_none());
+        assert_eq!(parse_merge_numstat("").unwrap().files, 0);
     }
 }

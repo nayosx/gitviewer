@@ -54,6 +54,7 @@ impl eframe::App for GitDiffApp {
         self.drain_rollback_remote_checks();
         self.drain_text_searches(ctx);
         self.drain_search_previews();
+        graph::view::update_drag_project(ctx, self.workspace.selected_project_id);
 
         let title = self.selected_project().map_or_else(
             || APP_NAME.to_owned(),
@@ -704,6 +705,15 @@ impl GitDiffApp {
         ui: &mut egui::Ui,
         pal: &theme::ThemePalette,
     ) {
+        if self
+            .branches
+            .confirm_merge_branch
+            .as_ref()
+            .is_some_and(|state| state.comparison_open)
+        {
+            self.render_merge_comparison(ctx, ui, pal);
+            return;
+        }
         let compact_buttons = self
             .settings
             .toolbar_density
@@ -749,6 +759,7 @@ impl GitDiffApp {
                 }
             },
         );
+        self.tick_merge_drag_hover(ctx);
         if account_action.0 {
             self.refresh_github_account(ctx);
         }
@@ -760,19 +771,166 @@ impl GitDiffApp {
         }
     }
 
+    fn render_merge_comparison(
+        &mut self,
+        ctx: &egui::Context,
+        ui: &mut egui::Ui,
+        pal: &theme::ThemePalette,
+    ) {
+        use crate::features::changes::diff_view::{self, DiffRenderOptions};
+        let Some(state) = self.branches.confirm_merge_branch.as_mut() else {
+            return;
+        };
+        ui.label(ui::typography::section(t(
+            "Comparación con la base común",
+            "Comparison with merge base",
+        )));
+        ui.label(t(
+            "Esta comparación puede diferir del resultado final del merge.",
+            "This comparison may differ from the final merge result.",
+        ));
+        let mut card_action = None;
+        match &state.comparison {
+            None => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(t("Cargando comparación...", "Loading comparison..."));
+                });
+            }
+            Some(Err(error)) => {
+                ui.colored_label(pal.error_fg, error);
+            }
+            Some(Ok(files)) => {
+                let count = state.comparison_limit.min(files.len());
+                let refs: Vec<_> = files[..count].iter().collect();
+                let selected = std::collections::HashSet::new();
+                let options = DiffRenderOptions {
+                    word_wrap: self.settings.word_wrap,
+                    unified_mode: self
+                        .settings
+                        .diff_view_mode
+                        .resolve_unified(ui.available_width()),
+                    default_collapsed: true,
+                    compact_buttons: self
+                        .settings
+                        .toolbar_density
+                        .resolve_compact_cards(ui.available_width()),
+                    inline_header_actions: false,
+                    git_action_busy: true,
+                    show_stage_actions: false,
+                    selected_stage_files: &selected,
+                    allow_discard: false,
+                    editor_label: None,
+                    search_query: "",
+                    search_case_sensitive: false,
+                    search_whole_word: false,
+                    search_match_counts: None,
+                    scroll_to_card: None,
+                    scroll_salt_prefix: "merge_compare_scroll",
+                    left_title: t("Base común", "Merge base"),
+                    right_title: t("Origen", "Source"),
+                    copied_path: &self.copied_path,
+                    empty_hint: t("Sin cambios para comparar.", "No changes to compare."),
+                };
+                egui::ScrollArea::vertical()
+                    .id_salt("merge_comparison")
+                    .show(ui, |ui| {
+                        card_action = diff_view::render_file_cards(
+                            ui,
+                            &refs,
+                            &mut state.comparison_collapsed,
+                            &mut state.comparison_expanded,
+                            pal,
+                            &options,
+                        );
+                        if count < files.len()
+                            && ui
+                                .button(t("Mostrar más archivos", "Show more files"))
+                                .clicked()
+                        {
+                            state.comparison_limit = state.comparison_limit.saturating_add(50);
+                        }
+                    });
+            }
+        }
+        if let Some(action) = card_action {
+            self.handle_card_action(ctx, action);
+        }
+    }
+
     fn render_merge_operation_panel(&mut self, ctx: &egui::Context) {
         use crate::features::branches::MergeOperationPhase as Phase;
         use crate::git::MergeStrategy;
+        if let Some(preview) = self.branches.confirm_merge_branch.as_ref()
+            && self
+                .branches
+                .merge_operation
+                .as_ref()
+                .is_none_or(|operation| {
+                    matches!(
+                        operation.phase,
+                        Phase::Completed | Phase::Aborted | Phase::Failed
+                    )
+                })
+        {
+            let heading = match &preview.analysis {
+                None => t("Merge · Analizando", "Merge · Analyzing"),
+                Some(Ok(_)) => t("Merge · Vista previa lista", "Merge · Preview ready"),
+                Some(Err(_)) => t(
+                    "Merge · Análisis no disponible",
+                    "Merge · Analysis unavailable",
+                ),
+            };
+            egui::TopBottomPanel::bottom("merge_preview_progress").show(ctx, |ui| {
+                egui::CollapsingHeader::new(heading)
+                    .default_open(false)
+                    .show(ui, |ui| match &preview.analysis {
+                        None => {
+                            ui.horizontal(|ui| {
+                                ui.spinner();
+                                ui.label(t("Analizando referencias", "Analyzing references"));
+                            });
+                        }
+                        Some(Ok(_)) => {
+                            ui.label(t(
+                                "Análisis terminado · Vista previa disponible",
+                                "Analysis complete · Preview available",
+                            ));
+                        }
+                        Some(Err(error)) => {
+                            ui.label(format!(
+                                "{}: {error}",
+                                t("Análisis no disponible", "Analysis unavailable")
+                            ));
+                        }
+                    });
+            });
+            return;
+        }
         let Some(operation) = self.branches.merge_operation.as_ref() else {
             return;
         };
+        if operation.phase == Phase::Completed
+            && self.active_view == MainWorkspaceView::BranchGraph
+            && self.graph.is_loading
+        {
+            egui::TopBottomPanel::bottom("merge_refresh_progress").show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(t(
+                        "Merge completado · Actualizando grafo",
+                        "Merge complete · Refreshing graph",
+                    ));
+                });
+            });
+            return;
+        }
         if matches!(
             operation.phase,
             Phase::Completed | Phase::Aborted | Phase::Failed
         ) {
             return;
         }
-        let mut dismiss = false;
         let mut open_resolver = false;
         let mut open_staging = false;
         egui::TopBottomPanel::bottom("merge_operation_panel").show(ctx, |ui| {
@@ -815,11 +973,6 @@ impl GitDiffApp {
                     {
                         open_staging = true;
                     }
-                    if operation.phase != Phase::Executing
-                        && ui.button(t("Cerrar", "Dismiss")).clicked()
-                    {
-                        dismiss = true;
-                    }
                 });
                 if let Some(message) = &operation.message {
                     ui.label(message);
@@ -840,9 +993,6 @@ impl GitDiffApp {
                 }
             });
         });
-        if dismiss {
-            self.branches.merge_operation = None;
-        }
         if open_resolver {
             self.active_view = MainWorkspaceView::MergeConflicts;
         }

@@ -12,8 +12,123 @@ use crate::features::history::{
 use crate::git;
 use crate::i18n::t;
 use crate::jobs::ReadSlot;
+use std::time::{Duration, Instant};
 
 impl GitDiffApp {
+    pub(crate) fn tick_merge_drag_hover(&mut self, ctx: &egui::Context) {
+        use crate::features::graph::{
+            HoverMergeCandidate, HoverMergeDisplay, HoverMergeResult, HoverMergeStatus,
+        };
+        let candidate = ctx.data(|data| {
+            data.get_temp::<HoverMergeCandidate>(egui::Id::new("merge_hover_candidate"))
+        });
+        let now = Instant::now();
+        let changed = self
+            .graph
+            .hover_merge
+            .as_ref()
+            .map(|value| &value.candidate)
+            != candidate.as_ref()
+            || self.graph.hover_generation != self.graph.generation;
+        if changed {
+            if let Some(cancel) = self.graph.hover_cancel.take() {
+                cancel.cancel();
+            }
+            self.graph.hover_rx = None;
+            self.graph.hover_deadline = None;
+            self.graph.hover_generation = self.graph.generation;
+            self.graph.hover_merge = candidate.map(|candidate| {
+                let cached = self
+                    .graph
+                    .hover_cache
+                    .as_ref()
+                    .filter(|(old, generation, at, _)| {
+                        old == &candidate
+                            && *generation == self.graph.generation
+                            && now.duration_since(*at) < Duration::from_secs(3)
+                    });
+                let status = if let Some((_, _, _, kind)) = cached {
+                    HoverMergeStatus::Ready(*kind)
+                } else {
+                    self.graph.hover_deadline = Some(now + Duration::from_millis(350));
+                    HoverMergeStatus::Pending
+                };
+                HoverMergeDisplay { candidate, status }
+            });
+        }
+        if let Some(rx) = &self.graph.hover_rx {
+            match rx.try_recv() {
+                Ok(result) => {
+                    if let Some(display) = self.graph.hover_merge.as_mut() {
+                        display.status = match result {
+                            Ok(kind) => {
+                                self.graph.hover_cache = Some((
+                                    display.candidate.clone(),
+                                    self.graph.generation,
+                                    now,
+                                    kind,
+                                ));
+                                HoverMergeStatus::Ready(kind)
+                            }
+                            Err(_) => HoverMergeStatus::Unavailable,
+                        };
+                    }
+                    self.graph.hover_rx = None;
+                    self.graph.hover_cancel = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    if let Some(display) = self.graph.hover_merge.as_mut() {
+                        display.status = HoverMergeStatus::Unavailable;
+                    }
+                    self.graph.hover_rx = None;
+                    self.graph.hover_cancel = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        if let Some(deadline) = self.graph.hover_deadline {
+            if now < deadline {
+                ctx.request_repaint_after(deadline.saturating_duration_since(now));
+            } else {
+                let project_path = self.selected_project().map(|p| p.record.path.clone());
+                if let (Some(display), Some(project)) =
+                    (self.graph.hover_merge.as_mut(), project_path)
+                {
+                    let source = display.candidate.source.clone();
+                    let target = display.candidate.target.clone();
+                    display.status = HoverMergeStatus::Analyzing;
+                    self.graph.hover_deadline = None;
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    let cancel = crate::git::executor::CancelToken::new();
+                    self.graph.hover_cancel = Some(cancel.clone());
+                    self.graph.hover_rx = Some(rx);
+                    let gate = self.task_coord.read_gate();
+                    let ctx_clone = ctx.clone();
+                    std::thread::spawn(move || {
+                        let _permit = gate.acquire();
+                        let result = git::analyze_merge_hover_cancellable(
+                            &project, &source, &target, &cancel,
+                        )
+                        .map(|analysis| HoverMergeResult {
+                            kind: analysis.kind,
+                            blocker: analysis.blocker,
+                        });
+                        if !cancel.is_cancelled() {
+                            let _ = tx.send(result);
+                            ctx_clone.request_repaint();
+                        }
+                    });
+                }
+            }
+        }
+        if let Some(display) = self.graph.hover_merge.clone() {
+            ctx.data_mut(|data| data.insert_temp(egui::Id::new("merge_hover_display"), display));
+        } else {
+            ctx.data_mut(|data| {
+                data.remove::<HoverMergeDisplay>(egui::Id::new("merge_hover_display"))
+            });
+        }
+    }
     pub(crate) fn spawn_graph_load(&mut self, ctx: &egui::Context) {
         self.spawn_graph_load_mode(ctx, false);
     }
@@ -134,6 +249,10 @@ impl GitDiffApp {
                     && let Some(preview) = self.branches.confirm_merge_branch.as_mut()
                 {
                     preview.cancel = None;
+                    preview.comparison_cancel = None;
+                    preview.comparison_rx = None;
+                    preview.comparison = None;
+                    preview.comparison_open = false;
                     preview.analysis_rx = None;
                     preview.analysis = Some(Err(t(
                         "Las referencias del grafo cambiaron; vuelve a analizar el merge.",

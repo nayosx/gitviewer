@@ -1,8 +1,10 @@
 pub(crate) mod actions;
 pub(crate) mod modals;
 
+use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{self, Receiver, Sender};
 
+use crate::features::changes::parser::FileDiff;
 use crate::git::{BranchCatalog, BranchSyncStatus, MergeAnalysis, MergeStrategy};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -26,6 +28,13 @@ pub(crate) struct MergeBranchConfirmState {
     pub(crate) analysis: Option<Result<MergeAnalysis, String>>,
     pub(crate) analysis_rx: Option<Receiver<Result<MergeAnalysis, String>>>,
     pub(crate) cancel: Option<CancelMergeAnalysis>,
+    pub(crate) comparison_open: bool,
+    pub(crate) comparison: Option<Result<Vec<FileDiff>, String>>,
+    pub(crate) comparison_rx: Option<Receiver<Result<Vec<FileDiff>, String>>>,
+    pub(crate) comparison_cancel: Option<CancelMergeAnalysis>,
+    pub(crate) comparison_collapsed: HashMap<(bool, String), bool>,
+    pub(crate) comparison_expanded: HashSet<(bool, String)>,
+    pub(crate) comparison_limit: usize,
 }
 
 pub(crate) struct CancelMergeAnalysis(pub(crate) crate::git::executor::CancelToken);
@@ -82,6 +91,13 @@ impl MergeBranchConfirmState {
             analysis: None,
             analysis_rx: None,
             cancel: None,
+            comparison_open: false,
+            comparison: None,
+            comparison_rx: None,
+            comparison_cancel: None,
+            comparison_collapsed: HashMap::new(),
+            comparison_expanded: HashSet::new(),
+            comparison_limit: 50,
         }
     }
 }

@@ -450,6 +450,37 @@ fn merge_analysis_checks_snapshots_and_squash_stages_without_moving_head() {
     );
     let analysis = analyze_merge(&repo, "incoming").unwrap();
     assert_eq!(analysis.kind, MergeAnalysisKind::FastForward);
+    run_git(&repo, &["branch", "alternate"]).unwrap();
+    let other_target = crate::git::analyze_merge_target_cancellable(
+        &repo,
+        "incoming",
+        "alternate",
+        &crate::git::executor::CancelToken::new(),
+    )
+    .unwrap();
+    assert_eq!(other_target.active_ref, "main");
+    assert_eq!(other_target.target_ref, "alternate");
+    assert!(merge_analyzed(&repo, &other_target, MergeStrategy::Automatic).is_err());
+    assert_eq!(run_git(&repo, &["rev-parse", "HEAD"]).unwrap(), head);
+    assert_eq!(analysis.incoming_commits, Some(1));
+    let comparison = analysis.comparison.as_ref().expect("comparison statistics");
+    assert_eq!(
+        (
+            comparison.files,
+            comparison.additions,
+            comparison.deletions,
+            comparison.binary_files
+        ),
+        (1, 1, 0, 0)
+    );
+    let comparison_diff = crate::git::get_merge_comparison(
+        &repo,
+        &analysis.target_oid,
+        &analysis.source_oid,
+        &crate::git::executor::CancelToken::new(),
+    )
+    .unwrap();
+    assert!(comparison_diff.contains("+feature"));
     assert_eq!(run_git(&repo, &["rev-parse", "HEAD"]).unwrap(), head);
     assert!(
         run_git(&repo, &["status", "--porcelain"])
