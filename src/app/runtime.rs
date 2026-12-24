@@ -1835,9 +1835,7 @@ impl GitDiffApp {
                         {
                             dismiss = true;
                         }
-                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            ui.add(egui::Label::new(RichText::new(msg).color(fg)).wrap());
-                        });
+                        ui.add(egui::Label::new(RichText::new(msg).color(fg)).wrap());
                     });
                 });
             });
