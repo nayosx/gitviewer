@@ -1,6 +1,41 @@
 use crate::git::paths::FileFingerprint;
 use crate::i18n::t;
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum BranchHeadState {
+    Branch {
+        name: String,
+        oid: String,
+    },
+    Detached {
+        oid: String,
+    },
+    Unborn {
+        name: String,
+    },
+    #[default]
+    Unknown,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum GitMetaField<T> {
+    Present(T),
+    Absent,
+    #[default]
+    Unknown,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WorkingFileGitMeta {
+    pub submodule_state: Option<String>,
+    pub head_mode: GitMetaField<u32>,
+    pub index_mode: GitMetaField<u32>,
+    pub worktree_mode: GitMetaField<u32>,
+    pub head_oid: GitMetaField<String>,
+    pub index_oid: GitMetaField<String>,
+    pub rename_copy_score: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorkingFile {
     pub status: String,
@@ -8,6 +43,8 @@ pub struct WorkingFile {
     pub old_path: Option<String>,
     pub index_status: char,
     pub worktree_status: char,
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub git_meta: WorkingFileGitMeta,
 }
 
 impl WorkingFile {
@@ -134,6 +171,10 @@ pub struct DiffFileStat {
 pub struct WorkingSummary {
     pub files: Vec<WorkingFile>,
     pub branch: String,
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub head_oid: Option<String>,
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub branch_state: BranchHeadState,
     pub upstream: Option<String>,
     pub ahead: usize,
     pub behind: usize,

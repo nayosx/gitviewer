@@ -360,6 +360,7 @@ fn detects_conflicted_porcelain_statuses() {
         old_path: None,
         index_status: x,
         worktree_status: y,
+        git_meta: crate::git::models::WorkingFileGitMeta::default(),
     };
     assert!(mk('U', 'U').is_conflicted());
     assert!(mk('A', 'A').is_conflicted());

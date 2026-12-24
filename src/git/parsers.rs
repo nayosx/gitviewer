@@ -1,6 +1,9 @@
 use std::collections::HashMap;
 
-use crate::git::models::{DiffFileStat, LogCommit, RemoteEntry, SemVerTag, TagInfo, WorkingFile};
+use crate::git::models::{
+    BranchHeadState, DiffFileStat, GitMetaField, LogCommit, RemoteEntry, SemVerTag, TagInfo,
+    WorkingFile, WorkingFileGitMeta,
+};
 use crate::i18n::t;
 
 pub fn shell_quote_arg(arg: &str) -> String {
@@ -206,18 +209,54 @@ pub(super) fn parse_porcelain_z(raw: &str) -> Vec<WorkingFile> {
             old_path,
             index_status: x,
             worktree_status: y,
+            git_meta: WorkingFileGitMeta::default(),
         });
     }
 
     files
 }
 
-/// Parses `git status --porcelain=v2 --branch -uall -z` output into branch sync metadata
-/// and `WorkingFile` entries matching porcelain v1 semantics (`.` mapped to `' '`).
-pub(super) fn parse_porcelain_v2_z(
-    raw: &str,
-) -> (String, Option<String>, usize, usize, Vec<WorkingFile>) {
+pub(super) struct PorcelainV2Summary {
+    pub(super) branch: String,
+    pub(super) head_oid: Option<String>,
+    pub(super) branch_state: BranchHeadState,
+    pub(super) upstream: Option<String>,
+    pub(super) ahead: usize,
+    pub(super) behind: usize,
+    pub(super) files: Vec<WorkingFile>,
+}
+
+fn is_valid_hex_oid(raw: &str) -> bool {
+    (raw.len() == 40 || raw.len() == 64) && raw.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn parse_porcelain_mode(raw: &str) -> GitMetaField<u32> {
+    if raw == "000000" {
+        GitMetaField::Absent
+    } else if raw.len() == 6 && raw.bytes().all(|b| matches!(b, b'0'..=b'7')) {
+        u32::from_str_radix(raw, 8).map_or(GitMetaField::Unknown, GitMetaField::Present)
+    } else {
+        GitMetaField::Unknown
+    }
+}
+
+fn parse_porcelain_oid(raw: &str) -> GitMetaField<String> {
+    if !is_valid_hex_oid(raw) {
+        GitMetaField::Unknown
+    } else if raw.bytes().all(|b| b == b'0') {
+        GitMetaField::Absent
+    } else {
+        GitMetaField::Present(raw.to_string())
+    }
+}
+
+/// Parses `git status --porcelain=v2 --branch -uall -z` output into branch sync metadata,
+/// object/mode metadata, and `WorkingFile` entries matching porcelain v1 semantics
+/// (`.` mapped to `' '`). Missing or unrecognized metadata is preserved explicitly as `Unknown`.
+pub(super) fn parse_porcelain_v2_z(raw: &str) -> PorcelainV2Summary {
     let mut branch = String::new();
+    let mut is_detached = false;
+    let mut raw_head_oid = GitMetaField::Unknown;
     let mut upstream: Option<String> = None;
     let mut ahead = 0usize;
     let mut behind = 0usize;
@@ -240,11 +279,24 @@ pub(super) fn parse_porcelain_v2_z(
         if entry.is_empty() {
             continue;
         }
+        if let Some(rest) = entry.strip_prefix("# branch.oid ") {
+            let oid = rest.trim();
+            if oid == "(initial)" {
+                raw_head_oid = GitMetaField::Absent;
+            } else if is_valid_hex_oid(oid) && !oid.bytes().all(|b| b == b'0') {
+                raw_head_oid = GitMetaField::Present(oid.to_string());
+            } else {
+                raw_head_oid = GitMetaField::Unknown;
+            }
+            continue;
+        }
         if let Some(rest) = entry.strip_prefix("# branch.head ") {
             let b = rest.trim();
             if b == "(detached)" {
+                is_detached = true;
                 branch = "HEAD".to_string();
             } else if !b.is_empty() {
+                is_detached = false;
                 branch = b.to_string();
             }
             continue;
@@ -277,18 +329,31 @@ pub(super) fn parse_porcelain_v2_z(
             let xy = parts.next().unwrap_or("..");
             let x = map_xy(xy.as_bytes().first().copied().unwrap_or(b'.'));
             let y = map_xy(xy.as_bytes().get(1).copied().unwrap_or(b'.'));
-            for _ in 0..6 {
-                let _ = parts.next();
-            }
+            let sub = parts.next().unwrap_or("");
+            let m_h = parts.next().unwrap_or("");
+            let m_i = parts.next().unwrap_or("");
+            let m_w = parts.next().unwrap_or("");
+            let h_h = parts.next().unwrap_or("");
+            let h_i = parts.next().unwrap_or("");
             if let Some(path) = parts.next()
                 && !path.is_empty()
             {
+                let git_meta = WorkingFileGitMeta {
+                    submodule_state: (!sub.is_empty()).then(|| sub.to_string()),
+                    head_mode: parse_porcelain_mode(m_h),
+                    index_mode: parse_porcelain_mode(m_i),
+                    worktree_mode: parse_porcelain_mode(m_w),
+                    head_oid: parse_porcelain_oid(h_h),
+                    index_oid: parse_porcelain_oid(h_i),
+                    rename_copy_score: None,
+                };
                 files.push(WorkingFile {
                     status: make_status(x, y),
                     path: path.to_string(),
                     old_path: None,
                     index_status: x,
                     worktree_status: y,
+                    git_meta,
                 });
             }
         } else if entry.starts_with("2 ") {
@@ -298,18 +363,32 @@ pub(super) fn parse_porcelain_v2_z(
             let xy = parts.next().unwrap_or("..");
             let x = map_xy(xy.as_bytes().first().copied().unwrap_or(b'.'));
             let y = map_xy(xy.as_bytes().get(1).copied().unwrap_or(b'.'));
-            for _ in 0..7 {
-                let _ = parts.next();
-            }
+            let sub = parts.next().unwrap_or("");
+            let m_h = parts.next().unwrap_or("");
+            let m_i = parts.next().unwrap_or("");
+            let m_w = parts.next().unwrap_or("");
+            let h_h = parts.next().unwrap_or("");
+            let h_i = parts.next().unwrap_or("");
+            let x_score = parts.next().unwrap_or("");
             let path = parts.next().unwrap_or("");
             let orig_path = entries.next().filter(|s| !s.is_empty()).map(str::to_string);
             if !path.is_empty() {
+                let git_meta = WorkingFileGitMeta {
+                    submodule_state: (!sub.is_empty()).then(|| sub.to_string()),
+                    head_mode: parse_porcelain_mode(m_h),
+                    index_mode: parse_porcelain_mode(m_i),
+                    worktree_mode: parse_porcelain_mode(m_w),
+                    head_oid: parse_porcelain_oid(h_h),
+                    index_oid: parse_porcelain_oid(h_i),
+                    rename_copy_score: (!x_score.is_empty()).then(|| x_score.to_string()),
+                };
                 files.push(WorkingFile {
                     status: make_status(x, y),
                     path: path.to_string(),
                     old_path: orig_path,
                     index_status: x,
                     worktree_status: y,
+                    git_meta,
                 });
             }
         } else if entry.starts_with("u ") {
@@ -319,37 +398,98 @@ pub(super) fn parse_porcelain_v2_z(
             let xy = parts.next().unwrap_or("UU");
             let x = map_xy(xy.as_bytes().first().copied().unwrap_or(b'U'));
             let y = map_xy(xy.as_bytes().get(1).copied().unwrap_or(b'U'));
-            for _ in 0..8 {
-                let _ = parts.next();
-            }
+            let sub = parts.next().unwrap_or("");
+            let _m1 = parts.next();
+            let _m2 = parts.next();
+            let _m3 = parts.next();
+            let m_w = parts.next().unwrap_or("");
+            let _h1 = parts.next();
+            let _h2 = parts.next();
+            let _h3 = parts.next();
             if let Some(path) = parts.next()
                 && !path.is_empty()
             {
+                let git_meta = WorkingFileGitMeta {
+                    submodule_state: (!sub.is_empty()).then(|| sub.to_string()),
+                    head_mode: GitMetaField::Unknown,
+                    index_mode: GitMetaField::Unknown,
+                    worktree_mode: parse_porcelain_mode(m_w),
+                    head_oid: GitMetaField::Unknown,
+                    index_oid: GitMetaField::Unknown,
+                    rename_copy_score: None,
+                };
                 files.push(WorkingFile {
                     status: make_status(x, y),
                     path: path.to_string(),
                     old_path: None,
                     index_status: x,
                     worktree_status: y,
+                    git_meta,
                 });
             }
         } else if let Some(path) = entry.strip_prefix("? ")
             && !path.is_empty()
         {
+            let git_meta = WorkingFileGitMeta {
+                submodule_state: None,
+                head_mode: GitMetaField::Absent,
+                index_mode: GitMetaField::Absent,
+                worktree_mode: GitMetaField::Unknown,
+                head_oid: GitMetaField::Absent,
+                index_oid: GitMetaField::Absent,
+                rename_copy_score: None,
+            };
             files.push(WorkingFile {
                 status: "??".to_string(),
                 path: path.to_string(),
                 old_path: None,
                 index_status: '?',
                 worktree_status: '?',
+                git_meta,
             });
         }
     }
 
+    let (branch_state, head_oid) = if is_detached {
+        match raw_head_oid {
+            GitMetaField::Present(oid) => {
+                (BranchHeadState::Detached { oid: oid.clone() }, Some(oid))
+            }
+            _ => (BranchHeadState::Unknown, None),
+        }
+    } else if !branch.is_empty() {
+        match raw_head_oid {
+            GitMetaField::Present(oid) => (
+                BranchHeadState::Branch {
+                    name: branch.clone(),
+                    oid: oid.clone(),
+                },
+                Some(oid),
+            ),
+            GitMetaField::Absent => (
+                BranchHeadState::Unborn {
+                    name: branch.clone(),
+                },
+                None,
+            ),
+            GitMetaField::Unknown => (BranchHeadState::Unknown, None),
+        }
+    } else {
+        (BranchHeadState::Unknown, None)
+    };
+
     if branch.is_empty() {
         branch = "HEAD".to_string();
     }
-    (branch, upstream, ahead, behind, files)
+    PorcelainV2Summary {
+        branch,
+        head_oid,
+        branch_state,
+        upstream,
+        ahead,
+        behind,
+        files,
+    }
 }
 
 /// Parses `git diff --numstat -z` output, supporting binary entries (`-\t-\t`) and renames.

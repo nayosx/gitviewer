@@ -888,3 +888,154 @@ fn regression_13_repo_switch_cancels_active_reads_and_rejects_stale_results() {
     assert!(!coord.is_read_current(ReadSlot::GraphLoad, old_graph_req, Some(2), 1));
     assert!(coord.is_read_current(ReadSlot::RepoLoad, new_req, Some(2), 2));
 }
+
+#[test]
+fn regression_h1_header_like_lines_inside_hunks_multi_hunk_and_multi_file() {
+    use crate::features::changes::parser::RowType;
+    use crate::features::search::engine::MatchOrigin;
+
+    let (guard, repo) = TempDirGuard::new("reg_h1_header_like");
+    fs::create_dir_all(guard.0.join("docs")).unwrap();
+    fs::create_dir_all(guard.0.join("sql")).unwrap();
+
+    // File 1: enough unchanged lines between edits so Git emits 2 distinct hunks.
+    let mut notes_lines: Vec<String> = (1..=20).map(|i| format!("line {i}")).collect();
+    notes_lines[1] = "-- legacy divider one".to_string(); // line 2
+    notes_lines[17] = "-- legacy divider two".to_string(); // line 18
+    let notes_base = format!("{}\n", notes_lines.join("\n"));
+    fs::write(guard.0.join("docs/notes.md"), &notes_base).unwrap();
+
+    // File 2: SQL comment starting with `-- ` replaced by `++ ` expression.
+    let sql_base = "SELECT 1;\n-- old sql comment\nSELECT 2;\n";
+    fs::write(guard.0.join("sql/query.sql"), sql_base).unwrap();
+
+    git::run_git(&repo, &["add", "."]).unwrap();
+    git::run_git(&repo, &["commit", "-m", "base"]).unwrap();
+
+    // Modify both files with lines starting with `++ ` and removing lines starting with `-- `.
+    notes_lines[1] = "++ new heading one".to_string(); // line 2
+    notes_lines[2] = "after first marker".to_string(); // line 3
+    notes_lines[17] = "++ new heading two".to_string(); // line 18
+    notes_lines[18] = "after second marker".to_string(); // line 19
+    fs::write(
+        guard.0.join("docs/notes.md"),
+        format!("{}\n", notes_lines.join("\n")),
+    )
+    .unwrap();
+
+    let sql_mod = "SELECT 1;\n++ counter_expr\nSELECT 3;\n";
+    fs::write(guard.0.join("sql/query.sql"), sql_mod).unwrap();
+
+    let raw = git::get_files_diff_batch_with_cancel(
+        &repo,
+        &["docs/notes.md".to_string(), "sql/query.sql".to_string()],
+        false,
+        false,
+        None,
+    )
+    .expect("batch diff");
+    let parsed = parse_side_by_side_diff(&raw, &HashMap::new(), false);
+    assert_eq!(parsed.len(), 2);
+
+    let notes = parsed
+        .iter()
+        .find(|d| d.file_path == "docs/notes.md")
+        .expect("docs/notes.md path preserved");
+    let sql = parsed
+        .iter()
+        .find(|d| d.file_path == "sql/query.sql")
+        .expect("sql/query.sql path preserved");
+
+    assert_eq!(notes.old_path, None);
+    assert_eq!(notes.deletions, 4);
+    assert_eq!(notes.additions, 4);
+    assert_eq!(sql.old_path, None);
+    assert_eq!(sql.deletions, 2);
+    assert_eq!(sql.additions, 2);
+
+    fn find_unified<'a>(
+        diff: &'a FileDiff,
+        kind: RowType,
+        needle: &str,
+    ) -> crate::features::changes::parser::UnifiedRowView<'a> {
+        (0..diff.unified_len())
+            .map(|i| diff.unified_row(i))
+            .find(|r| r.row_type == kind && r.text == needle)
+            .expect("expected unified row")
+    }
+
+    let d1 = find_unified(notes, RowType::Del, "-- legacy divider one");
+    let a1 = find_unified(notes, RowType::Add, "++ new heading one");
+    let a1_next = find_unified(notes, RowType::Add, "after first marker");
+    let d2 = find_unified(notes, RowType::Del, "-- legacy divider two");
+    let a2 = find_unified(notes, RowType::Add, "++ new heading two");
+    let a2_next = find_unified(notes, RowType::Add, "after second marker");
+    let sd = find_unified(sql, RowType::Del, "-- old sql comment");
+    let sa = find_unified(sql, RowType::Add, "++ counter_expr");
+    let sa_next = find_unified(sql, RowType::Add, "SELECT 3;");
+
+    assert_eq!(d1.old_num, Some(2));
+    assert_eq!(a1.new_num, Some(2));
+    assert_eq!(a1_next.new_num, Some(3));
+    assert_eq!(d2.old_num, Some(18));
+    assert_eq!(a2.new_num, Some(18));
+    assert_eq!(a2_next.new_num, Some(19));
+    assert_eq!(sd.old_num, Some(2));
+    assert_eq!(sa.new_num, Some(2));
+    assert_eq!(sa_next.new_num, Some(3));
+
+    // Verify 100% parity with streaming diff search (path, origin, line number, text).
+    let summary = git::get_working_summary_with_cancel(&repo, false, None).expect("summary");
+    let opts = SearchOptions {
+        scope: SearchScope::DiffOnly,
+        ..Default::default()
+    };
+
+    let cases = [
+        (
+            "legacy divider",
+            "docs/notes.md",
+            MatchOrigin::DiffDel,
+            vec![2, 18],
+        ),
+        (
+            "new heading",
+            "docs/notes.md",
+            MatchOrigin::DiffAdd,
+            vec![2, 18],
+        ),
+        (
+            "old sql comment",
+            "sql/query.sql",
+            MatchOrigin::DiffDel,
+            vec![2],
+        ),
+        (
+            "counter_expr",
+            "sql/query.sql",
+            MatchOrigin::DiffAdd,
+            vec![2],
+        ),
+    ];
+    for (query, expected_path, expected_origin, expected_lines) in cases {
+        let (res, counts) =
+            search_in_working_diffs_streaming(&repo, &summary.files, false, query, &opts, None);
+        assert_eq!(res.error, None, "query={query}");
+        assert_eq!(res.total_files, 1, "query={query}");
+        assert_eq!(res.groups[0].file_path, expected_path, "query={query}");
+        assert_eq!(
+            counts.get(&(false, expected_path.to_string())).copied(),
+            Some(expected_lines.len()),
+            "query={query}"
+        );
+        let got_lines: Vec<usize> = res.groups[0]
+            .matches
+            .iter()
+            .map(|m| {
+                assert_eq!(m.origin, expected_origin, "query={query}");
+                m.line_number.expect("line number")
+            })
+            .collect();
+        assert_eq!(got_lines, expected_lines, "query={query}");
+    }
+}

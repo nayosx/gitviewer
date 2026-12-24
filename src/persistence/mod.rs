@@ -1,12 +1,14 @@
 mod migration;
 pub(crate) mod paths;
 pub(crate) mod projects;
+pub(crate) mod reviews;
 pub(crate) mod settings;
 pub(crate) mod shortcuts;
 #[cfg(test)]
 mod tests;
 
 use std::fs;
+use std::path::Path;
 
 use rusqlite::Connection;
 
@@ -26,21 +28,42 @@ pub(crate) struct Database {
     pub(super) conn: Connection,
 }
 
+pub(super) fn configure_connection(conn: &Connection, enable_wal: bool) -> Result<(), String> {
+    if enable_wal {
+        conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")
+            .map_err(|e| format!("No se pudo configurar modo WAL en SQLite: {e}"))?;
+    }
+    conn.execute_batch("PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;")
+        .map_err(|e| format!("No se pudo configurar pragmas de SQLite: {e}"))?;
+    let fk_enabled: i64 = conn
+        .query_row("PRAGMA foreign_keys", [], |row| row.get(0))
+        .map_err(|e| format!("No se pudo verificar PRAGMA foreign_keys: {e}"))?;
+    if fk_enabled != 1 {
+        return Err("SQLite no activó PRAGMA foreign_keys = ON".to_string());
+    }
+    Ok(())
+}
+
 impl Database {
     pub(crate) fn open() -> Result<Self, String> {
         let path = db_file_path();
-        if let Some(parent) = path.parent() {
+        let db = Self::open_at_path(&path)?;
+        db.migrate_legacy_config(&legacy_config_file_path())?;
+        Ok(db)
+    }
+
+    pub(crate) fn open_at_path(path: &Path) -> Result<Self, String> {
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
             fs::create_dir_all(parent)
                 .map_err(|e| format!("No se pudo crear la carpeta de datos: {e}"))?;
         }
-        let conn = Connection::open(&path)
+        let conn = Connection::open(path)
             .map_err(|e| format!("No se pudo abrir la base de datos SQLite: {e}"))?;
-        let _ = conn.execute_batch(
-            "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;",
-        );
+        configure_connection(&conn, true)?;
         let db = Self { conn };
         db.init_schema()?;
-        db.migrate_legacy_config(&legacy_config_file_path())?;
         Ok(db)
     }
 
@@ -48,6 +71,7 @@ impl Database {
     pub(crate) fn open_in_memory() -> Result<Self, String> {
         let conn = Connection::open_in_memory()
             .map_err(|e| format!("No se pudo crear SQLite en memoria: {e}"))?;
+        configure_connection(&conn, false)?;
         let db = Self { conn };
         db.init_schema()?;
         Ok(db)
@@ -82,6 +106,7 @@ impl Database {
                 );
                 ",
             )
-            .map_err(|e| format!("Error inicializando esquema SQLite: {e}"))
+            .map_err(|e| format!("Error inicializando esquema SQLite: {e}"))?;
+        reviews::init_review_schema(&self.conn)
     }
 }

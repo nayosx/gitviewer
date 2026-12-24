@@ -35,14 +35,14 @@ pub(crate) use merge::{
     abort_merge_operation, continue_merge_operation, get_repo_merge_state, merge_branch,
     resolve_delete_modify_conflict, resolve_file_write_and_stage_checked,
 };
-#[cfg(test)]
-pub(crate) use models::WorkingDiff;
 pub(crate) use models::{
     BranchCatalog, BranchSyncStatus, CherryPickOutcome, CommitDetails, ConflictResolveError,
     DeleteModifyResolution, GraphBranchScope, LogCommit, MergeOperationKind, MergeOutcome,
     PullOutcome, RemoteActionError, RemoteEntry, RepoMergeState, ResetMode, StashEntry,
     UntrackedFile, WorkingFile, WorkingSummary,
 };
+#[cfg(test)]
+pub(crate) use models::{BranchHeadState, GitMetaField, WorkingDiff};
 pub(crate) use parsers::{
     build_fetch_prune_command, build_pull_command, build_push_all_tags_command,
     build_push_command_with_options, build_push_tag_command, build_remote_delete_command,

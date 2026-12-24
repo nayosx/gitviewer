@@ -7,7 +7,8 @@ use std::time::{Duration, Instant};
 #[cfg(test)]
 use crate::features::changes::parser::FileDiff;
 use crate::features::changes::parser::{
-    RowType, parse_diff_file_header_path, parse_diff_git_header_paths, unescape_git_c_path,
+    DiffParseSection, RowType, parse_diff_file_header_path, parse_diff_git_header_paths,
+    parse_hunk_range, unescape_git_c_path,
 };
 use crate::git::executor::{CancelToken, GitCommandSpec, GitError, GitExecutor, GitOpKind};
 use crate::git::paths::{PathSecurityError, resolve_existing_repo_file};
@@ -781,16 +782,6 @@ pub fn search_in_diffs(
     (results, per_file_counts)
 }
 
-fn parse_diff_hunk_start(line: &str) -> Option<(usize, usize)> {
-    let rest = line.strip_prefix("@@ -")?;
-    let mut parts = rest.split_whitespace();
-    let left_part = parts.next()?;
-    let right_part = parts.next()?.strip_prefix('+')?;
-    let l_num = left_part.split(',').next()?.parse::<usize>().ok()?;
-    let r_num = right_part.split(',').next()?.parse::<usize>().ok()?;
-    Some((l_num, r_num))
-}
-
 fn format_incomplete_notice(truncated_lines: usize, skipped_untracked: usize) -> Option<String> {
     if truncated_lines == 0 && skipped_untracked == 0 {
         return None;
@@ -898,6 +889,7 @@ pub fn search_in_working_diffs_streaming(
         let mut cur_file = String::new();
         let mut cur_excluded = true;
         let mut cur_binary = false;
+        let mut section = DiffParseSection::FileHeader;
         let mut left_line = 0usize;
         let mut right_line = 0usize;
         let mut group_idx: Option<usize> = None;
@@ -915,6 +907,7 @@ pub fn search_in_working_diffs_streaming(
                     cur_file = new_path;
                     cur_excluded = exclude.is_excluded(&cur_file);
                     cur_binary = false;
+                    section = DiffParseSection::FileHeader;
                     group_idx = None;
                     left_line = 0;
                     right_line = 0;
@@ -923,70 +916,108 @@ pub fn search_in_working_diffs_streaming(
                 if cur_file.is_empty() || cur_excluded || cur_binary {
                     return ControlFlow::Continue(());
                 }
-                if (line.starts_with("Binary files ") && line.ends_with(" differ"))
-                    || line == "GIT binary patch"
-                {
-                    cur_binary = true;
-                    return ControlFlow::Continue(());
-                }
-                if let Some(rt) = line.strip_prefix("rename to ") {
-                    cur_file = unescape_git_c_path(rt);
-                    cur_excluded = exclude.is_excluded(&cur_file);
-                    group_idx = None;
-                    return ControlFlow::Continue(());
-                }
-                if let Some(ct) = line.strip_prefix("copy to ") {
-                    cur_file = unescape_git_c_path(ct);
-                    cur_excluded = exclude.is_excluded(&cur_file);
-                    group_idx = None;
-                    return ControlFlow::Continue(());
-                }
-                if line.starts_with("+++ ") {
-                    if let Some(plus_path) = parse_diff_file_header_path(line, "+++ ")
-                        && plus_path != cur_file
-                    {
-                        cur_file = plus_path;
-                        cur_excluded = exclude.is_excluded(&cur_file);
-                        group_idx = None;
-                    }
-                    return ControlFlow::Continue(());
-                }
-                if line.starts_with("@@") {
-                    if let Some((l, r)) = parse_diff_hunk_start(line) {
-                        left_line = l;
-                        right_line = r;
-                    }
-                    return ControlFlow::Continue(());
-                }
-                if line.starts_with("index ")
-                    || line.starts_with("--- ")
-                    || line.starts_with("new file mode")
-                    || line.starts_with("deleted file mode")
-                    || line.starts_with("rename from ")
-                    || line.starts_with("copy from ")
-                    || line.starts_with("similarity ")
-                    || line.starts_with("dissimilarity ")
-                    || line.starts_with("old mode")
-                    || line.starts_with("new mode")
-                {
-                    return ControlFlow::Continue(());
-                }
 
-                let (row_type, text, line_num) = if let Some(stripped) = line.strip_prefix('-') {
-                    let n = left_line;
-                    left_line += 1;
-                    (RowType::Del, stripped, Some(n))
-                } else if let Some(stripped) = line.strip_prefix('+') {
-                    let n = right_line;
-                    right_line += 1;
-                    (RowType::Add, stripped, Some(n))
-                } else if let Some(stripped) = line.strip_prefix(' ') {
-                    let n = right_line;
-                    left_line += 1;
-                    right_line += 1;
-                    (RowType::Ctx, stripped, Some(n))
-                } else {
-                    return ControlFlow::Continue(());
+                let (row_type, text, line_num) = match section {
+                    DiffParseSection::FileHeader => {
+                        if (line.starts_with("Binary files ") && line.ends_with(" differ"))
+                            || line == "GIT binary patch"
+                        {
+                            cur_binary = true;
+                            return ControlFlow::Continue(());
+                        }
+                        if let Some(rt) = line.strip_prefix("rename to ") {
+                            cur_file = unescape_git_c_path(rt);
+                            cur_excluded = exclude.is_excluded(&cur_file);
+                            group_idx = None;
+                            return ControlFlow::Continue(());
+                        }
+                        if let Some(ct) = line.strip_prefix("copy to ") {
+                            cur_file = unescape_git_c_path(ct);
+                            cur_excluded = exclude.is_excluded(&cur_file);
+                            group_idx = None;
+                            return ControlFlow::Continue(());
+                        }
+                        if line.starts_with("+++ ") {
+                            if let Some(plus_path) = parse_diff_file_header_path(line, "+++ ")
+                                && plus_path != cur_file
+                            {
+                                cur_file = plus_path;
+                                cur_excluded = exclude.is_excluded(&cur_file);
+                                group_idx = None;
+                            }
+                            return ControlFlow::Continue(());
+                        }
+                        if line.starts_with("@@")
+                            && let Some(range) = parse_hunk_range(line)
+                        {
+                            left_line = range.old_start;
+                            right_line = range.new_start;
+                            section = DiffParseSection::from_hunk_range(range);
+                        }
+                        return ControlFlow::Continue(());
+                    }
+                    DiffParseSection::BetweenHunks => {
+                        if line.starts_with("@@")
+                            && let Some(range) = parse_hunk_range(line)
+                        {
+                            left_line = range.old_start;
+                            right_line = range.new_start;
+                            section = DiffParseSection::from_hunk_range(range);
+                        }
+                        return ControlFlow::Continue(());
+                    }
+                    DiffParseSection::InHunk {
+                        mut old_remaining,
+                        mut new_remaining,
+                    } => {
+                        if line.starts_with("@@")
+                            && let Some(range) = parse_hunk_range(line)
+                        {
+                            left_line = range.old_start;
+                            right_line = range.new_start;
+                            section = DiffParseSection::from_hunk_range(range);
+                            return ControlFlow::Continue(());
+                        }
+                        if line.starts_with('\\') {
+                            return ControlFlow::Continue(());
+                        }
+                        let parsed = if let Some(stripped) = line.strip_prefix('-')
+                            && old_remaining > 0
+                        {
+                            let n = left_line;
+                            left_line += 1;
+                            old_remaining -= 1;
+                            (RowType::Del, stripped, Some(n))
+                        } else if let Some(stripped) = line.strip_prefix('+')
+                            && new_remaining > 0
+                        {
+                            let n = right_line;
+                            right_line += 1;
+                            new_remaining -= 1;
+                            (RowType::Add, stripped, Some(n))
+                        } else if let Some(stripped) = line.strip_prefix(' ')
+                            && old_remaining > 0
+                            && new_remaining > 0
+                        {
+                            let n = right_line;
+                            left_line += 1;
+                            right_line += 1;
+                            old_remaining -= 1;
+                            new_remaining -= 1;
+                            (RowType::Ctx, stripped, Some(n))
+                        } else {
+                            return ControlFlow::Continue(());
+                        };
+                        section = if old_remaining == 0 && new_remaining == 0 {
+                            DiffParseSection::BetweenHunks
+                        } else {
+                            DiffParseSection::InHunk {
+                                old_remaining,
+                                new_remaining,
+                            }
+                        };
+                        parsed
+                    }
                 };
 
                 if line_truncated {

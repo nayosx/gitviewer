@@ -312,8 +312,8 @@ pub fn get_working_summary_with_cancel(
             "-z",
         ]);
     let status_out = GitExecutor.run_cancellable(&status_spec, cancel)?.stdout;
-    let (branch, upstream, ahead, behind, files) = parse_porcelain_v2_z(&status_out);
-    let (has_unstaged_tracked, has_staged) = detect_diff_needs(&files);
+    let parsed = parse_porcelain_v2_z(&status_out);
+    let (has_unstaged_tracked, has_staged) = detect_diff_needs(&parsed.files);
 
     let (unstaged_stats, staged_stats) = match (has_unstaged_tracked, has_staged) {
         (true, true) => {
@@ -458,11 +458,13 @@ pub fn get_working_summary_with_cancel(
     };
 
     Ok(WorkingSummary {
-        files,
-        branch,
-        upstream,
-        ahead,
-        behind,
+        files: parsed.files,
+        branch: parsed.branch,
+        head_oid: parsed.head_oid,
+        branch_state: parsed.branch_state,
+        upstream: parsed.upstream,
+        ahead: parsed.ahead,
+        behind: parsed.behind,
         unstaged_stats,
         staged_stats,
     })

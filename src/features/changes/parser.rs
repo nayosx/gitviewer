@@ -746,6 +746,59 @@ fn finalize_parsed_file_diff(mut diff: FileDiff) -> FileDiff {
     diff
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct HunkRange {
+    pub(crate) old_start: usize,
+    pub(crate) old_count: usize,
+    pub(crate) new_start: usize,
+    pub(crate) new_count: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DiffParseSection {
+    FileHeader,
+    InHunk {
+        old_remaining: usize,
+        new_remaining: usize,
+    },
+    BetweenHunks,
+}
+
+impl DiffParseSection {
+    pub(crate) fn from_hunk_range(range: HunkRange) -> Self {
+        if range.old_count == 0 && range.new_count == 0 {
+            Self::BetweenHunks
+        } else {
+            Self::InHunk {
+                old_remaining: range.old_count,
+                new_remaining: range.new_count,
+            }
+        }
+    }
+}
+
+fn parse_hunk_span(part: &str) -> Option<(usize, usize)> {
+    match part.split_once(',') {
+        Some((start, count)) => Some((start.parse().ok()?, count.parse().ok()?)),
+        None => Some((part.parse().ok()?, 1)),
+    }
+}
+
+pub(crate) fn parse_hunk_range(line: &str) -> Option<HunkRange> {
+    let rest = line.strip_prefix("@@ -")?;
+    let mut parts = rest.split_whitespace();
+    let left_part = parts.next()?;
+    let right_part = parts.next()?.strip_prefix('+')?;
+    let (old_start, old_count) = parse_hunk_span(left_part)?;
+    let (new_start, new_count) = parse_hunk_span(right_part)?;
+    Some(HunkRange {
+        old_start,
+        old_count,
+        new_start,
+        new_count,
+    })
+}
+
 pub fn parse_side_by_side_diff(
     raw: &str,
     status_by_path: &HashMap<String, String>,
@@ -757,6 +810,7 @@ pub fn parse_side_by_side_diff(
 
     let mut files: Vec<FileDiff> = Vec::new();
     let mut current: Option<FileDiff> = None;
+    let mut section = DiffParseSection::FileHeader;
     let mut left_line = 0usize;
     let mut right_line = 0usize;
     let mut pending_del_indices: Vec<u32> = Vec::new();
@@ -799,6 +853,9 @@ pub fn parse_side_by_side_diff(
                 diff.old_path = Some(old_path);
             }
             current = Some(diff);
+            section = DiffParseSection::FileHeader;
+            left_line = 0;
+            right_line = 0;
             continue;
         }
 
@@ -806,145 +863,216 @@ pub fn parse_side_by_side_diff(
             continue;
         };
 
-        if line.starts_with("Binary files ") && line.ends_with(" differ")
-            || line == "GIT binary patch"
-        {
-            cur.kind = FileDiffKind::Binary;
-            if cur.lines.is_empty() {
-                let msg = t("[Archivo binario modificado]", "[Binary file changed]");
-                let idx = cur.push_line(None, None, RowType::Hunk, msg);
-                cur.sbs_rows.push(SbsRowRef {
-                    left_idx: idx,
-                    right_idx: idx,
-                });
-            }
-            continue;
-        }
+        match section {
+            DiffParseSection::FileHeader => {
+                if line.starts_with("Binary files ") && line.ends_with(" differ")
+                    || line == "GIT binary patch"
+                {
+                    cur.kind = FileDiffKind::Binary;
+                    if cur.lines.is_empty() {
+                        let msg = t("[Archivo binario modificado]", "[Binary file changed]");
+                        let idx = cur.push_line(None, None, RowType::Hunk, msg);
+                        cur.sbs_rows.push(SbsRowRef {
+                            left_idx: idx,
+                            right_idx: idx,
+                        });
+                    }
+                    continue;
+                }
 
-        if let Some(rf) = line.strip_prefix("rename from ") {
-            cur.old_path = Some(unescape_git_c_path(rf));
-            cur.status = status_by_path
-                .get(&cur.file_path)
-                .cloned()
-                .unwrap_or_else(|| "R".to_string());
-            continue;
-        }
-        if let Some(rt) = line.strip_prefix("rename to ") {
-            cur.file_path = unescape_git_c_path(rt);
-            cur.status = status_by_path
-                .get(&cur.file_path)
-                .cloned()
-                .unwrap_or_else(|| "R".to_string());
-            continue;
-        }
-        if let Some(cf) = line.strip_prefix("copy from ") {
-            cur.old_path = Some(unescape_git_c_path(cf));
-            cur.status = status_by_path
-                .get(&cur.file_path)
-                .cloned()
-                .unwrap_or_else(|| "C".to_string());
-            continue;
-        }
-        if let Some(ct) = line.strip_prefix("copy to ") {
-            cur.file_path = unescape_git_c_path(ct);
-            cur.status = status_by_path
-                .get(&cur.file_path)
-                .cloned()
-                .unwrap_or_else(|| "C".to_string());
-            continue;
-        }
+                if let Some(rf) = line.strip_prefix("rename from ") {
+                    cur.old_path = Some(unescape_git_c_path(rf));
+                    cur.status = status_by_path
+                        .get(&cur.file_path)
+                        .cloned()
+                        .unwrap_or_else(|| "R".to_string());
+                    continue;
+                }
+                if let Some(rt) = line.strip_prefix("rename to ") {
+                    cur.file_path = unescape_git_c_path(rt);
+                    cur.status = status_by_path
+                        .get(&cur.file_path)
+                        .cloned()
+                        .unwrap_or_else(|| "R".to_string());
+                    continue;
+                }
+                if let Some(cf) = line.strip_prefix("copy from ") {
+                    cur.old_path = Some(unescape_git_c_path(cf));
+                    cur.status = status_by_path
+                        .get(&cur.file_path)
+                        .cloned()
+                        .unwrap_or_else(|| "C".to_string());
+                    continue;
+                }
+                if let Some(ct) = line.strip_prefix("copy to ") {
+                    cur.file_path = unescape_git_c_path(ct);
+                    cur.status = status_by_path
+                        .get(&cur.file_path)
+                        .cloned()
+                        .unwrap_or_else(|| "C".to_string());
+                    continue;
+                }
 
-        if line.starts_with("+++ ") {
-            if let Some(plus_path) = parse_diff_file_header_path(line, "+++ ")
-                && plus_path != cur.file_path
-            {
-                cur.file_path = plus_path;
-                if let Some(st) = status_by_path.get(&cur.file_path) {
-                    cur.status = st.clone();
+                if line.starts_with("+++ ") {
+                    if let Some(plus_path) = parse_diff_file_header_path(line, "+++ ")
+                        && plus_path != cur.file_path
+                    {
+                        cur.file_path = plus_path;
+                        if let Some(st) = status_by_path.get(&cur.file_path) {
+                            cur.status = st.clone();
+                        }
+                    }
+                    continue;
+                }
+                if line.starts_with("--- ") {
+                    if let Some(minus_path) = parse_diff_file_header_path(line, "--- ")
+                        && minus_path != cur.file_path
+                        && cur.old_path.is_none()
+                    {
+                        cur.old_path = Some(minus_path);
+                    }
+                    continue;
+                }
+
+                if line.starts_with("new file mode") {
+                    cur.status = status_by_path
+                        .get(&cur.file_path)
+                        .cloned()
+                        .unwrap_or_else(|| "A".to_string());
+                    continue;
+                }
+                if line.starts_with("deleted file mode") {
+                    cur.status = status_by_path
+                        .get(&cur.file_path)
+                        .cloned()
+                        .unwrap_or_else(|| "D".to_string());
+                    continue;
+                }
+                if line.starts_with("@@")
+                    && let Some(range) = parse_hunk_range(line)
+                {
+                    flush_pending(
+                        &mut current,
+                        &mut pending_del_indices,
+                        &mut pending_add_indices,
+                    );
+                    left_line = range.old_start;
+                    right_line = range.new_start;
+                    section = DiffParseSection::from_hunk_range(range);
+                    if let Some(cur) = current.as_mut() {
+                        let idx = cur.push_line(None, None, RowType::Hunk, line);
+                        cur.sbs_rows.push(SbsRowRef {
+                            left_idx: idx,
+                            right_idx: idx,
+                        });
+                    }
                 }
             }
-            continue;
-        }
-        if line.starts_with("--- ") {
-            if let Some(minus_path) = parse_diff_file_header_path(line, "--- ")
-                && minus_path != cur.file_path
-                && cur.old_path.is_none()
-            {
-                cur.old_path = Some(minus_path);
+            DiffParseSection::BetweenHunks => {
+                if line.starts_with("@@")
+                    && let Some(range) = parse_hunk_range(line)
+                {
+                    flush_pending(
+                        &mut current,
+                        &mut pending_del_indices,
+                        &mut pending_add_indices,
+                    );
+                    left_line = range.old_start;
+                    right_line = range.new_start;
+                    section = DiffParseSection::from_hunk_range(range);
+                    if let Some(cur) = current.as_mut() {
+                        let idx = cur.push_line(None, None, RowType::Hunk, line);
+                        cur.sbs_rows.push(SbsRowRef {
+                            left_idx: idx,
+                            right_idx: idx,
+                        });
+                    }
+                }
             }
-            continue;
-        }
+            DiffParseSection::InHunk {
+                mut old_remaining,
+                mut new_remaining,
+            } => {
+                if line.starts_with("@@")
+                    && let Some(range) = parse_hunk_range(line)
+                {
+                    flush_pending(
+                        &mut current,
+                        &mut pending_del_indices,
+                        &mut pending_add_indices,
+                    );
+                    left_line = range.old_start;
+                    right_line = range.new_start;
+                    section = DiffParseSection::from_hunk_range(range);
+                    if let Some(cur) = current.as_mut() {
+                        let idx = cur.push_line(None, None, RowType::Hunk, line);
+                        cur.sbs_rows.push(SbsRowRef {
+                            left_idx: idx,
+                            right_idx: idx,
+                        });
+                    }
+                    continue;
+                }
+                if line.starts_with('\\') {
+                    continue;
+                }
 
-        if line.starts_with("new file mode") {
-            cur.status = status_by_path
-                .get(&cur.file_path)
-                .cloned()
-                .unwrap_or_else(|| "A".to_string());
-            continue;
-        }
-        if line.starts_with("deleted file mode") {
-            cur.status = status_by_path
-                .get(&cur.file_path)
-                .cloned()
-                .unwrap_or_else(|| "D".to_string());
-            continue;
-        }
-        if line.starts_with("index ")
-            || line.starts_with("similarity index ")
-            || line.starts_with("dissimilarity index ")
-            || line.starts_with("old mode ")
-            || line.starts_with("new mode ")
-        {
-            continue;
-        }
+                if let Some(stripped) = line.strip_prefix('-')
+                    && old_remaining > 0
+                {
+                    let idx = cur.push_line(Some(left_line), None, RowType::Del, stripped);
+                    if idx != NO_LINE {
+                        pending_del_indices.push(idx);
+                    }
+                    left_line += 1;
+                    old_remaining -= 1;
+                } else if let Some(stripped) = line.strip_prefix('+')
+                    && new_remaining > 0
+                {
+                    let idx = cur.push_line(None, Some(right_line), RowType::Add, stripped);
+                    if idx != NO_LINE {
+                        pending_add_indices.push(idx);
+                    }
+                    right_line += 1;
+                    new_remaining -= 1;
+                } else if let Some(stripped) = line.strip_prefix(' ')
+                    && old_remaining > 0
+                    && new_remaining > 0
+                {
+                    flush_pending(
+                        &mut current,
+                        &mut pending_del_indices,
+                        &mut pending_add_indices,
+                    );
+                    if let Some(cur) = current.as_mut() {
+                        let idx = cur.push_line(
+                            Some(left_line),
+                            Some(right_line),
+                            RowType::Ctx,
+                            stripped,
+                        );
+                        cur.sbs_rows.push(SbsRowRef {
+                            left_idx: idx,
+                            right_idx: idx,
+                        });
+                    }
+                    left_line += 1;
+                    right_line += 1;
+                    old_remaining -= 1;
+                    new_remaining -= 1;
+                } else {
+                    continue;
+                }
 
-        if line.starts_with("@@") {
-            flush_pending(
-                &mut current,
-                &mut pending_del_indices,
-                &mut pending_add_indices,
-            );
-            if let Some((l_start, r_start)) = parse_hunk_header(line) {
-                left_line = l_start;
-                right_line = r_start;
+                section = if old_remaining == 0 && new_remaining == 0 {
+                    DiffParseSection::BetweenHunks
+                } else {
+                    DiffParseSection::InHunk {
+                        old_remaining,
+                        new_remaining,
+                    }
+                };
             }
-            if let Some(cur) = current.as_mut() {
-                let idx = cur.push_line(None, None, RowType::Hunk, line);
-                cur.sbs_rows.push(SbsRowRef {
-                    left_idx: idx,
-                    right_idx: idx,
-                });
-            }
-            continue;
-        }
-
-        if let Some(stripped) = line.strip_prefix('-') {
-            let idx = cur.push_line(Some(left_line), None, RowType::Del, stripped);
-            if idx != NO_LINE {
-                pending_del_indices.push(idx);
-            }
-            left_line += 1;
-        } else if let Some(stripped) = line.strip_prefix('+') {
-            let idx = cur.push_line(None, Some(right_line), RowType::Add, stripped);
-            if idx != NO_LINE {
-                pending_add_indices.push(idx);
-            }
-            right_line += 1;
-        } else if let Some(stripped) = line.strip_prefix(' ') {
-            flush_pending(
-                &mut current,
-                &mut pending_del_indices,
-                &mut pending_add_indices,
-            );
-            if let Some(cur) = current.as_mut() {
-                let idx = cur.push_line(Some(left_line), Some(right_line), RowType::Ctx, stripped);
-                cur.sbs_rows.push(SbsRowRef {
-                    left_idx: idx,
-                    right_idx: idx,
-                });
-            }
-            left_line += 1;
-            right_line += 1;
         }
     }
 
@@ -958,16 +1086,6 @@ pub fn parse_side_by_side_diff(
     }
 
     files
-}
-
-fn parse_hunk_header(line: &str) -> Option<(usize, usize)> {
-    let rest = line.strip_prefix("@@ -")?;
-    let mut parts = rest.split_whitespace();
-    let left_part = parts.next()?;
-    let right_part = parts.next()?.strip_prefix('+')?;
-    let l_num = left_part.split(',').next()?.parse::<usize>().ok()?;
-    let r_num = right_part.split(',').next()?.parse::<usize>().ok()?;
-    Some((l_num, r_num))
 }
 
 pub fn untracked_to_file_diff(file: &UntrackedFile) -> FileDiff {
@@ -1142,5 +1260,61 @@ index 1111111..2222222 100644
         assert!(!lp[0].changed);
         assert_eq!(rp.len(), 1);
         assert!(!rp[0].changed);
+    }
+
+    #[test]
+    fn hunk_range_and_first_line_header_like_content() {
+        assert_eq!(
+            parse_hunk_range("@@ -1 +1 @@"),
+            Some(HunkRange {
+                old_start: 1,
+                old_count: 1,
+                new_start: 1,
+                new_count: 1,
+            })
+        );
+        assert_eq!(
+            parse_hunk_range("@@ -0,0 +1,2 @@"),
+            Some(HunkRange {
+                old_start: 0,
+                old_count: 0,
+                new_start: 1,
+                new_count: 2,
+            })
+        );
+        assert_eq!(
+            parse_hunk_range("@@ -1,2 +0,0 @@"),
+            Some(HunkRange {
+                old_start: 1,
+                old_count: 2,
+                new_start: 0,
+                new_count: 0,
+            })
+        );
+
+        let raw = "\
+diff --git a/sql/sample.sql b/sql/sample.sql
+index 1111111..2222222 100644
+--- a/sql/sample.sql
++++ b/sql/sample.sql
+@@ -1,2 +1,2 @@
+--- first deleted comment
++++ first added marker
+ keep
+";
+        let diffs = parse_side_by_side_diff(raw, &HashMap::new(), false);
+        assert_eq!(diffs.len(), 1);
+        assert_eq!(diffs[0].file_path, "sql/sample.sql");
+        assert_eq!(diffs[0].old_path, None);
+        assert_eq!(diffs[0].additions, 1);
+        assert_eq!(diffs[0].deletions, 1);
+        let del = diffs[0].unified_row(1);
+        assert_eq!(del.row_type, RowType::Del);
+        assert_eq!(del.old_num, Some(1));
+        assert_eq!(del.text, "-- first deleted comment");
+        let add = diffs[0].unified_row(2);
+        assert_eq!(add.row_type, RowType::Add);
+        assert_eq!(add.new_num, Some(1));
+        assert_eq!(add.text, "++ first added marker");
     }
 }

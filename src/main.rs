@@ -15,6 +15,8 @@ mod platform;
 mod stage1_tests;
 #[cfg(test)]
 mod stage3_tests;
+#[cfg(test)]
+mod stage4_tests;
 mod syntax;
 mod theme;
 mod ui;
