@@ -98,6 +98,15 @@ pub struct ThemePalette {
 }
 
 impl ThemePalette {
+    /// Projected history uses a distinct violet adjusted to the graph surface.
+    pub fn merge_preview_color(&self) -> Color32 {
+        if readable_on(self.graph_surface_bg) == Color32::BLACK {
+            Color32::from_rgb(126, 34, 206)
+        } else {
+            Color32::from_rgb(192, 132, 252)
+        }
+    }
+
     pub fn graph_lane(&self, index: usize) -> Color32 {
         let colors = if self.canvas_bg.r() > 180 {
             // WCAG 1.4.11 light branch-lane palette (≥ 3.0:1 on #FFFFFF and #EDEDF9)

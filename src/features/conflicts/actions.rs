@@ -24,6 +24,8 @@ impl GitDiffApp {
         self.conflicts.pending_scroll = None;
         self.conflicts.expanded_contexts.clear();
         self.branches.confirm_merge_branch = None;
+        self.branches.quick_merge = None;
+        self.branches.merge_operation = None;
         self.conflicts.confirm_abort_merge = false;
         self.conflicts.confirm_finish_merge = None;
         self.branches.sync = BranchSyncStatus::default();
@@ -393,6 +395,12 @@ impl GitDiffApp {
         let Some(request_id) = self.begin_project_action(project_id, action_label) else {
             return;
         };
+        if let Some(operation) = self.branches.merge_operation.as_mut() {
+            use crate::features::branches::MergeOperationPhase as Phase;
+            operation.request_id = request_id;
+            operation.pending_transition = Some((operation.phase, Phase::Completed));
+            operation.phase = Phase::Executing;
+        }
         let tx = self.action_tx.clone();
         let ctx_clone = ctx.clone();
 
@@ -440,6 +448,12 @@ impl GitDiffApp {
         let Some(request_id) = self.begin_project_action(project_id, action_label) else {
             return;
         };
+        if let Some(operation) = self.branches.merge_operation.as_mut() {
+            use crate::features::branches::MergeOperationPhase as Phase;
+            operation.request_id = request_id;
+            operation.pending_transition = Some((operation.phase, Phase::Aborted));
+            operation.phase = Phase::Executing;
+        }
         let tx = self.action_tx.clone();
         let ctx_clone = ctx.clone();
 

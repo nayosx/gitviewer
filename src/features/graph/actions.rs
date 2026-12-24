@@ -128,6 +128,19 @@ impl GitDiffApp {
             self.graph.is_loading = false;
             self.graph.error = res.error;
             if self.graph.error.is_none() {
+                if self.graph.refs_snapshot.is_some()
+                    && res.refs_snapshot.is_some()
+                    && self.graph.refs_snapshot != res.refs_snapshot
+                    && let Some(preview) = self.branches.confirm_merge_branch.as_mut()
+                {
+                    preview.cancel = None;
+                    preview.analysis_rx = None;
+                    preview.analysis = Some(Err(t(
+                        "Las referencias del grafo cambiaron; vuelve a analizar el merge.",
+                        "Graph references changed; analyze the merge again.",
+                    )
+                    .to_string()));
+                }
                 if res.append {
                     let unique_commits: Vec<_> = res
                         .commits
@@ -215,10 +228,14 @@ impl GitDiffApp {
                 }
             }
             GraphViewAction::MergeRef(source_ref) => {
-                self.branches.confirm_merge_branch = Some(MergeBranchConfirmState {
-                    source_ref,
-                    no_ff: false,
-                });
+                self.branches.quick_merge = None;
+                self.branches.confirm_merge_branch = Some(MergeBranchConfirmState::new(source_ref));
+            }
+            GraphViewAction::MergeTo { source, target } => {
+                self.branches.quick_merge = None;
+                let mut state = MergeBranchConfirmState::new(source);
+                state.requested_target = Some(target);
+                self.branches.confirm_merge_branch = Some(state);
             }
             GraphViewAction::CreateBranchAt {
                 base_ref,

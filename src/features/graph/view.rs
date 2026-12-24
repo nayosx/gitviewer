@@ -2,7 +2,10 @@ use eframe::egui;
 use eframe::egui::{Color32, Pos2, Rect, RichText, ScrollArea, Stroke, epaint::CubicBezierShape};
 
 use crate::features::graph::layout::{BranchBookmark, GraphLayout, GraphRow, ParsedRef};
-use crate::git::{GraphBranchScope, LogCommit, ResetMode};
+use crate::git::{
+    AutomaticMergeMode, GraphBranchScope, LogCommit, MergeAnalysis, MergeAnalysisKind,
+    MergeStrategy, ResetMode,
+};
 use crate::i18n::{self, t};
 use crate::icons;
 use crate::theme::ThemePalette;
@@ -16,6 +19,142 @@ const AUTHOR_COL_W: f32 = 92.0;
 const DATE_COL_W: f32 = 105.0;
 const COL_GAP: f32 = 8.0;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Projection {
+    None,
+    FastForward,
+    MergeCommit,
+    Squash,
+}
+
+fn projection(
+    kind: MergeAnalysisKind,
+    strategy: MergeStrategy,
+    automatic: AutomaticMergeMode,
+) -> Projection {
+    use MergeAnalysisKind as K;
+    use MergeStrategy as S;
+    match (kind, strategy) {
+        (K::AlreadyMerged | K::Unrelated | K::Unknown, _) => Projection::None,
+        (_, S::Automatic) if automatic == AutomaticMergeMode::Unknown => Projection::None,
+        (K::FastForward, S::Automatic) if automatic == AutomaticMergeMode::NoFastForward => {
+            Projection::MergeCommit
+        }
+        (K::FastForward, S::Automatic | S::FastForwardOnly) => Projection::FastForward,
+        (K::Clean | K::Conflicts, S::Automatic)
+            if automatic == AutomaticMergeMode::FastForwardOnly =>
+        {
+            Projection::None
+        }
+        (K::Clean | K::Conflicts, S::FastForwardOnly) => Projection::None,
+        (_, S::Squash) => Projection::Squash,
+        _ => Projection::MergeCommit,
+    }
+}
+
+fn dashed_line(painter: &egui::Painter, from: Pos2, to: Pos2, color: Color32) {
+    let delta = to - from;
+    let length = delta.length();
+    if length < 1.0 {
+        return;
+    }
+    let mut offset = 0.0;
+    while offset < length {
+        let end = (offset + 4.0_f32).min(length);
+        painter.line_segment(
+            [
+                from + delta * (offset / length),
+                from + delta * (end / length),
+            ],
+            Stroke::new(1.5_f32, color),
+        );
+        offset += 7.0;
+    }
+}
+
+fn dashed_circle(painter: &egui::Painter, center: Pos2, radius: f32, color: Color32) {
+    const SEGMENTS: usize = 16;
+    for segment in (0..SEGMENTS).step_by(2) {
+        let a = std::f32::consts::TAU * segment as f32 / SEGMENTS as f32;
+        let b = std::f32::consts::TAU * (segment + 1) as f32 / SEGMENTS as f32;
+        painter.line_segment(
+            [
+                center + egui::vec2(a.cos(), a.sin()) * radius,
+                center + egui::vec2(b.cos(), b.sin()) * radius,
+            ],
+            Stroke::new(2.0_f32, color),
+        );
+    }
+}
+
+fn valid_branch_drop(source: &str, target: &str, target_is_remote: bool) -> bool {
+    !target_is_remote && source != target
+}
+
+#[derive(Clone)]
+struct BranchDragPayload(String);
+
+fn branch_drag_response(
+    ui: &egui::Ui,
+    response: egui::Response,
+    name: &str,
+    is_remote: bool,
+    is_head: bool,
+    pal: &ThemePalette,
+    action: &mut Option<GraphViewAction>,
+) -> egui::Response {
+    let response = response.interact(egui::Sense::click_and_drag());
+    let reference = if is_remote {
+        format!("refs/remotes/{name}")
+    } else {
+        format!("refs/heads/{name}")
+    };
+    response.dnd_set_drag_payload(BranchDragPayload(reference.clone()));
+    if response.dragged() {
+        ui.painter().rect_stroke(
+            response.rect,
+            4.0,
+            Stroke::new(2.0_f32, pal.success_fg),
+            egui::StrokeKind::Inside,
+        );
+    }
+    let mut tooltip = t(
+        "Arrastra esta rama sobre otra para previsualizar el merge",
+        "Drag this branch onto another to preview the merge",
+    );
+    if let Some(payload) = response.dnd_hover_payload::<BranchDragPayload>() {
+        let valid = valid_branch_drop(&payload.0, &reference, is_remote);
+        tooltip = if !valid {
+            t(
+                "Destino inválido: elige otra rama local",
+                "Invalid target: choose another local branch",
+            )
+        } else if is_head {
+            t("Soltar para analizar el merge", "Drop to analyze the merge")
+        } else {
+            t(
+                "El destino no está activo; debes cambiar de rama explícitamente",
+                "The target is not active; switch branches explicitly",
+            )
+        };
+        ui.painter().rect_stroke(
+            response.rect,
+            4.0,
+            Stroke::new(2.0_f32, if valid { pal.accent_blue } else { pal.error_fg }),
+            egui::StrokeKind::Inside,
+        );
+    }
+    if let Some(payload) = response.dnd_release_payload::<BranchDragPayload>()
+        && valid_branch_drop(&payload.0, &reference, is_remote)
+    {
+        *action = Some(GraphViewAction::MergeTo {
+            source: payload.0.clone(),
+            target: name.to_owned(),
+        });
+    }
+    response.on_hover_text(tooltip)
+}
+
 pub enum GraphViewAction {
     BackToChanges,
     ChangeScope(GraphBranchScope),
@@ -24,6 +163,10 @@ pub enum GraphViewAction {
     OpenCommitDetail(LogCommit),
     SwitchBranch(String),
     MergeRef(String),
+    MergeTo {
+        source: String,
+        target: String,
+    },
     CreateBranchAt {
         base_ref: String,
         suggested_name: String,
@@ -101,6 +244,7 @@ pub fn render_branch_graph(
     has_more: bool,
     is_loading: bool,
     error: Option<&str>,
+    preview: Option<(&MergeAnalysis, MergeStrategy)>,
     pal: &ThemePalette,
     git_action_busy: bool,
     compact_buttons: bool,
@@ -109,6 +253,11 @@ pub fn render_branch_graph(
     let mut action: Option<GraphViewAction> = None;
     let avail_w = ui.available_width();
     let compact = avail_w < 780.0;
+    let active_branch = layout
+        .bookmarks
+        .iter()
+        .find(|b| b.is_head)
+        .map(|b| b.name.as_str());
 
     // 1. Toolbar
     ui.horizontal_wrapped(|ui| {
@@ -200,6 +349,44 @@ pub fn render_branch_graph(
     if let Some(err) = error {
         ui.colored_label(pal.error_fg, format!("Error: {err}"));
     }
+    if let Some((analysis, strategy)) = preview {
+        let source = analysis
+            .source_ref
+            .strip_prefix("refs/heads/")
+            .or_else(|| analysis.source_ref.strip_prefix("refs/remotes/"))
+            .unwrap_or(&analysis.source_ref);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                RichText::new(format!("{}: {}", t("Origen", "Source"), source))
+                    .small()
+                    .color(pal.success_fg),
+            );
+            ui.label(
+                RichText::new(format!(
+                    "{}: {}",
+                    t("Destino", "Target"),
+                    analysis.target_ref
+                ))
+                .small()
+                .color(pal.accent_blue),
+            );
+            let label = match projection(analysis.kind, strategy, analysis.automatic_mode) {
+                Projection::FastForward => {
+                    t("Posición futura de destino", "Future target position")
+                }
+                Projection::MergeCommit => {
+                    t("Commit de merge proyectado", "Projected merge commit")
+                }
+                Projection::Squash => t("Commit squash futuro", "Future squash commit"),
+                Projection::None => t("Sin proyección disponible", "No projection available"),
+            };
+            ui.label(
+                RichText::new(label)
+                    .small()
+                    .color(pal.merge_preview_color()),
+            );
+        });
+    }
 
     // 2. Interactive branch bookmark strip
     if !layout.bookmarks.is_empty() {
@@ -210,6 +397,7 @@ pub fn render_branch_graph(
             show_remote_bookmarks,
             selected_hash,
             pending_scroll_hash,
+            &mut action,
             pal,
         );
     }
@@ -232,7 +420,11 @@ pub fn render_branch_graph(
     let selected_commit_idx = selected_hash
         .as_deref()
         .and_then(|h| hash_to_idx.get(h).copied());
-    let reserve_header = 26.0;
+    let projected = preview.map_or(Projection::None, |(analysis, strategy)| {
+        projection(analysis.kind, strategy, analysis.automatic_mode)
+    });
+    let show_ghost = matches!(projected, Projection::MergeCommit | Projection::Squash);
+    let reserve_header = 26.0 + if show_ghost { ROW_HEIGHT } else { 0.0 };
     let reserve_pager = if has_more && !is_loading {
         tokens::BUTTON_HEIGHT + tokens::SM
     } else {
@@ -297,7 +489,7 @@ pub fn render_branch_graph(
             34.0
         } else {
             (visible_lanes as f32) * LANE_SPACING + 18.0
-        };
+        } + if preview.is_some() { 18.0 } else { 0.0 };
         let show_author = avail_w >= 680.0;
         let surface_bg = pal.graph_surface_bg;
         let row_hover_bg = ui.visuals().widgets.hovered.weak_bg_fill;
@@ -312,8 +504,40 @@ pub fn render_branch_graph(
 
                 render_graph_column_header(ui, graph_col_w, show_author, pal, frame_border);
 
+                // This is a transient drawing surface, not a commit or cached graph row.
+                let ghost = if show_ghost {
+                    let (rect, _) = ui.allocate_exact_size(
+                        egui::vec2(ui.available_width(), ROW_HEIGHT),
+                        egui::Sense::hover(),
+                    );
+                    let columns = compute_graph_columns(rect, graph_col_w, show_author, 6.0);
+                    let center = Pos2::new(columns.graph_rect.right() - 10.0, rect.center().y);
+                    let color = pal.merge_preview_color();
+                    dashed_circle(ui.painter(), center, 6.5, color);
+                    let mut label_ui = ui.new_child(
+                        egui::UiBuilder::new()
+                            .max_rect(columns.subject_rect)
+                            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                    );
+                    label_ui.set_clip_rect(ui.clip_rect().intersect(columns.subject_rect));
+                    let title = if projected == Projection::Squash {
+                        t("Commit squash proyectado", "Projected squash commit")
+                    } else {
+                        t("Commit de merge proyectado", "Projected merge commit")
+                    };
+                    label_ui.add(
+                        egui::Label::new(RichText::new(title).small().strong().color(color))
+                            .truncate(),
+                    );
+                    Some(center)
+                } else {
+                    None
+                };
+
                 scroll_area.show_rows(ui, ROW_HEIGHT, visible_count, |ui, row_range| {
                     ui.set_min_width(ui.available_width());
+                    let mut source_pos = None;
+                    let mut target_pos = None;
                     for vis_idx in row_range {
                         let commit_idx = if is_filtered {
                             cached_filtered_indices[vis_idx]
@@ -325,7 +549,7 @@ pub fn render_branch_graph(
                         let is_selected =
                             selected_hash.as_deref() == Some(commit.full_hash.as_str());
 
-                        render_graph_row(
+                        let row_rect = render_graph_row(
                             ui,
                             vis_idx,
                             commit,
@@ -338,9 +562,57 @@ pub fn render_branch_graph(
                             row_hover_bg,
                             pal,
                             git_action_busy,
+                            active_branch,
                             selected_hash,
                             &mut action,
                         );
+                        if let Some((analysis, _)) = preview {
+                            let col = if is_filtered {
+                                0
+                            } else {
+                                row_layout.map_or(0, |row| row.commit_col)
+                            };
+                            let pos = Pos2::new(lane_x(row_rect.left(), col), row_rect.center().y);
+                            if commit.full_hash == analysis.source_oid {
+                                source_pos = Some(pos);
+                            }
+                            if commit.full_hash == analysis.target_oid {
+                                target_pos = Some(pos);
+                            }
+                            if commit.full_hash == analysis.source_oid {
+                                ui.painter().circle_stroke(
+                                    pos,
+                                    7.0,
+                                    Stroke::new(1.5_f32, pal.success_fg),
+                                );
+                            }
+                            if commit.full_hash == analysis.target_oid {
+                                ui.painter().circle_stroke(
+                                    pos,
+                                    9.0,
+                                    Stroke::new(1.5_f32, pal.accent_blue),
+                                );
+                            }
+                        }
+                    }
+                    if let Some((analysis, strategy)) = preview {
+                        let kind = projection(analysis.kind, strategy, analysis.automatic_mode);
+                        let painter = ui.painter();
+                        let color = pal.merge_preview_color();
+                        if kind == Projection::FastForward {
+                            if let Some(source) = source_pos {
+                                dashed_circle(painter, source, 10.0, color);
+                            }
+                        } else if let Some(ghost) = ghost {
+                            if let Some(target) = target_pos {
+                                dashed_line(painter, ghost, target, color);
+                            }
+                            if kind == Projection::MergeCommit
+                                && let Some(source) = source_pos
+                            {
+                                dashed_line(painter, ghost, source, color);
+                            }
+                        }
                     }
                 });
             });
@@ -383,6 +655,7 @@ fn render_bookmark_strip(
     show_remote_bookmarks: &mut bool,
     selected_hash: &mut Option<String>,
     pending_scroll_hash: &mut Option<String>,
+    action: &mut Option<GraphViewAction>,
     pal: &ThemePalette,
 ) {
     let local_count = bookmarks.iter().filter(|b| !b.is_remote).count();
@@ -397,6 +670,14 @@ fn render_bookmark_strip(
             })
             .small()
             .strong()
+            .color(pal.text_muted),
+        );
+        ui.label(
+            RichText::new(t(
+                "Arrastra una rama para previsualizar",
+                "Drag a branch to preview",
+            ))
+            .small()
             .color(pal.text_muted),
         );
 
@@ -425,13 +706,17 @@ fn render_bookmark_strip(
             .fill(bg_col)
             .small();
 
-            if ui
-                .add(btn)
-                .on_hover_text(t(
-                    "Ir al commit actual de esta rama en el grafo",
-                    "Jump to this branch's current commit in the graph",
-                ))
-                .clicked()
+            let response = ui.add(btn.sense(egui::Sense::click_and_drag()));
+            if branch_drag_response(
+                ui,
+                response,
+                &bm.name,
+                bm.is_remote,
+                bm.is_head,
+                pal,
+                action,
+            )
+            .clicked()
             {
                 *selected_hash = Some(bm.commit_hash.clone());
                 *pending_scroll_hash = Some(bm.commit_hash.clone());
@@ -618,11 +903,12 @@ fn render_graph_row(
     row_hover_bg: Color32,
     pal: &ThemePalette,
     git_action_busy: bool,
+    active_branch: Option<&str>,
     selected_hash: &mut Option<String>,
     action: &mut Option<GraphViewAction>,
-) {
+) -> Rect {
     let row_w = ui.available_width().max(240.0);
-    let (row_rect, row_resp) =
+    let (row_rect, mut row_resp) =
         ui.allocate_exact_size(egui::vec2(row_w, ROW_HEIGHT), egui::Sense::click());
 
     let cols = compute_graph_columns(row_rect, graph_col_w, show_author, 6.0);
@@ -743,6 +1029,7 @@ fn render_graph_row(
     // Subject & ref pills clipped inside cols.subject_rect
     let mut subj_ui = ui.new_child(
         egui::UiBuilder::new()
+            .id_salt(("graph_commit_refs", &commit.full_hash))
             .max_rect(cols.subject_rect)
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
@@ -750,7 +1037,8 @@ fn render_graph_row(
     subj_ui.spacing_mut().item_spacing.x = 5.0;
     if let Some(gr) = row_layout {
         for pr in &gr.parsed_refs {
-            render_inline_ref_pill(&mut subj_ui, pr, node_col, pal);
+            let pill = render_inline_ref_pill(&mut subj_ui, pr, node_col, pal, action);
+            row_resp = row_resp.union(pill);
         }
     }
     let subj_rt = if commit.is_head || is_selected {
@@ -858,11 +1146,18 @@ fn render_graph_row(
                         if ui
                             .add_enabled(
                                 !git_action_busy,
-                                egui::Button::new(format!("Merge '{name}'")),
+                                egui::Button::new(if i18n::is_es() {
+                                    format!(
+                                        "Fusionar {name} en {}",
+                                        active_branch.unwrap_or("HEAD")
+                                    )
+                                } else {
+                                    format!("Merge {name} into {}", active_branch.unwrap_or("HEAD"))
+                                }),
                             )
                             .clicked()
                         {
-                            *action = Some(GraphViewAction::MergeRef(name.clone()));
+                            *action = Some(GraphViewAction::MergeRef(format!("refs/heads/{name}")));
                             ui.close_menu();
                         }
                     }
@@ -870,11 +1165,23 @@ fn render_graph_row(
                         if ui
                             .add_enabled(
                                 !git_action_busy,
-                                egui::Button::new(format!("Merge '{full_name}'")),
+                                egui::Button::new(if i18n::is_es() {
+                                    format!(
+                                        "Fusionar {full_name} en {}",
+                                        active_branch.unwrap_or("HEAD")
+                                    )
+                                } else {
+                                    format!(
+                                        "Merge {full_name} into {}",
+                                        active_branch.unwrap_or("HEAD")
+                                    )
+                                }),
                             )
                             .clicked()
                         {
-                            *action = Some(GraphViewAction::MergeRef(full_name.clone()));
+                            *action = Some(GraphViewAction::MergeRef(format!(
+                                "refs/remotes/{full_name}"
+                            )));
                             ui.close_menu();
                         }
                     }
@@ -1024,6 +1331,7 @@ fn render_graph_row(
             ui.close_menu();
         }
     });
+    row_rect
 }
 
 fn draw_commit_node(
@@ -1052,7 +1360,8 @@ fn render_inline_ref_pill(
     pr: &ParsedRef,
     lane_col: Color32,
     pal: &ThemePalette,
-) {
+    action: &mut Option<GraphViewAction>,
+) -> egui::Response {
     let (label, bg, fg) = match pr {
         ParsedRef::HeadBranch(name) => {
             let (bg, fg) = pal.graph_ref_colors(lane_col, true, false, false);
@@ -1073,7 +1382,29 @@ fn render_inline_ref_pill(
             pal.warn_box_fg,
         ),
     };
-    ui::badge(ui, label, bg, fg);
+    let branch = match pr {
+        ParsedRef::HeadBranch(name) => Some((name, false, true)),
+        ParsedRef::LocalBranch(name) => Some((name, false, false)),
+        ParsedRef::RemoteBranch(name) => Some((name, true, false)),
+        ParsedRef::DetachedHead | ParsedRef::Tag(_) => None,
+    };
+    if let Some((name, is_remote, is_head)) = branch {
+        // The frame response covers the entire pill, including its padding. Give
+        // the interactive area a stable per-commit ID so virtualized rows can
+        // move while a branch is being dragged.
+        let pill = egui::Frame::NONE
+            .fill(bg)
+            .corner_radius(tokens::PILL_RADIUS)
+            .inner_margin(egui::Margin::symmetric(8, 2))
+            .show(ui, |ui| {
+                ui.add(egui::Label::new(RichText::new(label).small().color(fg)).truncate());
+            });
+        let id = ui.make_persistent_id(("graph_branch_ref", is_remote, is_head, name));
+        let response = ui.interact(pill.response.rect, id, egui::Sense::click_and_drag());
+        branch_drag_response(ui, response, name, is_remote, is_head, pal, action)
+    } else {
+        ui::badge(ui, label, bg, fg)
+    }
 }
 
 fn render_selected_commit_inspector(
@@ -1146,7 +1477,7 @@ fn render_selected_commit_inspector(
                                     )
                                     .clicked()
                                 {
-                                    *action = Some(GraphViewAction::MergeRef(name.clone()));
+                                        *action = Some(GraphViewAction::MergeRef(format!("refs/heads/{name}")));
                                 }
                             }
                             ParsedRef::RemoteBranch(full_name) => {
@@ -1157,7 +1488,7 @@ fn render_selected_commit_inspector(
                                     )
                                     .clicked()
                                 {
-                                    *action = Some(GraphViewAction::MergeRef(full_name.clone()));
+                                        *action = Some(GraphViewAction::MergeRef(format!("refs/remotes/{full_name}")));
                                 }
                                 let local_guess = full_name
                                     .split_once('/')
@@ -1381,4 +1712,151 @@ fn render_selected_commit_inspector(
                 }
             });
         });
+}
+
+#[cfg(test)]
+mod projection_tests {
+    use super::{
+        GraphViewAction, ParsedRef, Projection, projection, render_inline_ref_pill,
+        valid_branch_drop,
+    };
+    use crate::git::{AutomaticMergeMode as A, MergeAnalysisKind as K, MergeStrategy as S};
+    use crate::persistence::ThemeMode;
+    use crate::theme;
+    use eframe::egui::{self, Event, PointerButton, Pos2, RawInput, Rect};
+
+    fn branch_pills_frame(
+        ctx: &egui::Context,
+        events: Vec<Event>,
+    ) -> (Rect, Rect, Option<GraphViewAction>) {
+        let pal = theme::palette(ThemeMode::Light);
+        let mut source_rect = Rect::NOTHING;
+        let mut target_rect = Rect::NOTHING;
+        let mut action = None;
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(480.0, 240.0))),
+            events,
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                for (hash, branch) in [
+                    (
+                        "source-commit",
+                        ParsedRef::LocalBranch("feature".to_owned()),
+                    ),
+                    ("target-commit", ParsedRef::HeadBranch("main".to_owned())),
+                ] {
+                    // Match the graph: a clickable row contains its own ref UI.
+                    let (row, _) =
+                        ui.allocate_exact_size(egui::vec2(400.0, 28.0), egui::Sense::click());
+                    let mut refs = ui.new_child(
+                        egui::UiBuilder::new()
+                            .id_salt(("graph_commit_refs", hash))
+                            .max_rect(row)
+                            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                    );
+                    refs.set_clip_rect(ui.clip_rect().intersect(row));
+                    let response = render_inline_ref_pill(
+                        &mut refs,
+                        &branch,
+                        pal.graph_lane(0),
+                        &pal,
+                        &mut action,
+                    );
+                    if hash == "source-commit" {
+                        source_rect = response.rect;
+                    } else {
+                        target_rect = response.rect;
+                    }
+                }
+            });
+        });
+        (source_rect, target_rect, action)
+    }
+
+    #[test]
+    fn projections_respect_git_ancestry() {
+        assert_eq!(
+            projection(K::FastForward, S::Automatic, A::NoFastForward),
+            Projection::MergeCommit
+        );
+        assert_eq!(
+            projection(K::FastForward, S::Automatic, A::Unknown),
+            Projection::None
+        );
+        assert_eq!(
+            projection(K::FastForward, S::Automatic, A::FastForward),
+            Projection::FastForward
+        );
+        assert_eq!(
+            projection(K::FastForward, S::MergeCommit, A::FastForward),
+            Projection::MergeCommit
+        );
+        assert_eq!(
+            projection(K::Clean, S::Squash, A::FastForward),
+            Projection::Squash
+        );
+        assert_eq!(
+            projection(K::Clean, S::FastForwardOnly, A::FastForward),
+            Projection::None
+        );
+        assert_eq!(
+            projection(K::AlreadyMerged, S::MergeCommit, A::FastForward),
+            Projection::None
+        );
+        assert_eq!(
+            projection(K::Unknown, S::Automatic, A::FastForward),
+            Projection::None
+        );
+    }
+
+    #[test]
+    fn branch_drop_requires_a_different_local_target() {
+        assert!(valid_branch_drop(
+            "refs/heads/feature",
+            "refs/heads/main",
+            false
+        ));
+        assert!(valid_branch_drop(
+            "refs/remotes/origin/feature",
+            "refs/heads/main",
+            false
+        ));
+        assert!(!valid_branch_drop(
+            "refs/heads/main",
+            "refs/heads/main",
+            false
+        ));
+        assert!(!valid_branch_drop(
+            "refs/heads/feature",
+            "refs/remotes/origin/main",
+            true
+        ));
+    }
+
+    #[test]
+    fn dragging_the_padded_inline_pill_opens_preview_for_target_branch() {
+        let ctx = egui::Context::default();
+        let (source, target, _) = branch_pills_frame(&ctx, Vec::new());
+        let start = Pos2::new(source.left() + 2.0, source.center().y);
+        let destination = target.center();
+        let pointer = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let _ = branch_pills_frame(&ctx, vec![Event::PointerMoved(start), pointer(start, true)]);
+        let _ = branch_pills_frame(
+            &ctx,
+            vec![Event::PointerMoved(start + egui::vec2(10.0, 0.0))],
+        );
+        let _ = branch_pills_frame(&ctx, vec![Event::PointerMoved(destination)]);
+        let (_, _, action) = branch_pills_frame(&ctx, vec![pointer(destination, false)]);
+        assert!(
+            matches!(action, Some(GraphViewAction::MergeTo { source, target })
+            if source == "refs/heads/feature" && target == "main")
+        );
+    }
 }

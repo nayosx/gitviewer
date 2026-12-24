@@ -603,7 +603,7 @@ impl GitDiffApp {
                                                             ))
                                                             .clicked()
                                                     {
-                                                        merge_branch_req = Some(b.name.clone());
+                                                        merge_branch_req = Some(format!("refs/heads/{}", b.name));
                                                     }
 
                                                     if !b.is_current
@@ -752,8 +752,7 @@ impl GitDiffApp {
                                                         ))
                                                         .clicked()
                                                     {
-                                                        merge_branch_req =
-                                                            Some(rb.full_name.clone());
+                                                        merge_branch_req = Some(format!("refs/remotes/{}", rb.full_name));
                                                     }
                                                     if ui
                                                         .add_enabled(
@@ -1328,10 +1327,12 @@ impl GitDiffApp {
             self.branches.delete_branch_modal =
                 Some(DeleteBranchModalState::Remote { remote, branch });
         } else if let Some(source_ref) = merge_branch_req {
-            self.branches.confirm_merge_branch = Some(MergeBranchConfirmState {
-                source_ref,
-                no_ff: false,
-            });
+            self.branches.show_modal = false;
+            if self.active_view != crate::app::MainWorkspaceView::BranchGraph {
+                self.active_view = crate::app::MainWorkspaceView::BranchGraph;
+                self.spawn_graph_load(ctx);
+            }
+            self.branches.confirm_merge_branch = Some(MergeBranchConfirmState::new(source_ref));
         }
     }
 
@@ -1593,80 +1594,267 @@ impl GitDiffApp {
         }
     }
 
-    pub(crate) fn render_merge_branch_confirm_modal(&mut self, ctx: &egui::Context) {
+    pub(crate) fn render_quick_merge_panel(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
+        let Some(mut state) = self.branches.quick_merge.take() else {
+            return;
+        };
+        let target = self
+            .selected_project()
+            .and_then(|p| p.branch.clone())
+            .unwrap_or_else(|| "HEAD".to_owned());
+        let query = state.search.to_lowercase();
+        let choices: Vec<(String, String)> = self
+            .branches
+            .catalog
+            .local
+            .iter()
+            .filter(|b| !b.is_current && b.name.to_lowercase().contains(&query))
+            .map(|b| {
+                (
+                    format!("{}  ·  {}", b.name, i18n::t("local", "local")),
+                    format!("refs/heads/{}", b.name),
+                )
+            })
+            .chain(
+                self.branches
+                    .catalog
+                    .remote
+                    .iter()
+                    .filter(|b| b.full_name.to_lowercase().contains(&query))
+                    .map(|b| {
+                        (
+                            format!("{}  ·  {}", b.full_name, i18n::t("remota", "remote")),
+                            format!("refs/remotes/{}", b.full_name),
+                        )
+                    }),
+            )
+            .collect();
+        state.selected = state.selected.min(choices.len().saturating_sub(1));
+        let mut selected = None;
+        let mut cancel = false;
+        let pal = theme::palette(self.settings.theme);
+        egui::Frame::NONE
+            .fill(pal.card_bg)
+            .stroke(Stroke::new(1.0_f32, pal.card_border))
+            .corner_radius(ui::tokens::CARD_RADIUS)
+            .inner_margin(egui::Margin::same(10))
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.label(ui::typography::section(i18n::t(
+                    "Merge rápido",
+                    "Quick merge",
+                )));
+                ui.separator();
+                ui.label(format!(
+                    "{}: {}",
+                    i18n::t("Destino activo", "Active target"),
+                    target
+                ));
+                let edit = ui.add(
+                    egui::TextEdit::singleline(&mut state.search)
+                        .hint_text(i18n::t("Buscar rama de origen", "Search source branch")),
+                );
+                if state.needs_focus {
+                    edit.request_focus();
+                    state.needs_focus = false;
+                }
+                if edit.changed() {
+                    state.selected = 0;
+                }
+                if self.branches.is_loading {
+                    ui.spinner();
+                }
+                if let Some(error) = &self.branches.error {
+                    ui.label(error);
+                }
+                let (up, down, enter) = ui.input(|i| {
+                    (
+                        i.key_pressed(egui::Key::ArrowUp),
+                        i.key_pressed(egui::Key::ArrowDown),
+                        i.key_pressed(egui::Key::Enter),
+                    )
+                });
+                if up {
+                    state.selected = state.selected.saturating_sub(1);
+                }
+                if down && state.selected + 1 < choices.len() {
+                    state.selected += 1;
+                }
+                egui::ScrollArea::vertical()
+                    .max_height(260.0)
+                    .show(ui, |ui| {
+                        for (index, (label, reference)) in choices.iter().enumerate() {
+                            if ui
+                                .selectable_label(index == state.selected, label)
+                                .clicked()
+                            {
+                                selected = Some(reference.clone());
+                            }
+                        }
+                    });
+                if enter && let Some((_, reference)) = choices.get(state.selected) {
+                    selected = Some(reference.clone());
+                }
+                if ui.button(i18n::t("Cancelar", "Cancel")).clicked() {
+                    cancel = true;
+                }
+            });
+        if let Some(source) = selected {
+            self.branches.confirm_merge_branch = Some(MergeBranchConfirmState::new(source));
+            if self.active_view != crate::app::MainWorkspaceView::BranchGraph {
+                self.active_view = crate::app::MainWorkspaceView::BranchGraph;
+                self.spawn_graph_load(ctx);
+            }
+        } else if !cancel {
+            self.branches.quick_merge = Some(state);
+        }
+    }
+
+    pub(crate) fn render_merge_preview_panel(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
+        use crate::git::{MergeAnalysisKind, MergeBlocker, MergeStrategy};
         let Some(mut state) = self.branches.confirm_merge_branch.take() else {
             return;
         };
-        let pal = theme::palette(self.settings.theme);
-        let active_branch = self
+        let Some((project_id, repo_path)) = self
             .selected_project()
-            .and_then(|p| p.branch.clone())
-            .unwrap_or_else(|| "HEAD".to_string());
-
-        let mut open = true;
-        let mut confirm_clicked = false;
-        let mut cancel_clicked = false;
-        let screen = ctx.screen_rect();
-        let max_w = (screen.width() - 24.0).max(260.0);
-        let max_h = (screen.height() - 60.0).max(200.0);
-
-        ui::dialog(i18n::t("Confirmar Merge", "Confirm Merge"))
-            .id(egui::Id::new("merge_branch_confirm_window"))
-            .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 44.0))
-            .open(&mut open)
-            .resizable(false)
-            .default_width(450.0_f32.min(max_w))
-            .max_width(max_w)
-            .max_height(max_h)
-            .show(ctx, |ui| {
-                ui.label(if i18n::is_es() {
-                    format!(
-                        "Se fusionará '{}' dentro de la rama activa '{}'.",
-                        state.source_ref, active_branch
-                    )
-                } else {
-                    format!(
-                        "Merge '{}' into active branch '{}'.",
-                        state.source_ref, active_branch
-                    )
-                });
-                ui.add_space(6.0);
-                ui.checkbox(
-                    &mut state.no_ff,
-                    i18n::t(
-                        "Crear siempre commit de merge (--no-ff)",
-                        "Always create a merge commit (--no-ff)",
-                    ),
-                );
-                ui.add_space(4.0);
-                ui.label(
-                    RichText::new(i18n::t(
-                        "Si hay conflictos, se abrirá el resolvedor interactivo.",
-                        "If conflicts occur, the interactive conflict resolver will open.",
-                    ))
-                    .small()
-                    .color(pal.text_muted),
-                );
-                ui.separator();
-                ui.horizontal(|ui| {
-                    if ui
-                        .add_enabled(
-                            !self.is_running_git_action,
-                            egui::Button::new(i18n::t("Hacer Merge", "Merge")),
-                        )
-                        .clicked()
-                    {
-                        confirm_clicked = true;
-                    }
-                    if ui.button(i18n::t("Cancelar", "Cancel")).clicked() {
-                        cancel_clicked = true;
-                    }
-                });
+            .map(|p| (p.record.id, p.record.path.clone()))
+        else {
+            return;
+        };
+        if state.project_id.is_some_and(|id| id != project_id) {
+            return;
+        }
+        if state.project_id.is_none() {
+            state.project_id = Some(project_id);
+            let (tx, rx) = std::sync::mpsc::channel();
+            state.analysis_rx = Some(rx);
+            let source = state.source_ref.clone();
+            let ctx_clone = ctx.clone();
+            let gate = self.task_coord.read_gate();
+            let cancel = crate::git::executor::CancelToken::new();
+            state.cancel = Some(crate::features::branches::CancelMergeAnalysis(
+                cancel.clone(),
+            ));
+            std::thread::spawn(move || {
+                let _permit = gate.acquire();
+                let _ = tx.send(crate::git::analyze_merge_cancellable(
+                    &repo_path,
+                    &source,
+                    Some(&cancel),
+                ));
+                ctx_clone.request_repaint();
             });
-
-        if confirm_clicked {
-            self.spawn_merge_branch(ctx, state.source_ref, state.no_ff);
-        } else if !cancel_clicked && open {
+        }
+        if let Some(rx) = &state.analysis_rx {
+            match rx.try_recv() {
+                Ok(result) => {
+                    state.analysis = Some(result.and_then(|analysis| {
+                        if state.requested_target.as_deref().is_some_and(|target| target != analysis.target_ref) {
+                            Err(i18n::t("El destino no está activo. Cambia a esa rama explícitamente y vuelve a intentar el merge.", "The target is not active. Switch to that branch explicitly and try the merge again.").to_string())
+                        } else { Ok(analysis) }
+                    }));
+                    state.analysis_rx = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    state.analysis = Some(Err(i18n::t(
+                        "El análisis terminó inesperadamente.",
+                        "Analysis ended unexpectedly.",
+                    )
+                    .to_string()));
+                    state.analysis_rx = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        let mut confirm = false;
+        let mut retry = false;
+        let mut cancel = false;
+        let pal = theme::palette(self.settings.theme);
+        egui::Frame::NONE.fill(pal.card_bg).stroke(Stroke::new(1.0_f32, pal.card_border))
+            .corner_radius(ui::tokens::CARD_RADIUS).inner_margin(egui::Margin::same(10))
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.label(ui::typography::section(i18n::t("Vista previa de merge", "Merge preview")));
+                ui.separator();
+                let source = state.source_ref.strip_prefix("refs/heads/")
+                    .or_else(|| state.source_ref.strip_prefix("refs/remotes/"))
+                    .unwrap_or(&state.source_ref);
+                let target = state.requested_target.as_deref().or_else(|| state.analysis.as_ref()
+                    .and_then(|result| result.as_ref().ok()).map(|analysis| analysis.target_ref.as_str()))
+                    .unwrap_or_else(|| i18n::t("Rama activa", "Active branch"));
+                ui.label(RichText::new(i18n::t("Origen", "Source")).small().color(pal.text_muted));
+                ui.label(RichText::new(source).strong().color(pal.success_fg));
+                ui.add_space(4.0);
+                ui.label(RichText::new(i18n::t("Destino", "Target")).small().color(pal.text_muted));
+                ui.label(RichText::new(target).strong().color(pal.accent_blue));
+                ui.add_space(8.0);
+                if let Some(Ok(analysis)) = &state.analysis {
+                    let description = match analysis.kind {
+                        MergeAnalysisKind::AlreadyMerged => i18n::t("La rama ya está integrada.", "The branch is already merged."),
+                        MergeAnalysisKind::FastForward => i18n::t("Avance rápido disponible.", "Fast-forward available."),
+                        MergeAnalysisKind::Clean => i18n::t("El análisis no detectó conflictos.", "Analysis found no conflicts."),
+                        MergeAnalysisKind::Conflicts => i18n::t("Se prevén conflictos; se abrirá el resolvedor.", "Conflicts are expected; the resolver will open."),
+                        MergeAnalysisKind::Unrelated => i18n::t("Los historiales no están relacionados.", "The histories are unrelated."),
+                        MergeAnalysisKind::Unknown => i18n::t("No se puede determinar si habrá conflictos con esta versión de Git.", "Cannot determine whether conflicts will occur with this Git version."),
+                    };
+                    let status_color = match analysis.kind {
+                        MergeAnalysisKind::Clean | MergeAnalysisKind::FastForward | MergeAnalysisKind::AlreadyMerged => pal.success_fg,
+                        MergeAnalysisKind::Conflicts | MergeAnalysisKind::Unrelated => pal.error_fg,
+                        MergeAnalysisKind::Unknown => pal.warn_box_fg,
+                    };
+                    ui.colored_label(status_color, description);
+                    if let Some(blocker) = analysis.blocker {
+                        ui.colored_label(pal.warn_box_fg, match blocker {
+                            MergeBlocker::DirtyWorktree => i18n::t("Hay cambios locales pendientes. Guárdalos antes de fusionar.", "There are local changes. Commit or stash them before merging."),
+                            MergeBlocker::OperationInProgress => i18n::t("Hay otra operación Git en curso. Finalízala o abórtala primero.", "Another Git operation is in progress. Finish or abort it first."),
+                        });
+                    }
+                } else if let Some(Err(error)) = &state.analysis {
+                    ui.colored_label(pal.text_muted, error);
+                } else {
+                    ui.horizontal(|ui| { ui.spinner(); ui.label(i18n::t("Analizando referencias...", "Analyzing references...")); });
+                }
+                ui.add_space(6.0);
+                ui.label(i18n::t("Estrategia", "Strategy"));
+                let strategy_label = |strategy| match strategy {
+                    MergeStrategy::Automatic => i18n::t("Automática", "Automatic"),
+                    MergeStrategy::FastForwardOnly => "Fast-forward only",
+                    MergeStrategy::MergeCommit => i18n::t("Commit de merge", "Merge commit"),
+                    MergeStrategy::Squash => "Squash",
+                };
+                egui::ComboBox::from_id_salt("merge_preview_strategy")
+                    .width(ui.available_width().max(100.0))
+                    .selected_text(strategy_label(state.strategy))
+                    .show_ui(ui, |ui| {
+                        for strategy in [MergeStrategy::Automatic, MergeStrategy::FastForwardOnly, MergeStrategy::MergeCommit, MergeStrategy::Squash] {
+                            ui.selectable_value(&mut state.strategy, strategy, strategy_label(strategy));
+                        }
+                    });
+                if state.strategy == MergeStrategy::Squash {
+                    ui.label(i18n::t("Squash prepara cambios para un commit posterior; los commits de origen no serán ancestros.", "Squash stages changes for a later commit; source commits will not become ancestors."));
+                }
+                if !self.changes.working_files.is_empty() {
+                    ui.label(i18n::t("Hay cambios locales; el merge se bloqueará hasta que el árbol esté limpio.", "There are local changes; merge will be blocked until the worktree is clean."));
+                }
+                ui.separator();
+                ui.horizontal_wrapped(|ui| {
+                    let ready = matches!(&state.analysis, Some(Ok(a)) if a.blocker.is_none() && !matches!(a.kind, MergeAnalysisKind::AlreadyMerged | MergeAnalysisKind::Unrelated) && !(state.strategy == MergeStrategy::FastForwardOnly && matches!(a.kind, MergeAnalysisKind::Clean | MergeAnalysisKind::Conflicts))) && !self.is_running_git_action;
+                    if ui.button(i18n::t("Cancelar", "Cancel")).clicked() { cancel = true; }
+                    if ui.add_enabled(ready, ui::Button::primary(i18n::t("Hacer Merge", "Merge"), &pal)).clicked() { confirm = true; }
+                });
+                if state.analysis.is_some() && ui.small_button(i18n::t("Volver a analizar", "Analyze again")).clicked() { retry = true; }
+            });
+        if confirm {
+            if let Some(Ok(analysis)) = state.analysis {
+                self.spawn_merge_branch(ctx, analysis, state.strategy);
+            }
+        } else if retry {
+            let mut next = MergeBranchConfirmState::new(state.source_ref);
+            next.requested_target = state.requested_target;
+            next.strategy = state.strategy;
+            self.branches.confirm_merge_branch = Some(next);
+            ctx.request_repaint();
+        } else if !cancel {
             self.branches.confirm_merge_branch = Some(state);
         }
     }

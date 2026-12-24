@@ -495,6 +495,7 @@ pub struct AppSettings {
     pub theme: ThemeMode,
     pub custom_theme_id: String,
     pub ui_scale_percent: u16,
+    pub quick_merge_key: String,
     pub diff_view_mode: DiffViewMode,
     pub toolbar_density: ToolbarDensity,
     pub toast_position: ToastPosition,
@@ -533,6 +534,7 @@ impl Default for AppSettings {
             theme: ThemeMode::Dark,
             custom_theme_id: String::new(),
             ui_scale_percent: 100,
+            quick_merge_key: "M".to_string(),
             diff_view_mode: DiffViewMode::SideBySide,
             toolbar_density: ToolbarDensity::Auto,
             toast_position: ToastPosition::BottomRight,
@@ -676,6 +678,11 @@ impl Database {
                         s.ui_scale_percent = normalize_ui_scale_percent(v);
                     }
                 }
+                "quick_merge_key" => {
+                    if matches!(val.as_str(), "M" | "G" | "J" | "disabled") {
+                        s.quick_merge_key = val;
+                    }
+                }
                 "diff_view_mode" => {
                     s.diff_view_mode = DiffViewMode::from_str(&val);
                 }
@@ -742,7 +749,7 @@ impl Database {
             s.editor_custom_args.trim()
         };
 
-        let pairs: [(&str, String); 33] = [
+        let pairs: [(&str, String); 34] = [
             ("diff_page_size", page_size.to_string()),
             ("log_page_size", log_page_size.to_string()),
             ("ignore_whitespace", s.ignore_whitespace.to_string()),
@@ -766,6 +773,7 @@ impl Database {
                 "ui_scale_percent",
                 normalize_ui_scale_percent(s.ui_scale_percent).to_string(),
             ),
+            ("quick_merge_key", s.quick_merge_key.clone()),
             ("diff_view_mode", s.diff_view_mode.as_str().to_string()),
             ("toolbar_density", s.toolbar_density.as_str().to_string()),
             ("toast_position", s.toast_position.as_str().to_string()),

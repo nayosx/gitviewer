@@ -33,6 +33,7 @@ impl GitDiffApp {
         self.settings_ui.theme_loader_feedback = None;
         self.settings_ui.draft_ui_scale_percent =
             db::normalize_ui_scale_percent(self.settings.ui_scale_percent);
+        self.settings_ui.draft_quick_merge_key = self.settings.quick_merge_key.clone();
         self.settings_ui.draft_diff_view_mode = self.settings.diff_view_mode;
         self.settings_ui.draft_toolbar_density = self.settings.toolbar_density;
         self.settings_ui.draft_search_file_preview = self.settings.search_file_preview;
@@ -628,6 +629,17 @@ impl GitDiffApp {
                         }
                         SettingsModalTab::General => {
                             ui.label(ui::typography::section(t("Comportamiento", "Behavior")));
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(t("Atajo de merge rápido:", "Quick merge shortcut:"));
+                                let label = |key: &str| if key == "disabled" { t("Desactivado", "Disabled").to_string() } else { format!("{CMD_KEY} + Shift + {key}") };
+                                egui::ComboBox::from_id_salt("quick_merge_shortcut")
+                                    .selected_text(label(&self.settings_ui.draft_quick_merge_key))
+                                    .show_ui(ui, |ui| {
+                                        for key in ["M", "G", "J", "disabled"] {
+                                            ui.selectable_value(&mut self.settings_ui.draft_quick_merge_key, key.to_string(), label(key));
+                                        }
+                                    });
+                            });
                             ui.add_space(4.0);
                             ui.checkbox(
                                 &mut self.settings_ui.draft_remember_session,
@@ -970,6 +982,7 @@ impl GitDiffApp {
             self.settings.ui_scale_percent =
                 db::normalize_ui_scale_percent(self.settings_ui.draft_ui_scale_percent);
             self.settings_ui.draft_ui_scale_percent = self.settings.ui_scale_percent;
+            self.settings.quick_merge_key = self.settings_ui.draft_quick_merge_key.clone();
             self.settings.diff_view_mode = self.settings_ui.draft_diff_view_mode;
             self.settings.toolbar_density = self.settings_ui.draft_toolbar_density;
             self.settings.search_file_preview = self.settings_ui.draft_search_file_preview;

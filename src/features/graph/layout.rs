@@ -59,6 +59,10 @@ pub fn parse_full_refs(raw_refs: &[String]) -> Vec<ParsedRef> {
             out.push(ParsedRef::Tag(tag_name.to_string()));
             continue;
         }
+        // Other refs (notably refs/stash) are not branch drop targets.
+        if trimmed.starts_with("refs/") {
+            continue;
+        }
         out.push(ParsedRef::LocalBranch(trimmed.to_string()));
     }
     out
@@ -400,6 +404,7 @@ mod tests {
             "refs/heads/feat/login".to_string(),
             "refs/remotes/origin/main".to_string(),
             "refs/remotes/origin/HEAD".to_string(),
+            "refs/stash".to_string(),
             "tag: refs/tags/v1.0.0".to_string(),
         ];
         let parsed = parse_full_refs(&raw);

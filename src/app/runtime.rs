@@ -201,6 +201,27 @@ impl eframe::App for GitDiffApp {
             self.active_view = MainWorkspaceView::TextSearch;
             self.search.pending_focus = true;
         }
+        let quick_merge_key = match self.settings.quick_merge_key.as_str() {
+            "M" => Some(egui::Key::M),
+            "G" => Some(egui::Key::G),
+            "J" => Some(egui::Key::J),
+            _ => None,
+        };
+        if ctx.input(|i| {
+            i.modifiers.command
+                && i.modifiers.shift
+                && !i.modifiers.alt
+                && quick_merge_key.is_some_and(|key| i.key_pressed(key))
+        }) && self.workspace.selected_project_id.is_some()
+        {
+            self.branches.confirm_merge_branch = None;
+            self.branches.quick_merge = Some(Default::default());
+            self.spawn_branch_list(ctx);
+            if self.active_view != MainWorkspaceView::BranchGraph {
+                self.active_view = MainWorkspaceView::BranchGraph;
+                self.spawn_graph_load(ctx);
+            }
+        }
 
         // Auto-refresh on window focus
         let focused = ctx.input(|i| i.focused);
@@ -298,6 +319,9 @@ impl GitDiffApp {
     }
 
     pub(crate) fn close_topmost_modal(&mut self, ctx: &egui::Context) -> bool {
+        if self.branches.quick_merge.take().is_some() {
+            return true;
+        }
         if self.branches.confirm_push.take().is_some() {
             return true;
         }
@@ -509,6 +533,8 @@ impl GitDiffApp {
     pub(crate) fn render_main(&mut self, ctx: &egui::Context) {
         let pal = theme::palette(self.settings.theme);
 
+        self.render_merge_operation_panel(ctx);
+
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::NONE
@@ -594,48 +620,41 @@ impl GitDiffApp {
                 }
 
                 if self.active_view == MainWorkspaceView::BranchGraph {
-                    let compact_buttons =
-                        self.settings.toolbar_density.resolve_compact_cards(avail_w);
-                    let github_enabled = self.settings.enable_remote_branch_actions
-                        && self.settings.show_github_cli_account
-                        && self.branches.sync.has_remote();
-                    let account = self.github_account.clone();
-                    let loading = self.github_account_rx.is_some();
-                    let mut account_action = (false, false);
-                    let action = graph::view::render_branch_graph(
-                        ui,
-                        &self.graph.commits,
-                        &self.graph.layout,
-                        &self.graph.hash_to_idx,
-                        self.graph.generation,
-                        &mut self.graph.cached_filter_key,
-                        &mut self.graph.cached_filtered_indices,
-                        &mut self.graph.scope,
-                        &mut self.graph.search,
-                        &mut self.graph.show_remote_bookmarks,
-                        &mut self.graph.selected_hash,
-                        &mut self.graph.pending_scroll_hash,
-                        self.graph.has_more,
-                        self.graph.is_loading,
-                        self.graph.error.as_deref(),
-                        &pal,
-                        self.is_running_git_action,
-                        compact_buttons,
-                        |ui| {
-                            if github_enabled {
-                                account_action =
-                                    github_account_widget(ctx, ui, false, &account, loading);
-                            }
-                        },
-                    );
-                    if account_action.0 {
-                        self.refresh_github_account(ctx);
-                    }
-                    if account_action.1 {
-                        self.show_toast(t("Usuario de GitHub copiado", "GitHub username copied"));
-                    }
-                    if let Some(act) = action {
-                        self.handle_graph_view_action(ctx, act);
+                    let show_inspector = self.branches.confirm_merge_branch.is_some()
+                        || self.branches.quick_merge.is_some();
+                    if show_inspector && ui.available_width() >= 700.0 {
+                        let height = ui.available_height();
+                        let inspector_width = (ui.available_width() * 0.27).clamp(220.0, 300.0);
+                        ui.horizontal_top(|ui| {
+                            let graph_width =
+                                (ui.available_width() - inspector_width - 12.0).max(300.0);
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(graph_width, height),
+                                egui::Layout::top_down(egui::Align::Min),
+                                |ui| {
+                                    self.render_graph_workspace(ctx, ui, &pal);
+                                },
+                            );
+                            ui.separator();
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(inspector_width, height),
+                                egui::Layout::top_down(egui::Align::Min),
+                                |ui| {
+                                    self.render_merge_inspector(ctx, ui);
+                                },
+                            );
+                        });
+                    } else {
+                        if show_inspector {
+                            egui::CollapsingHeader::new(t(
+                                "Vista previa de merge",
+                                "Merge preview",
+                            ))
+                            .id_salt("compact_merge_preview")
+                            .default_open(true)
+                            .show(ui, |ui| self.render_merge_inspector(ctx, ui));
+                        }
+                        self.render_graph_workspace(ctx, ui, &pal);
                     }
                     return;
                 }
@@ -669,6 +688,168 @@ impl GitDiffApp {
                 let indices = filtered_indices.unwrap_or_else(|| self.filtered_diff_indices());
                 self.render_working_tab(ctx, ui, &indices);
             });
+    }
+
+    fn render_merge_inspector(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
+        if self.branches.quick_merge.is_some() {
+            self.render_quick_merge_panel(ctx, ui);
+        } else {
+            self.render_merge_preview_panel(ctx, ui);
+        }
+    }
+
+    fn render_graph_workspace(
+        &mut self,
+        ctx: &egui::Context,
+        ui: &mut egui::Ui,
+        pal: &theme::ThemePalette,
+    ) {
+        let compact_buttons = self
+            .settings
+            .toolbar_density
+            .resolve_compact_cards(ui.available_width());
+        let github_enabled = self.settings.enable_remote_branch_actions
+            && self.settings.show_github_cli_account
+            && self.branches.sync.has_remote();
+        let account = self.github_account.clone();
+        let loading = self.github_account_rx.is_some();
+        let mut account_action = (false, false);
+        let action = graph::view::render_branch_graph(
+            ui,
+            &self.graph.commits,
+            &self.graph.layout,
+            &self.graph.hash_to_idx,
+            self.graph.generation,
+            &mut self.graph.cached_filter_key,
+            &mut self.graph.cached_filtered_indices,
+            &mut self.graph.scope,
+            &mut self.graph.search,
+            &mut self.graph.show_remote_bookmarks,
+            &mut self.graph.selected_hash,
+            &mut self.graph.pending_scroll_hash,
+            self.graph.has_more,
+            self.graph.is_loading,
+            self.graph.error.as_deref(),
+            self.branches
+                .confirm_merge_branch
+                .as_ref()
+                .and_then(|state| {
+                    state
+                        .analysis
+                        .as_ref()
+                        .and_then(|result| result.as_ref().ok())
+                        .map(|analysis| (analysis, state.strategy))
+                }),
+            pal,
+            self.is_running_git_action,
+            compact_buttons,
+            |ui| {
+                if github_enabled {
+                    account_action = github_account_widget(ctx, ui, false, &account, loading);
+                }
+            },
+        );
+        if account_action.0 {
+            self.refresh_github_account(ctx);
+        }
+        if account_action.1 {
+            self.show_toast(t("Usuario de GitHub copiado", "GitHub username copied"));
+        }
+        if let Some(act) = action {
+            self.handle_graph_view_action(ctx, act);
+        }
+    }
+
+    fn render_merge_operation_panel(&mut self, ctx: &egui::Context) {
+        use crate::features::branches::MergeOperationPhase as Phase;
+        use crate::git::MergeStrategy;
+        let Some(operation) = self.branches.merge_operation.as_ref() else {
+            return;
+        };
+        if matches!(
+            operation.phase,
+            Phase::Completed | Phase::Aborted | Phase::Failed
+        ) {
+            return;
+        }
+        let mut dismiss = false;
+        let mut open_resolver = false;
+        let mut open_staging = false;
+        egui::TopBottomPanel::bottom("merge_operation_panel").show(ctx, |ui| {
+            egui::CollapsingHeader::new(format!(
+                "Merge: {} > {}",
+                operation.source, operation.target
+            ))
+            .default_open(true)
+            .show(ui, |ui| {
+                let strategy = match operation.strategy {
+                    MergeStrategy::Automatic => t("Automática", "Automatic"),
+                    MergeStrategy::FastForwardOnly => "Fast-forward only",
+                    MergeStrategy::MergeCommit => t("Commit de merge", "Merge commit"),
+                    MergeStrategy::Squash => "Squash",
+                };
+                let phase = match operation.phase {
+                    Phase::Executing => t("Ejecutando", "Executing"),
+                    Phase::Conflicts => t("Conflictos", "Conflicts"),
+                    Phase::AwaitingCommit => t("Esperando commit", "Awaiting commit"),
+                    Phase::Completed => t("Merge completado", "Merge completed"),
+                    Phase::Aborted => t("Merge abortado", "Merge aborted"),
+                    Phase::Failed => t("Falló el merge", "Merge failed"),
+                };
+                ui.horizontal_wrapped(|ui| {
+                    if operation.phase == Phase::Executing {
+                        ui.spinner();
+                    }
+                    ui.label(format!("{strategy} · {phase}"));
+                    if operation.phase == Phase::Conflicts
+                        && ui
+                            .button(t("Resolver conflictos", "Resolve conflicts"))
+                            .clicked()
+                    {
+                        open_resolver = true;
+                    }
+                    if operation.phase == Phase::AwaitingCommit
+                        && ui
+                            .button(t("Revisar cambios preparados", "Review staged changes"))
+                            .clicked()
+                    {
+                        open_staging = true;
+                    }
+                    if operation.phase != Phase::Executing
+                        && ui.button(t("Cerrar", "Dismiss")).clicked()
+                    {
+                        dismiss = true;
+                    }
+                });
+                if let Some(message) = &operation.message {
+                    ui.label(message);
+                }
+                if operation.phase == Phase::Conflicts {
+                    let pending = self.conflicts.merge_state.conflicted_files.len();
+                    if let Some(total) = operation.total_conflicts
+                        && total >= pending
+                        && total > 0
+                    {
+                        ui.label(format!(
+                            "{} / {} {}",
+                            total - pending,
+                            total,
+                            t("archivos resueltos", "files resolved")
+                        ));
+                    }
+                }
+            });
+        });
+        if dismiss {
+            self.branches.merge_operation = None;
+        }
+        if open_resolver {
+            self.active_view = MainWorkspaceView::MergeConflicts;
+        }
+        if open_staging {
+            self.active_view = MainWorkspaceView::Changes;
+            self.staging.show_panel = true;
+        }
     }
 
     pub(crate) fn render_git_activity_banner(&self, ui: &mut egui::Ui, pal: &theme::ThemePalette) {
@@ -1159,7 +1340,6 @@ impl GitDiffApp {
         self.render_switch_branch_confirm_modal(ctx);
         self.render_pull_confirm_modal(ctx);
         self.render_push_confirm_modal(ctx);
-        self.render_merge_branch_confirm_modal(ctx);
         self.render_finish_merge_modal(ctx);
         self.render_abort_merge_confirm_modal(ctx);
         self.render_branches_modal(ctx);

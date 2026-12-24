@@ -22,6 +22,7 @@ fn default_settings_values() {
     assert_eq!(s.theme, ThemeMode::Dark);
     assert_eq!(s.custom_theme_id, "");
     assert_eq!(s.ui_scale_percent, 100);
+    assert_eq!(s.quick_merge_key, "M");
     assert_eq!(s.diff_view_mode, DiffViewMode::SideBySide);
     assert_eq!(s.toolbar_density, ToolbarDensity::Auto);
     assert_eq!(s.toast_position, ToastPosition::BottomRight);
@@ -41,6 +42,17 @@ fn default_settings_values() {
     assert_eq!(s.search_exclude_patterns, "");
     assert!(s.search_exclude_enabled);
     assert!(s.search_file_preview);
+}
+
+#[test]
+fn quick_merge_shortcut_persists_and_rejects_unknown_keys() {
+    let db = Database::open_in_memory().expect("open_in_memory");
+    let mut settings = db.load_settings();
+    settings.quick_merge_key = "J".to_string();
+    db.save_settings(&settings).expect("save settings");
+    assert_eq!(db.load_settings().quick_merge_key, "J");
+    db.set_setting("quick_merge_key", "unexpected").unwrap();
+    assert_eq!(db.load_settings().quick_merge_key, "M");
 }
 
 #[test]

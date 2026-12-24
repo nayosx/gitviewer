@@ -3,7 +3,7 @@ pub(crate) mod modals;
 
 use std::sync::mpsc::{self, Receiver, Sender};
 
-use crate::git::{BranchCatalog, BranchSyncStatus};
+use crate::git::{BranchCatalog, BranchSyncStatus, MergeAnalysis, MergeStrategy};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BranchModalTab {
@@ -20,7 +20,70 @@ pub(crate) struct SwitchBranchConfirmState {
 
 pub(crate) struct MergeBranchConfirmState {
     pub(crate) source_ref: String,
-    pub(crate) no_ff: bool,
+    pub(crate) requested_target: Option<String>,
+    pub(crate) strategy: MergeStrategy,
+    pub(crate) project_id: Option<i64>,
+    pub(crate) analysis: Option<Result<MergeAnalysis, String>>,
+    pub(crate) analysis_rx: Option<Receiver<Result<MergeAnalysis, String>>>,
+    pub(crate) cancel: Option<CancelMergeAnalysis>,
+}
+
+pub(crate) struct CancelMergeAnalysis(pub(crate) crate::git::executor::CancelToken);
+impl Drop for CancelMergeAnalysis {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
+}
+
+pub(crate) struct QuickMergeState {
+    pub(crate) search: String,
+    pub(crate) selected: usize,
+    pub(crate) needs_focus: bool,
+}
+
+impl Default for QuickMergeState {
+    fn default() -> Self {
+        Self {
+            search: String::new(),
+            selected: 0,
+            needs_focus: true,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MergeOperationPhase {
+    Executing,
+    Conflicts,
+    AwaitingCommit,
+    Completed,
+    Aborted,
+    Failed,
+}
+
+pub(crate) struct MergeOperationDisplay {
+    pub(crate) request_id: u64,
+    pub(crate) source: String,
+    pub(crate) target: String,
+    pub(crate) strategy: MergeStrategy,
+    pub(crate) phase: MergeOperationPhase,
+    pub(crate) message: Option<String>,
+    pub(crate) pending_transition: Option<(MergeOperationPhase, MergeOperationPhase)>,
+    pub(crate) total_conflicts: Option<usize>,
+}
+
+impl MergeBranchConfirmState {
+    pub(crate) fn new(source_ref: String) -> Self {
+        Self {
+            source_ref,
+            requested_target: None,
+            strategy: MergeStrategy::Automatic,
+            project_id: None,
+            analysis: None,
+            analysis_rx: None,
+            cancel: None,
+        }
+    }
 }
 
 pub(crate) struct PullConfirmState {
@@ -146,6 +209,8 @@ pub(crate) struct BranchState {
     pub(crate) confirm_delete_remote: Option<DeleteRemoteConfirmState>,
     pub(crate) confirm_switch_branch: Option<SwitchBranchConfirmState>,
     pub(crate) confirm_merge_branch: Option<MergeBranchConfirmState>,
+    pub(crate) quick_merge: Option<QuickMergeState>,
+    pub(crate) merge_operation: Option<MergeOperationDisplay>,
     pub(crate) confirm_pull: Option<PullConfirmState>,
     pub(crate) confirm_push: Option<PushConfirmState>,
     pub(crate) sync: BranchSyncStatus,
@@ -183,6 +248,8 @@ impl BranchState {
             confirm_delete_remote: None,
             confirm_switch_branch: None,
             confirm_merge_branch: None,
+            quick_merge: None,
+            merge_operation: None,
             confirm_pull: None,
             confirm_push: None,
             sync: BranchSyncStatus::default(),

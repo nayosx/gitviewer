@@ -101,6 +101,7 @@ pub struct RepoMergeState {
     pub source_label: Option<String>,
     pub default_merge_msg: Option<String>,
     pub conflicted_files: Vec<WorkingFile>,
+    pub squash_pending: bool,
 }
 
 impl RepoMergeState {

@@ -32,8 +32,10 @@ pub(crate) use commits::{
 #[cfg(test)]
 pub(crate) use commits::{commit_staged, get_commit_details, get_commit_graph_log};
 pub(crate) use merge::{
-    abort_merge_operation, continue_merge_operation, get_repo_merge_state, merge_branch,
-    resolve_delete_modify_conflict, resolve_file_write_and_stage_checked,
+    AutomaticMergeMode, MergeAnalysis, MergeAnalysisKind, MergeBlocker, MergeStrategy,
+    abort_merge_operation, analyze_merge_cancellable, continue_merge_operation,
+    get_repo_merge_state, merge_analyzed, resolve_delete_modify_conflict,
+    resolve_file_write_and_stage_checked,
 };
 pub(crate) use models::{
     BranchCatalog, BranchSyncStatus, CherryPickOutcome, CommitDetails, ConflictResolveError,

@@ -7,17 +7,21 @@ cd "$ROOT_DIR"
 TARGET="${1:-}"
 APP_NAME="GitViewerRust"
 BUNDLE_ID="com.gitdiffui.gitviewerrust"
+TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT_DIR/target}"
+if [[ "$TARGET_DIR" != /* ]]; then
+    TARGET_DIR="$ROOT_DIR/$TARGET_DIR"
+fi
 VERSION="$(sed -nE 's/^version[[:space:]]*=[[:space:]]*"([^"+]+).*"/\1/p' "$ROOT_DIR/Cargo.toml" | head -n 1)"
 VERSION="${VERSION:-1.16.15}"
 
 if [[ -n "$TARGET" ]]; then
-    cargo build --release --target "$TARGET"
-    BIN_PATH="$ROOT_DIR/target/$TARGET/release/$APP_NAME"
-    OUT_DIR="$ROOT_DIR/target/$TARGET/release"
+    cargo build --release --offline --locked --target "$TARGET"
+    BIN_PATH="$TARGET_DIR/$TARGET/release/$APP_NAME"
+    OUT_DIR="$TARGET_DIR/$TARGET/release"
 else
-    cargo build --release
-    BIN_PATH="$ROOT_DIR/target/release/$APP_NAME"
-    OUT_DIR="$ROOT_DIR/target/release"
+    cargo build --release --offline --locked
+    BIN_PATH="$TARGET_DIR/release/$APP_NAME"
+    OUT_DIR="$TARGET_DIR/release"
 fi
 
 if [[ ! -f "$BIN_PATH" ]]; then

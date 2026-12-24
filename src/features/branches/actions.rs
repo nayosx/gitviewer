@@ -3,6 +3,7 @@ use eframe::egui;
 use crate::app::{GitDiffApp, MainWorkspaceView};
 use crate::features::branches::{
     BranchActionResult, BranchListResult, CreateTagModalState, DeleteBranchModalState,
+    MergeOperationDisplay, MergeOperationPhase,
 };
 use crate::features::changes::GitActionResult;
 use crate::git::{self, BranchCatalog, MergeOutcome, PullOutcome};
@@ -1275,8 +1276,8 @@ impl GitDiffApp {
     pub(crate) fn spawn_merge_branch(
         &mut self,
         ctx: &egui::Context,
-        source_ref: String,
-        no_ff: bool,
+        analysis: git::MergeAnalysis,
+        strategy: git::MergeStrategy,
     ) {
         if self.is_running_git_action {
             return;
@@ -1288,6 +1289,7 @@ impl GitDiffApp {
             return;
         };
 
+        let source_ref = analysis.source_ref.clone();
         let action_label: Option<String> = Some(if i18n::is_es() {
             format!("Ejecutando merge de '{source_ref}'...")
         } else {
@@ -1296,13 +1298,23 @@ impl GitDiffApp {
         let Some(request_id) = self.begin_project_action(project_id, action_label) else {
             return;
         };
+        self.branches.merge_operation = Some(MergeOperationDisplay {
+            request_id,
+            source: source_ref.clone(),
+            target: analysis.target_ref.clone(),
+            strategy,
+            phase: MergeOperationPhase::Executing,
+            message: None,
+            pending_transition: None,
+            total_conflicts: None,
+        });
         self.branches.error = None;
         self.branches.fallback_cmd = None;
         let tx = self.branches.action_tx.clone();
         let ctx_clone = ctx.clone();
 
         std::thread::spawn(move || {
-            let res = match git::merge_branch(&repo_path, &source_ref, no_ff) {
+            let res = match git::merge_analyzed(&repo_path, &analysis, strategy) {
                 Ok(MergeOutcome::Merged { message }) => BranchActionResult {
                     project_id,
                     success_toast: Some(message),
@@ -1555,6 +1567,34 @@ impl GitDiffApp {
             self.sync_action_busy_view();
             if !matched || self.workspace.selected_project_id != Some(res.project_id) {
                 continue;
+            }
+            if let Some(operation) = self
+                .branches
+                .merge_operation
+                .as_mut()
+                .filter(|op| op.request_id == request_id)
+            {
+                operation.message = res.error.clone().or_else(|| res.success_toast.clone());
+                operation.phase = if res.error.is_some() {
+                    MergeOperationPhase::Failed
+                } else if res.open_conflict_resolver {
+                    MergeOperationPhase::Conflicts
+                } else if operation.strategy == git::MergeStrategy::Squash {
+                    MergeOperationPhase::AwaitingCommit
+                } else {
+                    MergeOperationPhase::Completed
+                };
+            }
+            if self
+                .branches
+                .merge_operation
+                .as_ref()
+                .is_some_and(|operation| {
+                    operation.request_id == request_id
+                        && operation.phase == MergeOperationPhase::Failed
+                })
+            {
+                self.error = res.error.clone();
             }
             if res.target_workspace_notice {
                 self.branches.remote_sync_error = res.error;

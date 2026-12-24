@@ -84,12 +84,21 @@
   - Automatic OS locale detection (`es` / `en`) or manual override.
   - Adaptive toolbar density: `Automatic`, `Full` (icons + text), or `Compact` (icons only).
 
+### Merge preview and local deployment
+
+Choose **Merge** on a graph branch, drag a branch label or bookmark onto a local branch label or bookmark, or use Quick Merge to search local and remote refs. The destination must be the active branch; switching branches is always explicit. All three entry points open the same inspector beside the graph, or an expandable section on narrow windows. The preview analyzes refs in the background and offers automatic, fast-forward only, merge commit and squash strategies. Local changes and active Git operations block execution. Source and destination IDs are checked again immediately before merging.
+
+The graph highlights the source and target and shows temporary projected markers and dashed connections. It does not add commits to the history. Connections are drawn when their endpoint rows are visible; filtering, pagination and scrolling can hide endpoints. Squash has no projected ancestry link to the source and requires a separate commit. Git's `merge-tree --write-tree` may create unreachable objects; it does not update the worktree, index or refs. On unsupported Git versions the conflict result is unknown, not clean.
+
+On macOS, `scripts/deploy-local.sh --dry-run --install /path/to/GitViewerRust.app` checks the installation without replacing it. `--safe` builds offline, verifies and backs up the bundle, stages and replaces it, then runs a bounded startup and SQLite check; `--build-only`, `--status` and `--rollback` are also available. The script refuses to stop running GitViewerRust or Git processes. If a transaction was interrupted, close the application safely and use `--rollback`; an active process is never forcibly terminated. Backups are private and `--keep` defaults to three. Startup checks do not verify the complete GUI: inspect the window, projects and themes manually. This deployment helper currently supports macOS only. No incompatible SQLite schema migration is introduced by the shortcut setting.
+
 ### Keyboard Shortcuts
 
 | Shortcut | Action |
 |---|---|
 | `Ctrl/Cmd + F` | Filter local changed files |
 | `Ctrl/Cmd + Shift + F` | Open global diff & repository search |
+| `Ctrl/Cmd + Shift + M` | Quick Merge (configurable under General settings) |
 | `Ctrl/Cmd + B` | Toggle project sidebar |
 | `Ctrl/Cmd + R` / `F5` | Reload current project |
 | `Ctrl/Cmd + +` / `-` / `0` | Zoom UI in, out, or reset scale |
@@ -218,12 +227,21 @@ bash scripts/package_macos.sh
   - Localización automática o manual (`es` / `en`).
   - Densidad de barra adaptable: `Automático`, `Completo` (iconos y texto) o `Compacto` (solo iconos).
 
+### Vista previa de merge y despliegue local
+
+Elige **Merge** en una rama del grafo, arrastra una etiqueta o marcador de rama sobre otra rama local, o usa Merge rápido para buscar referencias locales y remotas. La rama destino debe estar activa; el cambio de rama siempre es explícito. Los tres accesos abren el mismo inspector junto al grafo o, en ventanas estrechas, una sección expandible. El análisis se ejecuta en segundo plano y permite elegir estrategia automática, fast-forward only, commit de merge o squash. Los cambios locales y otras operaciones Git bloquean la ejecución. Antes de fusionar se comprueban de nuevo las referencias analizadas.
+
+El grafo resalta origen y destino y dibuja marcadores y conexiones discontinuas temporales, sin añadir commits al historial. Las conexiones aparecen cuando sus extremos están visibles; el filtro, la paginación o el desplazamiento pueden ocultarlos. Squash no dibuja ascendencia hacia el origen y requiere un commit posterior. `merge-tree --write-tree` puede crear objetos inalcanzables, pero no actualiza el árbol de trabajo, el índice ni las referencias. Si la versión de Git no admite el análisis, el resultado de conflictos se muestra como desconocido.
+
+En macOS, `scripts/deploy-local.sh --dry-run --install /ruta/GitViewerRust.app` comprueba la instalación sin sustituirla. `--safe` compila offline, verifica y respalda el bundle, prepara el reemplazo y comprueba el arranque y SQLite; también existen `--build-only`, `--status` y `--rollback`. El script no fuerza el cierre de procesos GitViewerRust ni Git. Si se interrumpe una transacción, cierra la aplicación de forma segura y usa `--rollback`. Los respaldos son privados y `--keep` conserva tres por defecto. La comprobación de arranque no valida toda la interfaz: revisa manualmente la ventana, los proyectos y los temas. La herramienta de despliegue solo admite macOS por ahora. La preferencia del atajo no introduce una migración incompatible del esquema SQLite.
+
 ### Atajos de teclado
 
 | Atajo | Acción |
 |---|---|
 | `Ctrl/Cmd + F` | Filtrar archivos en cambios locales |
 | `Ctrl/Cmd + Shift + F` | Abrir búsqueda global en diffs y repositorio |
+| `Ctrl/Cmd + Shift + M` | Merge rápido (configurable en Configuración general) |
 | `Ctrl/Cmd + B` | Mostrar u ocultar la barra lateral de proyectos |
 | `Ctrl/Cmd + R` / `F5` | Recargar proyecto actual |
 | `Ctrl/Cmd + +` / `-` / `0` | Aumentar, reducir o restablecer escala de interfaz |

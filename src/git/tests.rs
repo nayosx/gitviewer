@@ -10,8 +10,9 @@ use crate::git::commits::{
     rollback_to_commit,
 };
 use crate::git::merge::{
-    abort_merge_operation, continue_merge_operation, get_repo_merge_state, merge_branch,
-    resolve_file_write_and_stage,
+    MergeAnalysisKind, MergeStrategy, abort_merge_operation, analyze_merge,
+    analyze_merge_cancellable, continue_merge_operation, get_repo_merge_state, merge_analyzed,
+    merge_branch, resolve_file_write_and_stage,
 };
 use crate::git::models::{
     CherryPickOutcome, GraphBranchScope, MergeOperationKind, MergeOutcome, PullOutcome, ResetMode,
@@ -377,6 +378,140 @@ fn detects_conflicted_porcelain_statuses() {
 }
 
 #[test]
+fn divergent_clean_merge_creates_a_two_parent_commit() {
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("git_diff_ui_merge_diverged_{nonce}"));
+    fs::create_dir_all(&dir).unwrap();
+    let repo = dir.to_string_lossy().into_owned();
+    run_git(&repo, &["init", "-b", "main"]).unwrap();
+    run_git(&repo, &["config", "user.name", "Test User"]).unwrap();
+    run_git(&repo, &["config", "user.email", "test@example.com"]).unwrap();
+    fs::write(dir.join("base"), "base").unwrap();
+    run_git(&repo, &["add", "base"]).unwrap();
+    run_git(&repo, &["commit", "-m", "base"]).unwrap();
+    run_git(&repo, &["checkout", "-b", "incoming"]).unwrap();
+    fs::write(dir.join("incoming"), "incoming").unwrap();
+    run_git(&repo, &["add", "incoming"]).unwrap();
+    run_git(&repo, &["commit", "-m", "incoming"]).unwrap();
+    run_git(&repo, &["checkout", "main"]).unwrap();
+    fs::write(dir.join("local"), "local").unwrap();
+    run_git(&repo, &["add", "local"]).unwrap();
+    run_git(&repo, &["commit", "-m", "local"]).unwrap();
+    let analysis = analyze_merge(&repo, "incoming").unwrap();
+    assert_eq!(analysis.kind, MergeAnalysisKind::Clean);
+    assert!(merge_analyzed(&repo, &analysis, MergeStrategy::FastForwardOnly).is_err());
+    merge_analyzed(&repo, &analysis, MergeStrategy::MergeCommit).unwrap();
+    assert_eq!(
+        run_git(&repo, &["rev-list", "--parents", "-n", "1", "HEAD"])
+            .unwrap()
+            .split_whitespace()
+            .count(),
+        3
+    );
+    assert_eq!(
+        analyze_merge(&repo, "incoming").unwrap().kind,
+        MergeAnalysisKind::AlreadyMerged
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn merge_analysis_checks_snapshots_and_squash_stages_without_moving_head() {
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("git_diff_ui_merge_preview_{nonce}"));
+    fs::create_dir_all(&dir).unwrap();
+    let repo = dir.to_string_lossy().into_owned();
+    run_git(&repo, &["init", "-b", "main"]).unwrap();
+    run_git(&repo, &["config", "user.name", "Test User"]).unwrap();
+    run_git(&repo, &["config", "user.email", "test@example.com"]).unwrap();
+    fs::write(dir.join("base"), "base").unwrap();
+    run_git(&repo, &["add", "base"]).unwrap();
+    run_git(&repo, &["commit", "-m", "base"]).unwrap();
+    run_git(&repo, &["checkout", "-b", "incoming"]).unwrap();
+    fs::write(dir.join("feature"), "feature").unwrap();
+    run_git(&repo, &["add", "feature"]).unwrap();
+    run_git(&repo, &["commit", "-m", "feature"]).unwrap();
+    run_git(&repo, &["checkout", "main"]).unwrap();
+    let head = run_git(&repo, &["rev-parse", "HEAD"]).unwrap();
+    let cancel = crate::git::executor::CancelToken::new();
+    cancel.cancel();
+    assert!(analyze_merge_cancellable(&repo, "incoming", Some(&cancel)).is_err());
+    assert_eq!(run_git(&repo, &["rev-parse", "HEAD"]).unwrap(), head);
+    assert!(
+        run_git(&repo, &["status", "--porcelain"])
+            .unwrap()
+            .is_empty()
+    );
+    let analysis = analyze_merge(&repo, "incoming").unwrap();
+    assert_eq!(analysis.kind, MergeAnalysisKind::FastForward);
+    assert_eq!(run_git(&repo, &["rev-parse", "HEAD"]).unwrap(), head);
+    assert!(
+        run_git(&repo, &["status", "--porcelain"])
+            .unwrap()
+            .is_empty()
+    );
+    run_git(&repo, &["branch", "-f", "incoming", "main"]).unwrap();
+    assert!(merge_analyzed(&repo, &analysis, MergeStrategy::Squash).is_err());
+    run_git(&repo, &["branch", "-f", "incoming", &analysis.source_oid]).unwrap();
+    merge_analyzed(&repo, &analysis, MergeStrategy::Squash).unwrap();
+    assert_eq!(run_git(&repo, &["rev-parse", "HEAD"]).unwrap(), head);
+    assert!(
+        run_git(&repo, &["diff", "--cached", "--name-only"])
+            .unwrap()
+            .contains("feature")
+    );
+    let files =
+        parse_porcelain_z(&run_git(&repo, &["status", "--porcelain", "-uall", "-z"]).unwrap());
+    assert!(get_repo_merge_state(&repo, &files).squash_pending);
+    run_git(&repo, &["commit", "-m", "squash result"]).unwrap();
+    assert!(!get_repo_merge_state(&repo, &[]).squash_pending);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn merge_rejects_dirty_detached_and_active_operation_without_mutation() {
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("git_diff_ui_merge_guard_{nonce}"));
+    fs::create_dir_all(&dir).unwrap();
+    let repo = dir.to_string_lossy().into_owned();
+    run_git(&repo, &["init", "-b", "main"]).unwrap();
+    run_git(&repo, &["config", "user.name", "Test User"]).unwrap();
+    run_git(&repo, &["config", "user.email", "test@example.com"]).unwrap();
+    fs::write(dir.join("tracked"), "base\n").unwrap();
+    run_git(&repo, &["add", "tracked"]).unwrap();
+    run_git(&repo, &["commit", "-m", "base"]).unwrap();
+    run_git(&repo, &["branch", "incoming"]).unwrap();
+    let head = run_git(&repo, &["rev-parse", "HEAD"]).unwrap();
+
+    fs::write(dir.join("tracked"), "local\n").unwrap();
+    assert!(merge_branch(&repo, "incoming", false).is_err());
+    assert_eq!(fs::read_to_string(dir.join("tracked")).unwrap(), "local\n");
+    run_git(&repo, &["checkout", "--", "tracked"]).unwrap();
+    fs::write(dir.join("untracked"), "keep\n").unwrap();
+    assert!(merge_branch(&repo, "incoming", false).is_err());
+    assert_eq!(fs::read_to_string(dir.join("untracked")).unwrap(), "keep\n");
+    fs::remove_file(dir.join("untracked")).unwrap();
+
+    run_git(&repo, &["checkout", "--detach"]).unwrap();
+    assert!(merge_branch(&repo, "incoming", false).is_err());
+    run_git(&repo, &["checkout", "main"]).unwrap();
+    fs::write(dir.join(".git/CHERRY_PICK_HEAD"), head.trim()).unwrap();
+    assert!(merge_branch(&repo, "incoming", false).is_err());
+    assert_eq!(run_git(&repo, &["rev-parse", "HEAD"]).unwrap(), head);
+    assert!(dir.join(".git/CHERRY_PICK_HEAD").exists());
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn merge_conflict_resolve_continue_and_abort_lifecycle() {
     let nonce = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -407,6 +542,10 @@ fn merge_conflict_resolve_continue_and_abort_lifecycle() {
     run_git(&repo, &["commit", "-am", "local change"]).expect("commit local");
 
     // 1. Merge triggers conflicts -> abort restores clean main
+    assert_eq!(
+        analyze_merge(&repo, "feat/incoming").unwrap().kind,
+        MergeAnalysisKind::Conflicts
+    );
     let outcome = merge_branch(&repo, "feat/incoming", false).expect("merge conflict");
     assert!(matches!(outcome, MergeOutcome::Conflicts { .. }));
 

@@ -1361,9 +1361,36 @@ impl GitDiffApp {
         }
 
         let amend = self.staging.commit_amend;
+        if amend
+            && self
+                .branches
+                .merge_operation
+                .as_ref()
+                .is_some_and(|operation| {
+                    operation.phase
+                        == crate::features::branches::MergeOperationPhase::AwaitingCommit
+                })
+        {
+            self.error = Some(
+                t(
+                    "Crea un commit nuevo para finalizar el squash; no uses amend.",
+                    "Create a new commit to finish the squash; do not use amend.",
+                )
+                .to_string(),
+            );
+            return;
+        }
         let Some(request_id) = self.begin_project_action(project_id, None) else {
             return;
         };
+        if let Some(operation) = self.branches.merge_operation.as_mut().filter(|operation| {
+            operation.phase == crate::features::branches::MergeOperationPhase::AwaitingCommit
+        }) {
+            use crate::features::branches::MergeOperationPhase as Phase;
+            operation.request_id = request_id;
+            operation.pending_transition = Some((Phase::AwaitingCommit, Phase::Completed));
+            operation.phase = Phase::Executing;
+        }
         let tx = self.action_tx.clone();
         let ctx_clone = ctx.clone();
         let is_es = i18n::is_es();
@@ -1408,6 +1435,23 @@ impl GitDiffApp {
             self.sync_action_busy_view();
             if !matched || self.workspace.selected_project_id != Some(res.project_id) {
                 continue;
+            }
+            if let Some(operation) = self
+                .branches
+                .merge_operation
+                .as_mut()
+                .filter(|operation| operation.request_id == request_id)
+                && let Some((previous, completed)) = operation.pending_transition.take()
+            {
+                operation.phase = if res.error.is_some() {
+                    previous
+                } else {
+                    completed
+                };
+                operation.message = res
+                    .error
+                    .clone()
+                    .or_else(|| Some(res.success_toast.clone()));
             }
             if let Some(err) = res.error {
                 self.staging.selection_pending = false;
@@ -1550,6 +1594,56 @@ impl GitDiffApp {
             }
             self.changes.working_file_metas = res.file_metas;
             self.conflicts.merge_state = res.merge_state;
+            if self.conflicts.merge_state.squash_pending && self.branches.merge_operation.is_none()
+            {
+                use crate::features::branches::{MergeOperationDisplay, MergeOperationPhase};
+                let pending = self.conflicts.merge_state.conflicted_files.len();
+                let target = self
+                    .selected_project()
+                    .and_then(|p| p.branch.clone())
+                    .unwrap_or_else(|| "HEAD".to_string());
+                self.branches.merge_operation = Some(MergeOperationDisplay {
+                    request_id: 0,
+                    source: t("origen desconocido", "unknown source").to_string(),
+                    target,
+                    strategy: git::MergeStrategy::Squash,
+                    phase: if pending > 0 {
+                        MergeOperationPhase::Conflicts
+                    } else {
+                        MergeOperationPhase::AwaitingCommit
+                    },
+                    message: Some(
+                        t(
+                            "Se detectó un squash preparado en el repositorio.",
+                            "A pending squash was detected in the repository.",
+                        )
+                        .to_string(),
+                    ),
+                    pending_transition: None,
+                    total_conflicts: (pending > 0).then_some(pending),
+                });
+            }
+            if let Some(operation) = self.branches.merge_operation.as_mut()
+                && operation.phase == crate::features::branches::MergeOperationPhase::Conflicts
+            {
+                let pending = self.conflicts.merge_state.conflicted_files.len();
+                if pending > 0 {
+                    operation.total_conflicts =
+                        Some(operation.total_conflicts.unwrap_or(0).max(pending));
+                } else if operation.total_conflicts.is_some()
+                    && operation.strategy == git::MergeStrategy::Squash
+                {
+                    operation.phase =
+                        crate::features::branches::MergeOperationPhase::AwaitingCommit;
+                    operation.message = Some(
+                        t(
+                            "Conflictos resueltos. Revisa los cambios preparados y crea un commit.",
+                            "Conflicts resolved. Review the staged changes and create a commit.",
+                        )
+                        .to_string(),
+                    );
+                }
+            }
             self.branches.sync = res.sync_status;
 
             let conflicted_set: HashSet<&str> = self

@@ -2,7 +2,7 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::Path;
 
-use crate::git::executor::{GitCommandSpec, GitExecutor, GitOpKind, lock_repo_write};
+use crate::git::executor::{CancelToken, GitCommandSpec, GitExecutor, GitOpKind, lock_repo_write};
 use crate::git::models::{
     ConflictResolveError, DeleteModifyResolution, MergeOperationKind, MergeOutcome, RepoMergeState,
     WorkingFile,
@@ -15,6 +15,205 @@ use crate::git::paths::{
 use crate::git::runner::{run_git, run_git_literal_pathspecs, run_git_literal_pathspecs_c_locale};
 use crate::git::staging::stage_file_unlocked;
 use crate::i18n::{self, t};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MergeStrategy {
+    #[default]
+    Automatic,
+    FastForwardOnly,
+    MergeCommit,
+    Squash,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MergeAnalysisKind {
+    AlreadyMerged,
+    FastForward,
+    Clean,
+    Conflicts,
+    Unrelated,
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MergeBlocker {
+    DirtyWorktree,
+    OperationInProgress,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AutomaticMergeMode {
+    FastForward,
+    NoFastForward,
+    FastForwardOnly,
+    Unknown,
+}
+
+#[derive(Clone, Debug)]
+pub struct MergeAnalysis {
+    pub source_ref: String,
+    pub source_oid: String,
+    pub target_ref: String,
+    pub target_oid: String,
+    pub kind: MergeAnalysisKind,
+    pub blocker: Option<MergeBlocker>,
+    pub automatic_mode: AutomaticMergeMode,
+}
+
+fn operation_in_progress(git_dir: &Path) -> bool {
+    [
+        "MERGE_HEAD",
+        "CHERRY_PICK_HEAD",
+        "REVERT_HEAD",
+        "rebase-merge",
+        "rebase-apply",
+        "sequencer",
+        "BISECT_LOG",
+    ]
+    .iter()
+    .any(|entry| git_dir.join(entry).exists())
+}
+
+fn merge_tree_kind(result: Result<crate::git::executor::GitOutput, String>) -> MergeAnalysisKind {
+    let Ok(output) = result else {
+        return MergeAnalysisKind::Unknown;
+    };
+    let tree = output.stdout.lines().next().unwrap_or_default();
+    if !matches!(tree.len(), 40 | 64) || !tree.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return MergeAnalysisKind::Unknown;
+    }
+    match output.exit_code {
+        Some(0) => MergeAnalysisKind::Clean,
+        Some(1) => MergeAnalysisKind::Conflicts,
+        _ => MergeAnalysisKind::Unknown,
+    }
+}
+
+/// A preview may write unreachable tree objects, but never updates refs, index or worktree.
+#[cfg(test)]
+pub fn analyze_merge(repo: &str, source: &str) -> Result<MergeAnalysis, String> {
+    analyze_merge_cancellable(repo, source, None)
+}
+
+pub fn analyze_merge_cancellable(
+    repo: &str,
+    source: &str,
+    cancel: Option<&CancelToken>,
+) -> Result<MergeAnalysis, String> {
+    if source.is_empty() || source.starts_with('-') {
+        return Err(t("Referencia origen inválida.", "Invalid source reference.").into());
+    }
+    let read = |args: &[&str]| {
+        GitExecutor
+            .run_cancellable(
+                &GitCommandSpec::new(GitOpKind::Read)
+                    .in_repo(repo)
+                    .args(args.iter().copied())
+                    .timeout(std::time::Duration::from_secs(30)),
+                cancel,
+            )
+            .map(|o| o.stdout)
+            .map_err(|e| e.to_string())
+    };
+    let target_ref = read(&["symbolic-ref", "--quiet", "--short", "HEAD"])?;
+    let target_ref = target_ref.trim().to_owned();
+    let target_oid = read(&["rev-parse", "--verify", "HEAD^{commit}"])?
+        .trim()
+        .to_owned();
+    let source_oid = read(&[
+        "rev-parse",
+        "--verify",
+        "--end-of-options",
+        &format!("{source}^{{commit}}"),
+    ])?
+    .trim()
+    .to_owned();
+    let git_dir = read(&["rev-parse", "--absolute-git-dir"])?;
+    let blocker = if operation_in_progress(Path::new(git_dir.trim())) {
+        Some(MergeBlocker::OperationInProgress)
+    } else if !read(&[
+        "status",
+        "--porcelain",
+        "--ignore-submodules=none",
+        "-uall",
+        "-z",
+    ])?
+    .is_empty()
+    {
+        Some(MergeBlocker::DirtyWorktree)
+    } else {
+        None
+    };
+    let run = |args: &[&str]| {
+        GitExecutor
+            .run_cancellable(
+                &GitCommandSpec::new(GitOpKind::Read)
+                    .in_repo(repo)
+                    .args(args.iter().copied())
+                    .accepted_exit_codes(vec![0, 1])
+                    .timeout(std::time::Duration::from_secs(30)),
+                cancel,
+            )
+            .map_err(|e| e.to_string())
+    };
+    let branch_options = run(&[
+        "config",
+        "--get",
+        &format!("branch.{target_ref}.mergeoptions"),
+    ]);
+    let automatic_mode = match branch_options {
+        Ok(options)
+            if options.exit_code == Some(1)
+                || (options.exit_code == Some(0) && options.stdout.trim().is_empty()) =>
+        {
+            match run(&["config", "--get", "merge.ff"]) {
+                Ok(value) if value.exit_code == Some(1) => AutomaticMergeMode::FastForward,
+                Ok(value) => match value.stdout.trim().to_ascii_lowercase().as_str() {
+                    "true" | "yes" | "on" | "1" => AutomaticMergeMode::FastForward,
+                    "false" | "no" | "off" | "0" => AutomaticMergeMode::NoFastForward,
+                    "only" => AutomaticMergeMode::FastForwardOnly,
+                    _ => AutomaticMergeMode::Unknown,
+                },
+                Err(_) => AutomaticMergeMode::Unknown,
+            }
+        }
+        _ => AutomaticMergeMode::Unknown,
+    };
+    let already = run(&["merge-base", "--is-ancestor", &source_oid, &target_oid])?;
+    let kind = if already.exit_code == Some(0) {
+        MergeAnalysisKind::AlreadyMerged
+    } else if run(&["merge-base", "--is-ancestor", &target_oid, &source_oid])?.exit_code == Some(0)
+    {
+        MergeAnalysisKind::FastForward
+    } else {
+        let base = run(&["merge-base", &target_oid, &source_oid])?;
+        if base.exit_code == Some(1)
+            && base.stdout.trim().is_empty()
+            && base.stderr.trim().is_empty()
+        {
+            MergeAnalysisKind::Unrelated
+        } else if base.exit_code != Some(0) {
+            MergeAnalysisKind::Unknown
+        } else {
+            // Older Git versions do not support --write-tree. Treat failure as unknown.
+            merge_tree_kind(run(&[
+                "merge-tree",
+                "--write-tree",
+                &target_oid,
+                &source_oid,
+            ]))
+        }
+    };
+    Ok(MergeAnalysis {
+        source_ref: source.to_owned(),
+        source_oid,
+        target_ref,
+        target_oid,
+        kind,
+        blocker,
+        automatic_mode,
+    })
+}
 
 fn resolve_git_dir(repo_path: &str) -> Option<std::path::PathBuf> {
     let dot_git = Path::new(repo_path).join(".git");
@@ -59,6 +258,7 @@ pub fn get_repo_merge_state(repo_path: &str, files: &[WorkingFile]) -> RepoMerge
             source_label: None,
             default_merge_msg: None,
             conflicted_files,
+            squash_pending: false,
         };
     };
 
@@ -111,14 +311,35 @@ pub fn get_repo_merge_state(repo_path: &str, files: &[WorkingFile]) -> RepoMerge
         source_label,
         default_merge_msg,
         conflicted_files,
+        squash_pending: git_dir.join("SQUASH_MSG").exists()
+            && files.iter().any(WorkingFile::is_staged),
     }
 }
 
+#[cfg(test)]
 pub fn merge_branch(
     repo_path: &str,
     source_ref: &str,
     no_ff: bool,
 ) -> Result<MergeOutcome, String> {
+    let analysis = analyze_merge(repo_path, source_ref)?;
+    merge_analyzed(
+        repo_path,
+        &analysis,
+        if no_ff {
+            MergeStrategy::MergeCommit
+        } else {
+            MergeStrategy::Automatic
+        },
+    )
+}
+
+pub fn merge_analyzed(
+    repo_path: &str,
+    analysis: &MergeAnalysis,
+    strategy: MergeStrategy,
+) -> Result<MergeOutcome, String> {
+    let source_ref = analysis.source_ref.as_str();
     let source = source_ref.trim();
     if source.is_empty() || source.starts_with('-') {
         return Err(t(
@@ -129,11 +350,76 @@ pub fn merge_branch(
     }
 
     let _guard = lock_repo_write(repo_path);
-    let mut args = vec!["merge"];
-    if no_ff {
-        args.push("--no-ff");
+    // Recheck immediately before invoking Git. The UI's working-tree snapshot
+    // can be stale, and another Git client does not participate in our lock.
+    let git_dir = resolve_git_dir(repo_path).ok_or_else(|| {
+        t(
+            "No se pudo identificar el directorio Git.",
+            "Could not identify the Git directory.",
+        )
+        .to_string()
+    })?;
+    if operation_in_progress(&git_dir) {
+        return Err(t(
+            "Hay otra operación Git en curso; finalízala o abórtala antes de fusionar.",
+            "Another Git operation is in progress; finish or abort it before merging.",
+        )
+        .to_string());
     }
-    args.push(source);
+    run_git(repo_path, &["symbolic-ref", "--quiet", "HEAD"]).map_err(|_| {
+        t(
+            "No se puede fusionar con HEAD desacoplado.",
+            "Cannot merge with a detached HEAD.",
+        )
+        .to_string()
+    })?;
+    let current_branch = run_git(repo_path, &["symbolic-ref", "--quiet", "--short", "HEAD"])?;
+    let target_oid = run_git(repo_path, &["rev-parse", "--verify", "HEAD^{commit}"])?;
+    let source_oid = run_git(
+        repo_path,
+        &[
+            "rev-parse",
+            "--verify",
+            "--end-of-options",
+            &format!("{source}^{{commit}}"),
+        ],
+    )?;
+    if current_branch.trim() != analysis.target_ref
+        || target_oid.trim() != analysis.target_oid
+        || source_oid.trim() != analysis.source_oid
+    {
+        return Err(t(
+            "Las referencias cambiaron; vuelve a analizar el merge.",
+            "References changed; analyze the merge again.",
+        )
+        .to_string());
+    }
+    let status = run_git(
+        repo_path,
+        &[
+            "status",
+            "--porcelain",
+            "--ignore-submodules=none",
+            "-uall",
+            "-z",
+        ],
+    )?;
+    if !status.is_empty() {
+        return Err(t(
+            "Hay cambios locales pendientes; confírmalos o guárdalos antes de fusionar.",
+            "There are local changes; commit or stash them before merging.",
+        )
+        .to_string());
+    }
+    let mut args = vec!["merge"];
+    match strategy {
+        MergeStrategy::Automatic => (),
+        MergeStrategy::FastForwardOnly => args.push("--ff-only"),
+        MergeStrategy::MergeCommit => args.push("--no-ff"),
+        MergeStrategy::Squash => args.push("--squash"),
+    }
+    args.push("--no-edit");
+    args.push(&analysis.source_oid);
 
     let spec = GitCommandSpec::new(GitOpKind::Write)
         .in_repo(repo_path)
@@ -142,7 +428,15 @@ pub fn merge_branch(
     match GitExecutor.run(&spec) {
         Ok(output) => {
             let stdout = output.stdout.trim().to_string();
-            let message = if !stdout.is_empty() {
+            let message = if strategy == MergeStrategy::Squash
+                && analysis.kind != MergeAnalysisKind::AlreadyMerged
+            {
+                t(
+                    "Squash preparado. Revisa los cambios y crea un commit para finalizar.",
+                    "Squash prepared. Review the staged changes and create a commit to finish.",
+                )
+                .to_string()
+            } else if !stdout.is_empty() {
                 stdout
             } else if i18n::is_es() {
                 format!("Merge de '{source}' completado.")
@@ -167,9 +461,7 @@ pub fn merge_branch(
             let files = parse_porcelain_z(&status_out);
             let state = get_repo_merge_state(repo_path, &files);
 
-            if state.operation == Some(MergeOperationKind::Merge)
-                || !state.conflicted_files.is_empty()
-            {
+            if !state.conflicted_files.is_empty() {
                 let conflict_count = state.conflicted_files.len();
                 let message = if i18n::is_es() {
                     format!("Merge de '{source}' con {conflict_count} archivo(s) en conflicto.")
@@ -364,5 +656,31 @@ pub fn abort_merge_operation(repo_path: &str, op: MergeOperationKind) -> Result<
             run_git(repo_path, &["revert", "--abort"])?;
             Ok(t("Revert abortado.", "Revert aborted.").to_string())
         }
+    }
+}
+
+#[cfg(test)]
+mod preview_tests {
+    use super::{MergeAnalysisKind, merge_tree_kind};
+    use crate::git::executor::GitOutput;
+
+    #[test]
+    fn unsupported_or_invalid_merge_tree_output_is_unknown() {
+        assert_eq!(
+            merge_tree_kind(Err("unsupported option".into())),
+            MergeAnalysisKind::Unknown
+        );
+        let output = GitOutput {
+            exit_code: Some(1),
+            stdout: "usage: git merge-tree".into(),
+            stderr: String::new(),
+        };
+        assert_eq!(merge_tree_kind(Ok(output)), MergeAnalysisKind::Unknown);
+        let output = GitOutput {
+            exit_code: Some(1),
+            stdout: format!("{}\nconflict", "a".repeat(40)),
+            stderr: String::new(),
+        };
+        assert_eq!(merge_tree_kind(Ok(output)), MergeAnalysisKind::Conflicts);
     }
 }
