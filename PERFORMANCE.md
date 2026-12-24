@@ -1,6 +1,6 @@
 # PERFORMANCE.md — GitViewerRust Etapa 3
 
-> **Visual Merge Preview:** el arrastre dibuja la referencia flotante sin procesos Git por frame. El análisis del destino señalado usa un debounce de 350 ms, cancelación y una caché temporal de tres segundos; las estadísticas se calculan al abrir la previsualización. La comparación se carga bajo demanda con un límite de salida de 8 MiB y presenta 50 archivos inicialmente. No se han medido todavía tiempos ni consumo de memoria específicos de esta mejora en repositorios grandes; las cifras históricas siguientes no son mediciones de Visual Merge Preview.
+> **Visual Merge Preview:** el arrastre dibuja la referencia flotante sin procesos Git por frame. El análisis del destino señalado usa un debounce de 350 ms, cancelación y una caché temporal de tres segundos; las estadísticas se calculan al abrir la previsualización. La comparación carga metadatos una vez y solicita los diffs individualmente, con límite de salida de 8 MiB por comando y una caché de diffs de 32 MiB. La lista dividida está virtualizada. No se han medido todavía tiempos ni consumo de memoria específicos de esta mejora en repositorios grandes; las cifras históricas siguientes no son mediciones de Visual Merge Preview.
 
 Documento técnico de rendimiento, memoria, cachés, carga diferida y benchmarks reproducibles de **GitViewerRust** (`git_diff_ui`).
 

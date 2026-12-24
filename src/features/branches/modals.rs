@@ -1728,6 +1728,7 @@ impl GitDiffApp {
         }
         if state.project_id.is_none() {
             state.project_id = Some(project_id);
+            state.comparison_inline = self.settings.merge_comparison_inline;
             let (tx, rx) = std::sync::mpsc::channel();
             state.analysis_rx = Some(rx);
             let source = state.source_ref.clone();
@@ -1772,25 +1773,6 @@ impl GitDiffApp {
                 Err(std::sync::mpsc::TryRecvError::Empty) => {}
             }
         }
-        if let Some(rx) = &state.comparison_rx {
-            match rx.try_recv() {
-                Ok(result) => {
-                    state.comparison = Some(result);
-                    state.comparison_rx = None;
-                    state.comparison_cancel = None;
-                }
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    state.comparison = Some(Err(i18n::t(
-                        "No se pudo cargar la comparación.",
-                        "Could not load the comparison.",
-                    )
-                    .to_string()));
-                    state.comparison_rx = None;
-                    state.comparison_cancel = None;
-                }
-                Err(std::sync::mpsc::TryRecvError::Empty) => {}
-            }
-        }
         let mut confirm = false;
         let mut retry = false;
         let mut cancel = false;
@@ -1808,19 +1790,30 @@ impl GitDiffApp {
             .corner_radius(ui::tokens::CARD_RADIUS).inner_margin(egui::Margin::same(10))
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
-                ui.label(ui::typography::section(i18n::t("Vista previa de merge", "Merge preview")));
+                ui.horizontal(|ui| {
+                    ui.label(ui::typography::section(format!("{}  {}", icons::GIT_BRANCH, i18n::t("Vista previa de merge", "Merge preview"))));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.add(ui::Button::icon(icons::CLOSE, i18n::t("Cerrar", "Close")).compact()).clicked() { cancel = true; }
+                    });
+                });
                 ui.separator();
                 let source = state.source_ref.strip_prefix("refs/heads/")
                     .or_else(|| state.source_ref.strip_prefix("refs/remotes/"))
                     .unwrap_or(&state.source_ref);
-                ui.label(RichText::new(i18n::t("Origen", "Source")).small().color(pal.text_muted));
-                ui.add(egui::Label::new(RichText::new(source).strong().color(pal.success_fg)).truncate()).on_hover_text(source);
+                ui.label(RichText::new(if state.source_ref.starts_with("refs/remotes/") { i18n::t("Origen · Rama remota", "Source · Remote branch") } else { i18n::t("Origen · Rama local", "Source · Local branch") }).small().color(pal.text_muted));
+                egui::Frame::NONE.fill(pal.success_fg.gamma_multiply(0.09)).stroke(Stroke::new(1.0_f32, pal.success_fg.gamma_multiply(0.45))).corner_radius(ui::tokens::CONTROL_RADIUS).inner_margin(egui::Margin::symmetric(ui::tokens::SM as i8, ui::tokens::XS as i8)).show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.add(egui::Label::new(RichText::new(format!("{}  {source}", icons::GIT_BRANCH)).color(pal.success_fg)).truncate()).on_hover_text(source);
+                });
                 ui.add_space(4.0);
-                ui.label(RichText::new(icons::CHEVRON_DOWN).small().color(pal.text_muted));
-                ui.label(RichText::new(i18n::t("Destino", "Target")).small().color(pal.text_muted));
+                ui.vertical_centered(|ui| { ui.label(RichText::new(icons::ARROW_DOWN).small().color(pal.text_muted)); });
+                ui.label(RichText::new(i18n::t("Destino · Rama local", "Target · Local branch")).small().color(pal.text_muted));
+                ui.scope(|ui| {
+                ui.visuals_mut().widgets.inactive.weak_bg_fill = pal.accent_blue.gamma_multiply(0.10);
+                ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::new(1.0_f32, pal.accent_blue.gamma_multiply(0.45));
                 egui::ComboBox::from_id_salt("merge_preview_target")
-                    .width(ui.available_width().max(100.0))
-                    .selected_text(RichText::new(target_choice.as_deref().unwrap_or_else(|| i18n::t("Rama activa", "Active branch"))).color(pal.accent_blue))
+                    .width((ui.available_width() - 24.0).max(60.0))
+                    .selected_text(RichText::new(format!("{}  {}", icons::GIT_BRANCH, target_choice.as_deref().unwrap_or_else(|| i18n::t("Rama activa", "Active branch")))).color(pal.accent_blue))
                     .show_ui(ui, |ui| {
                         if let Some(active) = &active_target {
                             target_changed |= ui.selectable_value(&mut target_choice, Some(active.clone()), active).changed();
@@ -1831,7 +1824,9 @@ impl GitDiffApp {
                             }
                         }
                     }).response.on_hover_text(target_choice.as_deref().unwrap_or("HEAD"));
-                ui.add_space(8.0);
+                });
+                ui.add_space(ui::tokens::SM);
+                ui.separator();
                 if let Some(Ok(analysis)) = &state.analysis {
                     let description = match analysis.kind {
                         MergeAnalysisKind::AlreadyMerged => i18n::t("La rama ya está integrada.", "The branch is already merged."),
@@ -1843,26 +1838,39 @@ impl GitDiffApp {
                     };
                     let status_color = match analysis.kind {
                         MergeAnalysisKind::Clean | MergeAnalysisKind::FastForward | MergeAnalysisKind::AlreadyMerged => pal.success_fg,
-                        MergeAnalysisKind::Conflicts | MergeAnalysisKind::Unrelated => pal.error_fg,
+                        MergeAnalysisKind::Conflicts => pal.warn_box_fg,
+                        MergeAnalysisKind::Unrelated => pal.error_fg,
                         MergeAnalysisKind::Unknown => pal.warn_box_fg,
                     };
-                    ui.colored_label(status_color, description);
-                    if analysis.active_ref != analysis.target_ref {
-                        ui.colored_label(pal.warn_box_fg, i18n::t("El destino no está activo. Cambia a esa rama explícitamente antes de fusionar.", "The target is not active. Switch to that branch explicitly before merging."));
-                    }
-                    ui.add_space(6.0);
-                    if let Some(count) = analysis.incoming_commits {
-                        ui.label(format!("{count} {}", i18n::t("commits entrantes", "incoming commits")));
-                    } else {
-                        ui.label(i18n::t("Commits entrantes: no disponible", "Incoming commits: unavailable"));
-                    }
+                    ui.add_space(ui::tokens::XS);
+                    ui.columns(2, |columns| {
+                        columns[0].label(RichText::new(analysis.incoming_commits.map_or_else(|| "—".to_owned(), |count| count.to_string())).heading().strong());
+                        columns[0].label(RichText::new(i18n::t("Commits entrantes", "Incoming commits")).small().color(pal.text_muted));
+                        columns[1].label(RichText::new(analysis.comparison.as_ref().map_or_else(|| "—".to_owned(), |stats| stats.files.to_string())).heading().strong());
+                        columns[1].label(RichText::new(i18n::t("Archivos modificados", "Changed files")).small().color(pal.text_muted));
+                    });
                     if let Some(stats) = &analysis.comparison {
-                        ui.label(format!("{} {}  +{}  -{}", stats.files, i18n::t("archivos", "files"), stats.additions, stats.deletions));
+                        ui.horizontal_wrapped(|ui| {
+                            ui.colored_label(pal.success_fg, format!("+{}", stats.additions)).on_hover_text(i18n::t("Líneas añadidas", "Added lines"));
+                            ui.colored_label(pal.error_fg, format!("−{}", stats.deletions)).on_hover_text(i18n::t("Líneas eliminadas", "Deleted lines"));
+                            let compare_label = if state.comparison_open { i18n::t("Volver a la vista previa del merge", "Back to merge preview") } else { i18n::t("Comparar cambios", "Compare changes") };
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.visuals_mut().hyperlink_color = pal.accent_blue;
+                                if ui.link(RichText::new(compare_label).underline()).clicked() { compare = true; }
+                            });
+                        });
                         if stats.binary_files > 0 { ui.label(format!("{} {}", stats.binary_files, i18n::t("archivos binarios", "binary files"))); }
-                        ui.label(RichText::new(i18n::t("Comparación con la base común; el resultado final puede diferir.", "Compared with the merge base; the actual result may differ.")).small().color(pal.text_muted));
-                        if ui.small_button(if state.comparison_open { i18n::t("Volver al grafo", "Back to graph") } else { i18n::t("Comparar cambios", "Compare changes") }).clicked() { compare = true; }
+                        ui.label(RichText::new(format!("{}  {}", icons::INFO, i18n::t("Comparación con la base común", "Compared with merge base"))).small().color(pal.text_muted)).on_hover_text(i18n::t("Comparación con la base común; el resultado final puede diferir.", "Compared with the merge base; the actual result may differ."));
                     } else {
                         ui.label(i18n::t("Estadísticas de archivos: no disponibles", "File statistics: unavailable"));
+                    }
+                    ui.add_space(ui::tokens::XS);
+                    egui::Frame::NONE.fill(status_color.gamma_multiply(0.09)).stroke(Stroke::new(1.0_f32, status_color.gamma_multiply(0.35))).corner_radius(ui::tokens::CONTROL_RADIUS).inner_margin(egui::Margin::same(ui::tokens::SM as i8)).show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.colored_label(status_color, format!("{}  {description}", if matches!(analysis.kind, MergeAnalysisKind::Clean | MergeAnalysisKind::FastForward | MergeAnalysisKind::AlreadyMerged) { icons::CHECK } else { icons::WARNING }));
+                    });
+                    if analysis.active_ref != analysis.target_ref {
+                        ui.colored_label(pal.warn_box_fg, i18n::t("El destino no está activo. Cambia a esa rama explícitamente antes de fusionar.", "The target is not active. Switch to that branch explicitly before merging."));
                     }
                     if let Some(blocker) = analysis.blocker {
                         ui.colored_label(pal.warn_box_fg, match blocker {
@@ -1884,7 +1892,7 @@ impl GitDiffApp {
                     MergeStrategy::Squash => "Squash",
                 };
                 egui::ComboBox::from_id_salt("merge_preview_strategy")
-                    .width(ui.available_width().max(100.0))
+                    .width((ui.available_width() - 24.0).max(60.0))
                     .selected_text(strategy_label(state.strategy))
                     .show_ui(ui, |ui| {
                         for strategy in [MergeStrategy::Automatic, MergeStrategy::FastForwardOnly, MergeStrategy::MergeCommit, MergeStrategy::Squash] {
@@ -1901,7 +1909,10 @@ impl GitDiffApp {
                         MergeExpected::NotPossible => i18n::t("No disponible", "Not possible"),
                         MergeExpected::Unknown => i18n::t("Desconocido", "Unknown"),
                     };
-                    ui.label(format!("{}: {label}", i18n::t("Resultado previsto", "Expected result")));
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new(i18n::t("Resultado previsto", "Expected result")).small().color(pal.text_muted));
+                        ui::badge(ui, label, pal.card_selected_bg, pal.merge_preview_color());
+                    });
                 }
                 if state.strategy == MergeStrategy::Squash {
                     ui.label(i18n::t("Squash prepara cambios para un commit posterior; los commits de origen no serán ancestros.", "Squash stages changes for a later commit; source commits will not become ancestors."));
@@ -1912,10 +1923,12 @@ impl GitDiffApp {
                 ui.separator();
                 ui.horizontal_wrapped(|ui| {
                     let ready = matches!(&state.analysis, Some(Ok(a)) if a.active_ref == a.target_ref && a.blocker.is_none() && !matches!(expected_merge_result(a.kind, state.strategy, a.automatic_mode), MergeExpected::AlreadyMerged | MergeExpected::NotPossible)) && !self.is_running_git_action;
-                    if ui.button(i18n::t("Cancelar", "Cancel")).clicked() { cancel = true; }
-                    if ui.add_enabled(ready, ui::Button::primary(i18n::t("Hacer Merge", "Merge"), &pal)).clicked() { confirm = true; }
+                    if ui.add_enabled(state.analysis.is_some(), ui::Button::icon(icons::REFRESH, i18n::t("Volver a analizar", "Analyze again")).compact()).clicked() { retry = true; }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.add_enabled(ready, ui::Button::primary(format!("{} {}", icons::GIT_BRANCH, i18n::t("Hacer Merge", "Merge")), &pal)).clicked() { confirm = true; }
+                        if ui.add_sized([ui::tokens::BUTTON_HEIGHT * 2.0, ui::tokens::BUTTON_HEIGHT], egui::Button::new(i18n::t("Cancelar", "Cancel"))).clicked() { cancel = true; }
+                    });
                 });
-                if state.analysis.is_some() && ui.small_button(i18n::t("Volver a analizar", "Analyze again")).clicked() { retry = true; }
             });
         if target_changed {
             let mut next = MergeBranchConfirmState::new(state.source_ref.clone());
@@ -1928,6 +1941,10 @@ impl GitDiffApp {
         }
         if compare {
             state.comparison_open = !state.comparison_open;
+            if state.comparison_open {
+                state.comparison_inspector_collapsed = true;
+            }
+            ctx.request_repaint();
             if state.comparison_open
                 && state.comparison.is_none()
                 && state.comparison_rx.is_none()
@@ -1945,15 +1962,9 @@ impl GitDiffApp {
                 let ctx_clone = ctx.clone();
                 std::thread::spawn(move || {
                     let _permit = gate.acquire();
-                    let result =
-                        crate::git::get_merge_comparison(&repo_path, &target, &source, &cancel)
-                            .map(|raw| {
-                                crate::features::changes::parser::parse_side_by_side_diff(
-                                    &raw,
-                                    &std::collections::HashMap::new(),
-                                    false,
-                                )
-                            });
+                    let result = crate::git::get_merge_comparison_files(
+                        &repo_path, &target, &source, &cancel,
+                    );
                     if !cancel.is_cancelled() {
                         let _ = tx.send(result);
                         ctx_clone.request_repaint();

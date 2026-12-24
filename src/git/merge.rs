@@ -108,6 +108,16 @@ pub struct MergeComparisonStats {
     pub binary_files: u64,
 }
 
+#[derive(Clone, Debug)]
+pub struct MergeComparisonFile {
+    pub path: String,
+    pub old_path: Option<String>,
+    pub status: String,
+    pub additions: usize,
+    pub deletions: usize,
+    pub is_binary: bool,
+}
+
 fn parse_merge_numstat(output: &str) -> Option<MergeComparisonStats> {
     let mut stats = MergeComparisonStats {
         files: 0,
@@ -115,12 +125,16 @@ fn parse_merge_numstat(output: &str) -> Option<MergeComparisonStats> {
         deletions: 0,
         binary_files: 0,
     };
-    for entry in output.split('\0').filter(|entry| !entry.is_empty()) {
+    let mut entries = output.split('\0');
+    while let Some(entry) = entries.next() {
+        if entry.is_empty() {
+            continue;
+        }
         let mut fields = entry.splitn(3, '\t');
         let added = fields.next()?;
         let removed = fields.next()?;
         let path = fields.next()?;
-        if path.is_empty() {
+        if path.is_empty() && (entries.next()?.is_empty() || entries.next()?.is_empty()) {
             return None;
         }
         stats.files = stats.files.checked_add(1)?;
@@ -132,6 +146,106 @@ fn parse_merge_numstat(output: &str) -> Option<MergeComparisonStats> {
         }
     }
     Some(stats)
+}
+
+pub fn get_merge_comparison_files(
+    repo: &str,
+    target_oid: &str,
+    source_oid: &str,
+    cancel: &CancelToken,
+) -> Result<Vec<MergeComparisonFile>, String> {
+    let range = format!("{target_oid}...{source_oid}");
+    let read = |format: &str| {
+        let mut spec = GitCommandSpec::new(GitOpKind::Read)
+            .in_repo(repo)
+            .args([
+                "-c",
+                "core.quotepath=false",
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                "-M",
+                "-C",
+                format,
+                "-z",
+                &range,
+                "--",
+            ])
+            .timeout(std::time::Duration::from_secs(30));
+        spec.max_output_bytes = Some(8 * 1024 * 1024);
+        GitExecutor
+            .run_cancellable(&spec, Some(cancel))
+            .map(|out| out.stdout)
+            .map_err(|err| err.to_string())
+    };
+    let names = read("--name-status")?;
+    let stats = super::parsers::parse_numstat_z(&read("--numstat")?);
+    let mut entries = names.split('\0').filter(|s| !s.is_empty());
+    let mut files = Vec::new();
+    while let Some(status) = entries.next() {
+        let first = entries
+            .next()
+            .ok_or_else(|| "Incomplete Git name-status output".to_owned())?;
+        let renamed = status.starts_with('R') || status.starts_with('C');
+        let (old_path, path) = if renamed {
+            (
+                Some(first.to_owned()),
+                entries
+                    .next()
+                    .ok_or_else(|| "Incomplete Git rename output".to_owned())?,
+            )
+        } else {
+            (None, first)
+        };
+        let stat = stats
+            .get(path)
+            .ok_or_else(|| format!("Missing Git statistics for {path}"))?;
+        files.push(MergeComparisonFile {
+            path: path.to_owned(),
+            old_path,
+            status: status.chars().next().unwrap_or('M').to_string(),
+            additions: stat.additions.unwrap_or(0),
+            deletions: stat.deletions.unwrap_or(0),
+            is_binary: stat.is_binary,
+        });
+    }
+    Ok(files)
+}
+
+pub fn get_merge_comparison_file(
+    repo: &str,
+    target_oid: &str,
+    source_oid: &str,
+    file: &MergeComparisonFile,
+    cancel: &CancelToken,
+) -> Result<String, String> {
+    let range = format!("{target_oid}...{source_oid}");
+    let path = format!(":(literal){}", file.path);
+    let old = file.old_path.as_ref().map(|old| format!(":(literal){old}"));
+    let mut args = vec![
+        "-c",
+        "core.quotepath=false",
+        "diff",
+        "--no-ext-diff",
+        "--no-textconv",
+        "-M",
+        "-C",
+        &range,
+        "--",
+        &path,
+    ];
+    if let Some(old) = &old {
+        args.push(old);
+    }
+    let mut spec = GitCommandSpec::new(GitOpKind::Read)
+        .in_repo(repo)
+        .args(args)
+        .timeout(std::time::Duration::from_secs(30));
+    spec.max_output_bytes = Some(8 * 1024 * 1024);
+    GitExecutor
+        .run_cancellable(&spec, Some(cancel))
+        .map(|out| out.stdout)
+        .map_err(|err| err.to_string())
 }
 
 fn operation_in_progress(git_dir: &Path) -> bool {
@@ -163,6 +277,7 @@ fn merge_tree_kind(result: Result<crate::git::executor::GitOutput, String>) -> M
     }
 }
 
+#[cfg(test)]
 pub fn get_merge_comparison(
     repo: &str,
     target_oid: &str,
@@ -178,7 +293,7 @@ pub fn get_merge_comparison(
             "diff",
             "--no-ext-diff",
             "--no-textconv",
-            "--no-renames",
+            "-M",
             &range,
             "--",
         ])
@@ -353,7 +468,8 @@ fn analyze_merge_impl(
             "diff",
             "--no-ext-diff",
             "--no-textconv",
-            "--no-renames",
+            "-M",
+            "-C",
             "--numstat",
             "-z",
             &comparison_range,

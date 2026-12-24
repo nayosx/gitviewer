@@ -250,6 +250,11 @@ impl GitDiffApp {
                 {
                     preview.cancel = None;
                     preview.comparison_cancel = None;
+                    preview.comparison_file_cancel = None;
+                    preview.comparison_file_rx = None;
+                    preview.comparison_loading = None;
+                    preview.comparison_cache.clear();
+                    preview.comparison_error = None;
                     preview.comparison_rx = None;
                     preview.comparison = None;
                     preview.comparison_open = false;
@@ -349,12 +354,16 @@ impl GitDiffApp {
             GraphViewAction::MergeRef(source_ref) => {
                 self.branches.quick_merge = None;
                 self.branches.confirm_merge_branch = Some(MergeBranchConfirmState::new(source_ref));
+                // The inspector is laid out before graph actions are handled.
+                // Schedule its first frame even when a context menu just closed.
+                ctx.request_repaint();
             }
             GraphViewAction::MergeTo { source, target } => {
                 self.branches.quick_merge = None;
                 let mut state = MergeBranchConfirmState::new(source);
                 state.requested_target = Some(target);
                 self.branches.confirm_merge_branch = Some(state);
+                ctx.request_repaint();
             }
             GraphViewAction::CreateBranchAt {
                 base_ref,

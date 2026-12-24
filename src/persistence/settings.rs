@@ -497,6 +497,7 @@ pub struct AppSettings {
     pub ui_scale_percent: u16,
     pub quick_merge_key: String,
     pub diff_view_mode: DiffViewMode,
+    pub merge_comparison_inline: bool,
     pub toolbar_density: ToolbarDensity,
     pub toast_position: ToastPosition,
     pub toast_color: String,
@@ -536,6 +537,7 @@ impl Default for AppSettings {
             ui_scale_percent: 100,
             quick_merge_key: "M".to_string(),
             diff_view_mode: DiffViewMode::SideBySide,
+            merge_comparison_inline: false,
             toolbar_density: ToolbarDensity::Auto,
             toast_position: ToastPosition::BottomRight,
             toast_color: String::new(),
@@ -686,6 +688,7 @@ impl Database {
                 "diff_view_mode" => {
                     s.diff_view_mode = DiffViewMode::from_str(&val);
                 }
+                "merge_comparison_inline" => s.merge_comparison_inline = val == "true",
                 "toolbar_density" => {
                     s.toolbar_density = ToolbarDensity::from_str(&val);
                 }
@@ -749,7 +752,7 @@ impl Database {
             s.editor_custom_args.trim()
         };
 
-        let pairs: [(&str, String); 34] = [
+        let pairs: [(&str, String); 35] = [
             ("diff_page_size", page_size.to_string()),
             ("log_page_size", log_page_size.to_string()),
             ("ignore_whitespace", s.ignore_whitespace.to_string()),
@@ -775,6 +778,10 @@ impl Database {
             ),
             ("quick_merge_key", s.quick_merge_key.clone()),
             ("diff_view_mode", s.diff_view_mode.as_str().to_string()),
+            (
+                "merge_comparison_inline",
+                s.merge_comparison_inline.to_string(),
+            ),
             ("toolbar_density", s.toolbar_density.as_str().to_string()),
             ("toast_position", s.toast_position.as_str().to_string()),
             ("toast_color", s.toast_color.trim().to_string()),

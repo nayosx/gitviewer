@@ -1,10 +1,14 @@
 pub(crate) mod actions;
+pub(crate) mod comparison;
 pub(crate) mod modals;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 
+use crate::cache::ByteLruCache;
 use crate::features::changes::parser::FileDiff;
+use crate::git::merge::MergeComparisonFile;
 use crate::git::{BranchCatalog, BranchSyncStatus, MergeAnalysis, MergeStrategy};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -29,12 +33,23 @@ pub(crate) struct MergeBranchConfirmState {
     pub(crate) analysis_rx: Option<Receiver<Result<MergeAnalysis, String>>>,
     pub(crate) cancel: Option<CancelMergeAnalysis>,
     pub(crate) comparison_open: bool,
-    pub(crate) comparison: Option<Result<Vec<FileDiff>, String>>,
-    pub(crate) comparison_rx: Option<Receiver<Result<Vec<FileDiff>, String>>>,
+    pub(crate) comparison: Option<Result<Arc<Vec<MergeComparisonFile>>, String>>,
+    pub(crate) comparison_rx: Option<Receiver<Result<Vec<MergeComparisonFile>, String>>>,
     pub(crate) comparison_cancel: Option<CancelMergeAnalysis>,
-    pub(crate) comparison_collapsed: HashMap<(bool, String), bool>,
+    pub(crate) comparison_file_rx: Option<Receiver<(String, Result<FileDiff, String>)>>,
+    pub(crate) comparison_loading: Option<String>,
+    pub(crate) comparison_file_cancel: Option<CancelMergeAnalysis>,
+    pub(crate) comparison_cache: ByteLruCache<(i64, String, String, String), FileDiff>,
+    pub(crate) comparison_error: Option<(String, String)>,
+    pub(crate) comparison_selected: Option<String>,
+    pub(crate) comparison_scroll_to_selected: bool,
+    pub(crate) comparison_focus_selected: bool,
+    pub(crate) comparison_filter: String,
+    pub(crate) comparison_status_filter: String,
+    pub(crate) comparison_inline: bool,
+    pub(crate) comparison_inline_expanded: bool,
+    pub(crate) comparison_inspector_collapsed: bool,
     pub(crate) comparison_expanded: HashSet<(bool, String)>,
-    pub(crate) comparison_limit: usize,
 }
 
 pub(crate) struct CancelMergeAnalysis(pub(crate) crate::git::executor::CancelToken);
@@ -95,9 +110,20 @@ impl MergeBranchConfirmState {
             comparison: None,
             comparison_rx: None,
             comparison_cancel: None,
-            comparison_collapsed: HashMap::new(),
+            comparison_file_rx: None,
+            comparison_loading: None,
+            comparison_file_cancel: None,
+            comparison_cache: ByteLruCache::new(32 * 1024 * 1024),
+            comparison_error: None,
+            comparison_selected: None,
+            comparison_scroll_to_selected: false,
+            comparison_focus_selected: false,
+            comparison_filter: String::new(),
+            comparison_status_filter: String::new(),
+            comparison_inline: false,
+            comparison_inline_expanded: true,
+            comparison_inspector_collapsed: true,
             comparison_expanded: HashSet::new(),
-            comparison_limit: 50,
         }
     }
 }

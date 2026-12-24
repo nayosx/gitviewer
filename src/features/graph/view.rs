@@ -102,16 +102,16 @@ fn projected_parent_path(
     if distance <= 0.0 {
         return;
     }
-    let bend = (ROW_HEIGHT * 0.45).min(distance / 3.0);
-    let entry = Pos2::new(lane_x, ghost.y + bend);
-    let exit = Pos2::new(lane_x, node.y - bend);
-    let end = Pos2::new(node.x + if lane_x >= node.x { 6.0 } else { -6.0 }, node.y);
+    let top_bend = (lane_x - ghost.x).abs().min(ROW_HEIGHT).min(distance / 3.0);
+    let bottom_bend = (lane_x - node.x).abs().min(ROW_HEIGHT).min(distance / 3.0);
+    let entry = Pos2::new(lane_x, ghost.y + top_bend);
+    let exit = Pos2::new(lane_x, node.y - bottom_bend);
     let mut phase = 0.0;
     dashed_curve(
         painter,
         [
             ghost,
-            Pos2::new(ghost.x, ghost.y + bend),
+            Pos2::new(lane_x, ghost.y),
             Pos2::new(lane_x, ghost.y),
             entry,
         ],
@@ -124,12 +124,39 @@ fn projected_parent_path(
         [
             exit,
             Pos2::new(lane_x, node.y),
-            Pos2::new(end.x, node.y),
-            end,
+            Pos2::new(lane_x, node.y),
+            node,
         ],
         color,
         &mut phase,
     );
+    painter.circle_filled(ghost, 1.0, color);
+    painter.circle_filled(node, 1.0, color);
+}
+
+/// The upper parent may use its own lane only if no visible node is in its way.
+/// The lower parent always uses the outer temporary lane, independent of which
+/// ref is the source or target. Both temporary lanes are reserved by the graph.
+fn projected_parent_lanes(
+    ghost: Pos2,
+    source: Option<Pos2>,
+    target: Option<Pos2>,
+    source_first: bool,
+    nodes: &[Pos2],
+) -> (Option<f32>, Option<f32>) {
+    let inner = ghost.x;
+    let outer = ghost.x + LANE_SPACING;
+    let upper_lane = |node: Pos2| {
+        let occupied = nodes.iter().any(|other| {
+            (other.x - node.x).abs() < 0.5 && other.y < node.y - 0.5 && other.y > ghost.y
+        });
+        if occupied { inner } else { node.x }
+    };
+    if source_first {
+        (source.map(upper_lane), target.map(|_| outer))
+    } else {
+        (source.map(|_| outer), target.map(upper_lane))
+    }
 }
 
 fn dashed_circle(painter: &egui::Painter, center: Pos2, radius: f32, color: Color32) {
@@ -155,7 +182,6 @@ fn valid_branch_drop(source: &str, target: &str, target_is_remote: bool) -> bool
 struct BranchDragPayload {
     reference: String,
     name: String,
-    color: Color32,
     project_id: i64,
 }
 
@@ -177,7 +203,7 @@ fn branch_drag_response(
     is_remote: bool,
     is_head: bool,
     enable_context_menu: bool,
-    branch_color: Color32,
+    _branch_color: Color32,
     pal: &ThemePalette,
     action: &mut Option<GraphViewAction>,
 ) -> egui::Response {
@@ -187,6 +213,26 @@ fn branch_drag_response(
     } else {
         format!("refs/heads/{name}")
     };
+    if let Some((source, target)) = ui
+        .ctx()
+        .data(|data| data.get_temp::<(String, String)>(egui::Id::new("merge_preview_refs")))
+    {
+        let color = if reference == source {
+            Some(pal.success_fg)
+        } else if reference == target {
+            Some(pal.accent_blue)
+        } else {
+            None
+        };
+        if let Some(color) = color {
+            ui.painter().rect_stroke(
+                response.rect,
+                tokens::CARD_RADIUS,
+                Stroke::new(1.5_f32, color),
+                egui::StrokeKind::Inside,
+            );
+        }
+    }
     let project_id = ui
         .ctx()
         .data(|data| data.get_temp::<i64>(egui::Id::new("graph_drag_project")))
@@ -194,7 +240,6 @@ fn branch_drag_response(
     response.dnd_set_drag_payload(BranchDragPayload {
         reference: reference.clone(),
         name: name.to_owned(),
-        color: branch_color,
         project_id,
     });
     if response.dragged() {
@@ -405,7 +450,7 @@ fn draw_branch_drag_ghost(ctx: &egui::Context, pal: &ThemePalette) {
     let galley = painter.layout_no_wrap(
         format!("{} {}", icons::GIT_BRANCH, payload.name),
         egui::FontId::proportional(12.0),
-        payload.color,
+        pal.success_fg,
     );
     let size = galley.size() + egui::vec2(16.0, 10.0);
     let screen = ctx.screen_rect();
@@ -423,10 +468,10 @@ fn draw_branch_drag_ghost(ctx: &egui::Context, pal: &ThemePalette) {
     painter.rect_stroke(
         rect,
         5.0,
-        Stroke::new(1.0_f32, payload.color),
+        Stroke::new(1.0_f32, pal.success_fg),
         egui::StrokeKind::Inside,
     );
-    painter.galley(origin + egui::vec2(8.0, 5.0), galley, payload.color);
+    painter.galley(origin + egui::vec2(8.0, 5.0), galley, pal.success_fg);
 }
 
 pub enum GraphViewAction {
@@ -519,13 +564,20 @@ pub fn render_branch_graph(
     is_loading: bool,
     error: Option<&str>,
     preview: Option<(&MergeAnalysis, MergeStrategy)>,
+    preview_active: bool,
+    preview_refs: Option<(String, String)>,
     pal: &ThemePalette,
     git_action_busy: bool,
     compact_buttons: bool,
     render_account: impl FnOnce(&mut egui::Ui),
 ) -> Option<GraphViewAction> {
     ui.ctx().data_mut(|data| {
-        data.remove::<HoverMergeCandidate>(egui::Id::new("merge_hover_candidate"))
+        data.remove::<HoverMergeCandidate>(egui::Id::new("merge_hover_candidate"));
+        if let Some(refs) = preview_refs {
+            data.insert_temp(egui::Id::new("merge_preview_refs"), refs);
+        } else {
+            data.remove::<(String, String)>(egui::Id::new("merge_preview_refs"));
+        }
     });
     let mut action: Option<GraphViewAction> = None;
     let avail_w = ui.available_width();
@@ -738,6 +790,8 @@ pub fn render_branch_graph(
                 ui.spacing_mut().item_spacing.y = 0.0;
 
                 render_graph_column_header(ui, graph_col_w, show_author, pal, frame_border);
+                let frame_clip = ui.clip_rect();
+                let frame_painter = ui.painter().clone();
 
                 // This is a transient drawing surface, not a commit or cached graph row.
                 let ghost = if show_ghost {
@@ -763,10 +817,23 @@ pub fn render_branch_graph(
                     } else {
                         t("Commit de merge proyectado", "Projected merge commit")
                     };
-                    label_ui.add(
-                        egui::Label::new(RichText::new(title).small().strong().color(color))
+                    let target = preview
+                        .map(|(analysis, _)| analysis.target_ref.as_str())
+                        .unwrap_or("");
+                    label_ui
+                        .add(
+                            egui::Label::new(
+                                RichText::new(format!("{title} · {target}"))
+                                    .small()
+                                    .strong()
+                                    .color(color),
+                            )
                             .truncate(),
-                    );
+                        )
+                        .on_hover_text(t(
+                            "Las conexiones solo se muestran cuando sus padres están visibles.",
+                            "Connections are shown only when their parents are visible.",
+                        ));
                     Some(center)
                 } else {
                     None
@@ -776,6 +843,7 @@ pub fn render_branch_graph(
                     ui.set_min_width(ui.available_width());
                     let mut source_pos = None;
                     let mut target_pos = None;
+                    let mut projected_nodes = Vec::new();
                     for vis_idx in row_range {
                         let commit_idx = if is_filtered {
                             cached_filtered_indices[vis_idx]
@@ -810,6 +878,9 @@ pub fn render_branch_graph(
                                 row_layout.map_or(0, |row| row.commit_col)
                             };
                             let pos = Pos2::new(lane_x(row_rect.left(), col), row_rect.center().y);
+                            if show_ghost && ui.clip_rect().contains(pos) && col < visible_lanes {
+                                projected_nodes.push(pos);
+                            }
                             if commit.full_hash == analysis.source_oid && col < visible_lanes {
                                 source_pos = Some(pos);
                             }
@@ -834,27 +905,44 @@ pub fn render_branch_graph(
                     }
                     if let Some((analysis, strategy)) = preview {
                         let kind = projection(analysis.kind, strategy, analysis.automatic_mode);
-                        let painter = ui.painter();
+                        let mut clip = ui.clip_rect();
+                        if let Some(center) = ghost {
+                            clip.min.y = center.y.min(clip.min.y);
+                        }
+                        let painter = frame_painter.with_clip_rect(clip.intersect(frame_clip));
                         let color = pal.merge_preview_color();
                         if kind == Projection::FastForward {
                             if let Some(source) = source_pos {
-                                dashed_circle(painter, source, 10.0, color);
+                                dashed_circle(&painter, source, 10.0, color);
                             }
                         } else if let Some(ghost) = ghost {
-                            if let Some(target) = target_pos {
-                                projected_parent_path(painter, ghost, target, ghost.x, color);
+                            let source_first = kind == Projection::MergeCommit
+                                && match (
+                                    hash_to_idx.get(&analysis.source_oid),
+                                    hash_to_idx.get(&analysis.target_oid),
+                                ) {
+                                    (Some(source), Some(target)) => source < target,
+                                    (Some(_), None) => false,
+                                    (None, Some(_)) => true,
+                                    (None, None) => false,
+                                };
+                            let (source_lane, target_lane) = projected_parent_lanes(
+                                ghost,
+                                source_pos.filter(|_| kind == Projection::MergeCommit),
+                                target_pos,
+                                source_first,
+                                &projected_nodes,
+                            );
+                            if let (Some(target), Some(lane)) = (target_pos, target_lane) {
+                                projected_parent_path(&painter, ghost, target, lane, color);
                             }
-                            if kind == Projection::MergeCommit
-                                && let Some(source) = source_pos
-                            {
-                                projected_parent_path(
-                                    painter,
-                                    ghost,
-                                    source,
-                                    ghost.x + LANE_SPACING,
-                                    color,
-                                );
+                            if let (Some(source), Some(lane)) = (source_pos, source_lane) {
+                                projected_parent_path(&painter, ghost, source, lane, color);
                             }
+                        }
+                        if let Some(ghost) = ghost {
+                            painter.circle_filled(ghost, 5.0, surface_bg);
+                            dashed_circle(&painter, ghost, 6.5, color);
                         }
                     }
                 });
@@ -884,6 +972,7 @@ pub fn render_branch_graph(
             sel_row,
             pal,
             git_action_busy,
+            preview_active,
             compact_buttons,
             &mut action,
         );
@@ -1448,6 +1537,43 @@ fn render_graph_row(
                     )
                 })
                 .count();
+            if mergeable_count == 1 {
+                if ui
+                    .add_enabled(!git_action_busy, egui::Button::new(t("Fusionar", "Merge")))
+                    .clicked()
+                {
+                    if let Some(reference) =
+                        gr.parsed_refs.iter().find_map(|reference| match reference {
+                            ParsedRef::LocalBranch(name) => Some(format!("refs/heads/{name}")),
+                            ParsedRef::RemoteBranch(name) => Some(format!("refs/remotes/{name}")),
+                            _ => None,
+                        })
+                    {
+                        *action = Some(GraphViewAction::MergeRef(reference));
+                    }
+                    ui.close_menu();
+                }
+            } else if mergeable_count > 1 {
+                ui.add_enabled_ui(!git_action_busy, |ui| {
+                    ui.menu_button(t("Fusionar", "Merge"), |ui| {
+                        for reference in &gr.parsed_refs {
+                            let (name, full_ref, kind) = match reference {
+                                ParsedRef::LocalBranch(name) => {
+                                    (name, format!("refs/heads/{name}"), t("Local", "Local"))
+                                }
+                                ParsedRef::RemoteBranch(name) => {
+                                    (name, format!("refs/remotes/{name}"), t("Remota", "Remote"))
+                                }
+                                _ => continue,
+                            };
+                            if ui.button(format!("{name} · {kind}")).clicked() {
+                                *action = Some(GraphViewAction::MergeRef(full_ref));
+                                ui.close_menu();
+                            }
+                        }
+                    });
+                });
+            }
             for pr in &gr.parsed_refs {
                 match pr {
                     ParsedRef::LocalBranch(name) => {
@@ -1465,34 +1591,10 @@ fn render_graph_row(
                             *action = Some(GraphViewAction::SwitchBranch(name.clone()));
                             ui.close_menu();
                         }
-                        if mergeable_count == 1
-                            && ui
-                                .add_enabled(
-                                    !git_action_busy,
-                                    egui::Button::new(t("Fusionar", "Merge")),
-                                )
-                                .clicked()
-                        {
-                            *action = Some(GraphViewAction::MergeRef(format!("refs/heads/{name}")));
-                            ui.close_menu();
-                        }
                     }
-                    ParsedRef::RemoteBranch(full_name) => {
-                        if mergeable_count == 1
-                            && ui
-                                .add_enabled(
-                                    !git_action_busy,
-                                    egui::Button::new(t("Fusionar", "Merge")),
-                                )
-                                .clicked()
-                        {
-                            *action = Some(GraphViewAction::MergeRef(format!(
-                                "refs/remotes/{full_name}"
-                            )));
-                            ui.close_menu();
-                        }
-                    }
-                    ParsedRef::HeadBranch(_) | ParsedRef::DetachedHead => {}
+                    ParsedRef::RemoteBranch(_)
+                    | ParsedRef::HeadBranch(_)
+                    | ParsedRef::DetachedHead => {}
                     ParsedRef::Tag(name) => {
                         if ui
                             .add_enabled(
@@ -1716,12 +1818,14 @@ fn render_inline_ref_pill(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_selected_commit_inspector(
     ui: &mut egui::Ui,
     commit: &LogCommit,
     row_layout: Option<&GraphRow>,
     pal: &ThemePalette,
     git_action_busy: bool,
+    preview_active: bool,
     compact_buttons: bool,
     action: &mut Option<GraphViewAction>,
 ) {
@@ -1781,7 +1885,7 @@ fn render_selected_commit_inspector(
                                 }
                                 if ui
                                     .add_enabled(
-                                        !git_action_busy,
+                                        !git_action_busy && !preview_active,
                                         egui::Button::new(format!("Merge {name}")).small(),
                                     )
                                     .clicked()
@@ -1792,7 +1896,7 @@ fn render_selected_commit_inspector(
                             ParsedRef::RemoteBranch(full_name) => {
                                 if ui
                                     .add_enabled(
-                                        !git_action_busy,
+                                        !git_action_busy && !preview_active,
                                         egui::Button::new(format!("Merge {full_name}")).small(),
                                     )
                                     .clicked()
@@ -2026,9 +2130,9 @@ fn render_selected_commit_inspector(
 #[cfg(test)]
 mod projection_tests {
     use super::{
-        BranchDragPayload, GraphRow, GraphViewAction, ParsedRef, Projection,
-        draw_branch_drag_ghost, projection, render_graph_row, render_inline_ref_pill,
-        update_drag_project, valid_branch_drop,
+        BranchDragPayload, GraphRow, GraphViewAction, LANE_SPACING, ParsedRef, Projection,
+        draw_branch_drag_ghost, projected_parent_lanes, projection, render_graph_row,
+        render_inline_ref_pill, update_drag_project, valid_branch_drop,
     };
     use crate::git::{
         AutomaticMergeMode as A, LogCommit, MergeAnalysisKind as K, MergeStrategy as S,
@@ -2036,6 +2140,35 @@ mod projection_tests {
     use crate::persistence::ThemeMode;
     use crate::theme;
     use eframe::egui::{self, Event, PointerButton, Pos2, RawInput, Rect};
+
+    #[test]
+    fn projected_lanes_follow_node_order_and_avoid_intervening_commits() {
+        let ghost = Pos2::new(100.0, 0.0);
+        let upper = Pos2::new(20.0, 30.0);
+        let lower = Pos2::new(40.0, 90.0);
+        let intermediate = Pos2::new(40.0, 60.0);
+        let nodes = [upper, intermediate, lower];
+
+        assert_eq!(
+            projected_parent_lanes(ghost, Some(upper), Some(lower), true, &nodes),
+            (Some(upper.x), Some(ghost.x + LANE_SPACING))
+        );
+        assert_eq!(
+            projected_parent_lanes(ghost, Some(lower), Some(upper), false, &nodes),
+            (Some(ghost.x + LANE_SPACING), Some(upper.x))
+        );
+        let blocking = Pos2::new(upper.x, 15.0);
+        assert_eq!(
+            projected_parent_lanes(
+                ghost,
+                Some(upper),
+                Some(lower),
+                true,
+                &[blocking, upper, lower]
+            ),
+            (Some(ghost.x), Some(ghost.x + LANE_SPACING))
+        );
+    }
 
     fn branch_pills_frame(
         ctx: &egui::Context,
@@ -2091,7 +2224,7 @@ mod projection_tests {
     fn branch_rows_frame(
         ctx: &egui::Context,
         events: Vec<Event>,
-    ) -> (Rect, Rect, Option<GraphViewAction>) {
+    ) -> (Rect, Rect, Option<GraphViewAction>, Vec<(String, Rect)>) {
         let pal = theme::palette(ThemeMode::Light);
         let mut source_rect = Rect::NOTHING;
         let mut target_rect = Rect::NOTHING;
@@ -2102,7 +2235,7 @@ mod projection_tests {
             events,
             ..Default::default()
         };
-        let _ = ctx.run(input, |ctx| {
+        let output = ctx.run(input, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 for (index, (hash, branch)) in [
                     ("source", ParsedRef::LocalBranch("feature".to_owned())),
@@ -2153,7 +2286,291 @@ mod projection_tests {
                 }
             });
         });
-        (source_rect, target_rect, action)
+        let texts = output
+            .shapes
+            .into_iter()
+            .filter_map(|clipped| {
+                if let egui::Shape::Text(text) = clipped.shape {
+                    Some((
+                        text.galley.job.text.clone(),
+                        Rect::from_min_size(text.pos, text.galley.size()),
+                    ))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        (source_rect, target_rect, action, texts)
+    }
+
+    #[test]
+    fn branch_context_menu_selects_the_source_reference_for_preview() {
+        let ctx = egui::Context::default();
+        let mut rect = Rect::NOTHING;
+        let mut action = None;
+        let mut frame = |events: Vec<Event>| {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(480.0, 240.0))),
+                events,
+                ..Default::default()
+            };
+            let mut texts = Vec::new();
+            let output = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let pal = theme::palette(ThemeMode::Light);
+                    rect = render_inline_ref_pill(
+                        ui,
+                        &ParsedRef::RemoteBranch("origin/feature".to_owned()),
+                        pal.graph_lane(0),
+                        &pal,
+                        &mut action,
+                    )
+                    .rect;
+                });
+            });
+            for clipped in output.shapes {
+                if let egui::Shape::Text(text) = clipped.shape {
+                    texts.push((
+                        text.galley.job.text.clone(),
+                        Rect::from_min_size(text.pos, text.galley.size()),
+                    ));
+                }
+            }
+            (rect, texts, action.take())
+        };
+        let (source, _, _) = frame(Vec::new());
+        let pos = source.center();
+        let button = |pos, button, pressed| Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(vec![
+            Event::PointerMoved(pos),
+            button(pos, PointerButton::Secondary, true),
+        ]);
+        frame(vec![button(pos, PointerButton::Secondary, false)]);
+        let (_, texts, _) = frame(Vec::new());
+        let menu_text = crate::i18n::t("Fusionar", "Merge");
+        let menu = texts
+            .iter()
+            .find(|(text, _)| text == menu_text)
+            .unwrap_or_else(|| panic!("merge menu entry: {texts:?}"))
+            .1
+            .center();
+        frame(vec![
+            Event::PointerMoved(menu),
+            button(menu, PointerButton::Primary, true),
+        ]);
+        let (_, _, selected) = frame(vec![button(menu, PointerButton::Primary, false)]);
+        assert!(
+            matches!(selected, Some(GraphViewAction::MergeRef(reference)) if reference == "refs/remotes/origin/feature")
+        );
+    }
+
+    #[test]
+    fn graph_row_context_menu_selects_its_branch_for_preview() {
+        let ctx = egui::Context::default();
+        let (source, _, _, _) = branch_rows_frame(&ctx, Vec::new());
+        let pos = Pos2::new(source.right() - 5.0, source.center().y);
+        let button = |pos, button, pressed| Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        branch_rows_frame(
+            &ctx,
+            vec![
+                Event::PointerMoved(pos),
+                button(pos, PointerButton::Secondary, true),
+            ],
+        );
+        branch_rows_frame(&ctx, vec![button(pos, PointerButton::Secondary, false)]);
+        let (_, _, _, texts) = branch_rows_frame(&ctx, Vec::new());
+        let menu = texts
+            .iter()
+            .find(|(text, _)| text == crate::i18n::t("Fusionar", "Merge"))
+            .unwrap_or_else(|| panic!("merge menu entry: {texts:?}"))
+            .1
+            .center();
+        branch_rows_frame(
+            &ctx,
+            vec![
+                Event::PointerMoved(menu),
+                button(menu, PointerButton::Primary, true),
+            ],
+        );
+        let (_, _, action, _) =
+            branch_rows_frame(&ctx, vec![button(menu, PointerButton::Primary, false)]);
+        assert!(
+            matches!(action, Some(GraphViewAction::MergeRef(reference)) if reference == "refs/heads/feature")
+        );
+    }
+
+    #[test]
+    fn context_menu_uses_clicked_ref_when_multiple_commits_have_local_and_remote_refs() {
+        let ctx = egui::Context::default();
+        let mut selected_hash = Some("target".to_owned());
+        let mut frame = |events: Vec<Event>| {
+            let mut action = None;
+            let output = ctx.run(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1200.0, 300.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let pal = theme::palette(ThemeMode::Light);
+                        for (index, (hash, refs)) in [
+                            (
+                                "source",
+                                vec![
+                                    ParsedRef::RemoteBranch("origin/feature/fix".into()),
+                                    ParsedRef::LocalBranch("feature/fix".into()),
+                                ],
+                            ),
+                            (
+                                "target",
+                                vec![
+                                    ParsedRef::HeadBranch("feature/target".into()),
+                                    ParsedRef::RemoteBranch("origin/feature/target".into()),
+                                ],
+                            ),
+                        ]
+                        .into_iter()
+                        .enumerate()
+                        {
+                            let commit = LogCommit {
+                                full_hash: hash.into(),
+                                short_hash: hash.into(),
+                                subject: "Test".into(),
+                                body: String::new(),
+                                author_name: String::new(),
+                                author_email: String::new(),
+                                date_relative: String::new(),
+                                date_iso: String::new(),
+                                refs: Vec::new(),
+                                parents: Vec::new(),
+                                is_head: hash == "target",
+                                is_merge: false,
+                            };
+                            let row = GraphRow {
+                                parsed_refs: refs,
+                                ..GraphRow::default()
+                            };
+                            render_graph_row(
+                                ui,
+                                index,
+                                &commit,
+                                Some(&row),
+                                64.0,
+                                false,
+                                hash == "target",
+                                false,
+                                pal.graph_surface_bg,
+                                pal.card_bg,
+                                &pal,
+                                false,
+                                &mut selected_hash,
+                                &mut action,
+                            );
+                        }
+                    });
+                },
+            );
+            let texts: Vec<_> = output
+                .shapes
+                .into_iter()
+                .filter_map(|clipped| match clipped.shape {
+                    egui::Shape::Text(text) => Some((
+                        text.galley.job.text.clone(),
+                        Rect::from_min_size(text.pos, text.galley.size()),
+                    )),
+                    _ => None,
+                })
+                .collect();
+            (texts, action)
+        };
+        let (texts, _) = frame(Vec::new());
+        let source = texts
+            .iter()
+            .find(|(text, _)| text == "feature/fix")
+            .expect("source label")
+            .1
+            .center();
+        let button = |pos, button, pressed| Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(vec![
+            Event::PointerMoved(source),
+            button(source, PointerButton::Secondary, true),
+        ]);
+        frame(vec![button(source, PointerButton::Secondary, false)]);
+        let (texts, _) = frame(Vec::new());
+        let menu = texts
+            .iter()
+            .find(|(text, _)| text == crate::i18n::t("Fusionar", "Merge"))
+            .unwrap_or_else(|| panic!("merge menu entry: {texts:?}"))
+            .1
+            .center();
+        frame(vec![
+            Event::PointerMoved(menu),
+            button(menu, PointerButton::Primary, true),
+        ]);
+        let (_, action) = frame(vec![button(menu, PointerButton::Primary, false)]);
+        assert!(
+            matches!(action, Some(GraphViewAction::MergeRef(reference)) if reference == "refs/heads/feature/fix")
+        );
+
+        for (choice, expected) in [
+            (
+                format!("feature/fix · {}", crate::i18n::t("Local", "Local")),
+                "refs/heads/feature/fix",
+            ),
+            (
+                format!(
+                    "origin/feature/fix · {}",
+                    crate::i18n::t("Remota", "Remote")
+                ),
+                "refs/remotes/origin/feature/fix",
+            ),
+        ] {
+            let row_pos = Pos2::new(30.0, source.y);
+            frame(vec![
+                Event::PointerMoved(row_pos),
+                button(row_pos, PointerButton::Secondary, true),
+            ]);
+            frame(vec![button(row_pos, PointerButton::Secondary, false)]);
+            let (texts, _) = frame(Vec::new());
+            let merge = texts
+                .iter()
+                .find(|(text, _)| text == crate::i18n::t("Fusionar", "Merge"))
+                .unwrap_or_else(|| panic!("row merge menu entry: {texts:?}"))
+                .1
+                .center();
+            frame(vec![Event::PointerMoved(merge)]);
+            let (texts, _) = frame(Vec::new());
+            let entry = texts
+                .iter()
+                .find(|(text, _)| text == &choice)
+                .unwrap_or_else(|| panic!("reference submenu entry: {texts:?}"))
+                .1
+                .center();
+            frame(vec![
+                Event::PointerMoved(entry),
+                button(entry, PointerButton::Primary, true),
+            ]);
+            let (_, action) = frame(vec![button(entry, PointerButton::Primary, false)]);
+            assert!(
+                matches!(action, Some(GraphViewAction::MergeRef(reference)) if reference == expected)
+            );
+        }
     }
 
     #[test]
@@ -2244,7 +2661,7 @@ mod projection_tests {
     #[test]
     fn dragging_a_single_branch_row_opens_the_same_preview() {
         let ctx = egui::Context::default();
-        let (source, target, _) = branch_rows_frame(&ctx, Vec::new());
+        let (source, target, _, _) = branch_rows_frame(&ctx, Vec::new());
         let start = Pos2::new(source.right() - 5.0, source.center().y);
         let end = Pos2::new(target.right() - 5.0, target.center().y);
         let button = |pos, pressed| Event::PointerButton {
@@ -2259,7 +2676,7 @@ mod projection_tests {
             vec![Event::PointerMoved(start - egui::vec2(10.0, 0.0))],
         );
         let _ = branch_rows_frame(&ctx, vec![Event::PointerMoved(end)]);
-        let (_, _, action) = branch_rows_frame(&ctx, vec![button(end, false)]);
+        let (_, _, action, _) = branch_rows_frame(&ctx, vec![button(end, false)]);
         assert!(
             matches!(action, Some(GraphViewAction::MergeTo { source, target })
             if source == "refs/heads/feature" && target == "main")
@@ -2274,7 +2691,6 @@ mod projection_tests {
             BranchDragPayload {
                 reference: "refs/heads/feature".to_owned(),
                 name: "feature".to_owned(),
-                color: egui::Color32::GREEN,
                 project_id: 1,
             },
         );

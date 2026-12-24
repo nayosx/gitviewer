@@ -450,6 +450,37 @@ fn merge_analysis_checks_snapshots_and_squash_stages_without_moving_head() {
     );
     let analysis = analyze_merge(&repo, "incoming").unwrap();
     assert_eq!(analysis.kind, MergeAnalysisKind::FastForward);
+    // Context menu uses the current branch implicitly; dropping on the active
+    // branch names it explicitly. Both must analyze the same refs and changes.
+    let context_analysis = analyze_merge_cancellable(&repo, "refs/heads/incoming", None).unwrap();
+    let drop_analysis = crate::git::analyze_merge_target_cancellable(
+        &repo,
+        "refs/heads/incoming",
+        "main",
+        &crate::git::executor::CancelToken::new(),
+    )
+    .unwrap();
+    assert_eq!(context_analysis.source_oid, drop_analysis.source_oid);
+    assert_eq!(context_analysis.target_oid, drop_analysis.target_oid);
+    assert_eq!(context_analysis.kind, drop_analysis.kind);
+    assert_eq!(
+        context_analysis.incoming_commits,
+        drop_analysis.incoming_commits
+    );
+    assert_eq!(
+        context_analysis.comparison.as_ref().map(|stats| (
+            stats.files,
+            stats.additions,
+            stats.deletions,
+            stats.binary_files
+        )),
+        drop_analysis.comparison.as_ref().map(|stats| (
+            stats.files,
+            stats.additions,
+            stats.deletions,
+            stats.binary_files
+        ))
+    );
     run_git(&repo, &["branch", "alternate"]).unwrap();
     let other_target = crate::git::analyze_merge_target_cancellable(
         &repo,
@@ -502,6 +533,140 @@ fn merge_analysis_checks_snapshots_and_squash_stages_without_moving_head() {
     assert!(get_repo_merge_state(&repo, &files).squash_pending);
     run_git(&repo, &["commit", "-m", "squash result"]).unwrap();
     assert!(!get_repo_merge_state(&repo, &[]).squash_pending);
+
+    run_git(&repo, &["checkout", "-b", "fast-forward-source"]).unwrap();
+    fs::write(dir.join("fast-forward"), "incoming\n").unwrap();
+    run_git(&repo, &["add", "fast-forward"]).unwrap();
+    run_git(&repo, &["commit", "-m", "fast-forward source"]).unwrap();
+    let source_head = run_git(&repo, &["rev-parse", "HEAD"]).unwrap();
+    run_git(&repo, &["checkout", "main"]).unwrap();
+    let ff_analysis = analyze_merge(&repo, "fast-forward-source").unwrap();
+    assert_eq!(ff_analysis.kind, MergeAnalysisKind::FastForward);
+    merge_analyzed(&repo, &ff_analysis, MergeStrategy::FastForwardOnly).unwrap();
+    assert_eq!(run_git(&repo, &["rev-parse", "HEAD"]).unwrap(), source_head);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn merge_comparison_lists_metadata_and_loads_only_the_requested_file() {
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("git_diff_ui_merge_comparison_{nonce}"));
+    fs::create_dir_all(&dir).unwrap();
+    let repo = dir.to_string_lossy().into_owned();
+    run_git(&repo, &["init", "-b", "main"]).unwrap();
+    run_git(&repo, &["config", "user.name", "Test User"]).unwrap();
+    run_git(&repo, &["config", "user.email", "test@example.com"]).unwrap();
+    fs::write(dir.join("old name.txt"), "rename content\n").unwrap();
+    fs::write(dir.join("deleted.txt"), "delete\n").unwrap();
+    fs::write(dir.join("binary.bin"), [0, 1, 2, 3]).unwrap();
+    run_git(&repo, &["add", "--all"]).unwrap();
+    run_git(&repo, &["commit", "-m", "base"]).unwrap();
+    let target = run_git(&repo, &["rev-parse", "HEAD"]).unwrap();
+    run_git(&repo, &["checkout", "-b", "incoming"]).unwrap();
+    fs::rename(dir.join("old name.txt"), dir.join("new name.txt")).unwrap();
+    fs::remove_file(dir.join("deleted.txt")).unwrap();
+    fs::write(dir.join("binary.bin"), [0, 4, 5, 6]).unwrap();
+    for i in 0..500 {
+        fs::write(dir.join(format!("file-{i:03}.txt")), format!("line {i}\n")).unwrap();
+    }
+    fs::write(dir.join("literal[1].txt"), "literal\n").unwrap();
+    fs::write(dir.join("literal1.txt"), "other\n").unwrap();
+    fs::write(dir.join("tab\tname café.txt"), "tab and unicode\n").unwrap();
+    run_git(&repo, &["add", "--all"]).unwrap();
+    run_git(&repo, &["commit", "-m", "incoming"]).unwrap();
+    let source = run_git(&repo, &["rev-parse", "HEAD"]).unwrap();
+    let cancel = crate::git::executor::CancelToken::new();
+    let files =
+        crate::git::get_merge_comparison_files(&repo, target.trim(), source.trim(), &cancel)
+            .unwrap();
+    assert_eq!(files.len(), 506);
+    let analysis =
+        crate::git::analyze_merge_target_cancellable(&repo, "refs/heads/incoming", "main", &cancel)
+            .unwrap();
+    assert_eq!(
+        analysis.comparison.as_ref().unwrap().files,
+        files.len() as u64
+    );
+    let renamed = files
+        .iter()
+        .find(|file| file.path == "new name.txt")
+        .unwrap();
+    assert_eq!(renamed.status, "R");
+    assert_eq!(renamed.old_path.as_deref(), Some("old name.txt"));
+    assert_eq!(
+        files
+            .iter()
+            .find(|file| file.path == "deleted.txt")
+            .unwrap()
+            .status,
+        "D"
+    );
+    assert!(
+        files
+            .iter()
+            .find(|file| file.path == "binary.bin")
+            .unwrap()
+            .is_binary
+    );
+    let literal = files
+        .iter()
+        .find(|file| file.path == "literal[1].txt")
+        .unwrap();
+    assert!(files.iter().any(|file| file.path == "tab\tname café.txt"));
+    let diff = crate::git::get_merge_comparison_file(
+        &repo,
+        target.trim(),
+        source.trim(),
+        literal,
+        &cancel,
+    )
+    .unwrap();
+    assert!(diff.contains("+literal"));
+    assert!(!diff.contains("+other"));
+    let renamed_diff = crate::git::get_merge_comparison_file(
+        &repo,
+        target.trim(),
+        source.trim(),
+        renamed,
+        &cancel,
+    )
+    .unwrap();
+    assert!(renamed_diff.contains("rename from old name.txt"));
+    let renamed_parsed = crate::features::changes::parser::parse_side_by_side_diff(
+        &renamed_diff,
+        &std::collections::HashMap::new(),
+        false,
+    );
+    assert_eq!(renamed_parsed.len(), 1);
+    let binary = files.iter().find(|file| file.path == "binary.bin").unwrap();
+    let binary_diff =
+        crate::git::get_merge_comparison_file(&repo, target.trim(), source.trim(), binary, &cancel)
+            .unwrap();
+    let binary_parsed = crate::features::changes::parser::parse_side_by_side_diff(
+        &binary_diff,
+        &std::collections::HashMap::new(),
+        false,
+    );
+    assert_eq!(binary_parsed.len(), 1);
+    assert_eq!(
+        binary_parsed[0].kind,
+        crate::features::changes::parser::FileDiffKind::Binary
+    );
+    assert!(binary_parsed[0].unified_len() > 0);
+    cancel.cancel();
+    assert!(
+        crate::git::get_merge_comparison_file(
+            &repo,
+            target.trim(),
+            source.trim(),
+            literal,
+            &cancel
+        )
+        .is_err()
+    );
     fs::remove_dir_all(dir).unwrap();
 }
 

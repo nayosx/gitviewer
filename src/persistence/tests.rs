@@ -128,6 +128,7 @@ fn settings_roundtrip_editor_and_session() {
     s.custom_theme_id = "builtin:tokyo-night".to_string();
     s.ui_scale_percent = 125;
     s.diff_view_mode = DiffViewMode::Auto;
+    s.merge_comparison_inline = true;
     s.toolbar_density = ToolbarDensity::Compact;
     s.toast_position = ToastPosition::TopRight;
     s.toast_color = "#1f6feb".to_string();

@@ -961,6 +961,28 @@ pub fn render_lazy_file_cards(
     action
 }
 
+pub(crate) fn render_readonly_diff_body(
+    ui: &mut egui::Ui,
+    file: &FileDiff,
+    expanded_large_files: &mut HashSet<(bool, String)>,
+    pal: &ThemePalette,
+    opts: &DiffRenderOptions<'_>,
+) {
+    render_loaded_diff_body(
+        ui,
+        file,
+        detect_language(&file.file_path),
+        expanded_large_files,
+        pal,
+        opts,
+        SearchHighlight {
+            query: "",
+            case_sensitive: false,
+            whole_word: false,
+        },
+    );
+}
+
 fn render_loaded_diff_body(
     ui: &mut egui::Ui,
     file: &FileDiff,

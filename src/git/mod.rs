@@ -31,12 +31,15 @@ pub(crate) use commits::{
 };
 #[cfg(test)]
 pub(crate) use commits::{commit_staged, get_commit_details, get_commit_graph_log};
+#[cfg(test)]
+pub(crate) use merge::get_merge_comparison;
 pub(crate) use merge::{
     AutomaticMergeMode, MergeAnalysis, MergeAnalysisKind, MergeBlocker, MergeExpected,
     MergeStrategy, abort_merge_operation, analyze_merge_cancellable,
     analyze_merge_hover_cancellable, analyze_merge_target_cancellable, continue_merge_operation,
-    expected_merge_result, get_merge_comparison, get_repo_merge_state, merge_analyzed,
-    resolve_delete_modify_conflict, resolve_file_write_and_stage_checked,
+    expected_merge_result, get_merge_comparison_file, get_merge_comparison_files,
+    get_repo_merge_state, merge_analyzed, resolve_delete_modify_conflict,
+    resolve_file_write_and_stage_checked,
 };
 pub(crate) use models::{
     BranchCatalog, BranchSyncStatus, CherryPickOutcome, CommitDetails, ConflictResolveError,

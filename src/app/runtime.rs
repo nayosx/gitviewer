@@ -14,6 +14,139 @@ use crate::platform::{self, file_manager_label};
 use crate::theme;
 use crate::ui;
 
+#[derive(Clone, Copy)]
+enum MergeStep {
+    Done,
+    Active,
+    Pending,
+    Warning,
+    Error,
+}
+
+fn preview_started(ctx: &egui::Context, active: bool) -> bool {
+    let id = egui::Id::new("merge_preview_progress_active");
+    ctx.data_mut(|data| {
+        let was_active = data.get_temp::<bool>(id).unwrap_or(false);
+        if active {
+            data.insert_temp(id, true);
+        } else {
+            data.remove::<bool>(id);
+        }
+        active && !was_active
+    })
+}
+
+fn merge_step_icon(ui: &mut egui::Ui, pal: &theme::ThemePalette, step: MergeStep) -> egui::Pos2 {
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(ui::tokens::ICON, ui::tokens::ICON),
+        egui::Sense::hover(),
+    );
+    let color = match step {
+        MergeStep::Done => pal.success_fg,
+        MergeStep::Active => pal.accent_blue,
+        MergeStep::Pending => pal.text_muted,
+        MergeStep::Warning => pal.warn_box_fg,
+        MergeStep::Error => pal.error_fg,
+    };
+    if matches!(step, MergeStep::Active) {
+        ui.put(rect, egui::Spinner::new().color(color));
+    } else {
+        let painter = ui.painter();
+        let center = rect.center();
+        let size = ui::tokens::ICON;
+        let stroke = Stroke::new(1.5_f32, color);
+        painter.circle_stroke(center, size * 0.42, stroke);
+        match step {
+            MergeStep::Done => {
+                painter.line_segment(
+                    [
+                        center + egui::vec2(-size * 0.23, 0.0),
+                        center + egui::vec2(-size * 0.06, size * 0.18),
+                    ],
+                    stroke,
+                );
+                painter.line_segment(
+                    [
+                        center + egui::vec2(-size * 0.06, size * 0.18),
+                        center + egui::vec2(size * 0.25, -size * 0.19),
+                    ],
+                    stroke,
+                );
+            }
+            MergeStep::Warning | MergeStep::Error => {
+                painter.line_segment(
+                    [
+                        center + egui::vec2(0.0, -size * 0.22),
+                        center + egui::vec2(0.0, size * 0.08),
+                    ],
+                    stroke,
+                );
+                painter.circle_filled(center + egui::vec2(0.0, size * 0.22), size * 0.05, color);
+            }
+            MergeStep::Active | MergeStep::Pending => {}
+        }
+    }
+    rect.center()
+}
+
+fn merge_steps(ui: &mut egui::Ui, pal: &theme::ThemePalette, steps: [MergeStep; 4]) {
+    let labels = [
+        t("Analizar", "Analyze"),
+        t("Vista previa", "Preview"),
+        "Merge",
+        t("Actualizar", "Refresh"),
+    ];
+    if ui.available_width() < 320.0 {
+        ui.horizontal_wrapped(|ui| {
+            for (label, step) in labels.into_iter().zip(steps) {
+                ui.horizontal(|ui| {
+                    merge_step_icon(ui, pal, step);
+                    ui.label(RichText::new(label).small());
+                });
+            }
+        });
+        return;
+    }
+    let mut centers = Vec::with_capacity(4);
+    ui.columns(4, |columns| {
+        for (index, column) in columns.iter_mut().enumerate() {
+            column.vertical_centered(|ui| {
+                centers.push(merge_step_icon(ui, pal, steps[index]));
+                ui.label(RichText::new(labels[index]).small());
+            });
+        }
+    });
+    for index in 0..3 {
+        let left = centers[index] + egui::vec2(ui::tokens::ICON, 0.0);
+        let right = centers[index + 1] - egui::vec2(ui::tokens::ICON, 0.0);
+        if right.x > left.x {
+            let color = if matches!(steps[index], MergeStep::Done)
+                && matches!(steps[index + 1], MergeStep::Done)
+            {
+                pal.success_fg
+            } else {
+                pal.divider
+            };
+            ui.painter()
+                .line_segment([left, right], Stroke::new(1.0_f32, color));
+        }
+    }
+}
+
+fn merge_comparison_panel_rects(
+    rect: egui::Rect,
+    inspector_width: f32,
+) -> (egui::Rect, egui::Rect) {
+    let gap = ui::tokens::MD;
+    let right_width = inspector_width.min((rect.width() - gap).max(0.0));
+    let inspector_left = rect.right() - right_width;
+    let main_right = (inspector_left - gap).max(rect.left());
+    (
+        egui::Rect::from_min_max(rect.min, egui::pos2(main_right, rect.bottom())),
+        egui::Rect::from_min_max(egui::pos2(inspector_left, rect.top()), rect.max),
+    )
+}
+
 impl eframe::App for GitDiffApp {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         #[cfg(target_os = "macos")]
@@ -623,28 +756,79 @@ impl GitDiffApp {
                 if self.active_view == MainWorkspaceView::BranchGraph {
                     let show_inspector = self.branches.confirm_merge_branch.is_some()
                         || self.branches.quick_merge.is_some();
-                    if show_inspector && ui.available_width() >= 700.0 {
+                    let inspector_collapsed = self
+                        .branches
+                        .confirm_merge_branch
+                        .as_ref()
+                        .is_some_and(|state| {
+                            state.comparison_open && state.comparison_inspector_collapsed
+                        });
+                    if inspector_collapsed {
+                        self.render_graph_workspace(ctx, ui, &pal);
+                    } else if show_inspector && ui.available_width() >= 700.0 {
                         let height = ui.available_height();
                         let inspector_width = (ui.available_width() * 0.27).clamp(220.0, 300.0);
-                        ui.horizontal_top(|ui| {
-                            let graph_width =
-                                (ui.available_width() - inspector_width - 12.0).max(300.0);
-                            ui.allocate_ui_with_layout(
-                                egui::vec2(graph_width, height),
-                                egui::Layout::top_down(egui::Align::Min),
-                                |ui| {
-                                    self.render_graph_workspace(ctx, ui, &pal);
-                                },
+                        let comparison_open = self
+                            .branches
+                            .confirm_merge_branch
+                            .as_ref()
+                            .is_some_and(|state| state.comparison_open);
+                        if comparison_open {
+                            let (rect, _) = ui.allocate_exact_size(
+                                egui::vec2(ui.available_width(), height),
+                                egui::Sense::hover(),
                             );
-                            ui.separator();
-                            ui.allocate_ui_with_layout(
-                                egui::vec2(inspector_width, height),
-                                egui::Layout::top_down(egui::Align::Min),
-                                |ui| {
-                                    self.render_merge_inspector(ctx, ui);
-                                },
+                            let (main_rect, inspector_rect) =
+                                merge_comparison_panel_rects(rect, inspector_width);
+                            let divider_x = (main_rect.right() + inspector_rect.left()) * 0.5;
+                            ui.painter().vline(
+                                divider_x,
+                                rect.y_range(),
+                                Stroke::new(1.0_f32, pal.divider),
                             );
-                        });
+                            let mut main_ui = ui.new_child(
+                                egui::UiBuilder::new()
+                                    .id_salt("merge_comparison_workspace")
+                                    .max_rect(main_rect)
+                                    .layout(egui::Layout::top_down(egui::Align::Min)),
+                            );
+                            main_ui.set_clip_rect(ui.clip_rect().intersect(main_rect));
+                            self.render_graph_workspace(ctx, &mut main_ui, &pal);
+                            let mut inspector_ui = ui.new_child(
+                                egui::UiBuilder::new()
+                                    .id_salt("merge_comparison_inspector")
+                                    .max_rect(inspector_rect)
+                                    .layout(egui::Layout::top_down(egui::Align::Min)),
+                            );
+                            inspector_ui.set_clip_rect(ui.clip_rect().intersect(inspector_rect));
+                            egui::ScrollArea::vertical()
+                                .id_salt("merge_inspector_scroll")
+                                .max_height(height)
+                                .show(&mut inspector_ui, |ui| self.render_merge_inspector(ctx, ui));
+                        } else {
+                            ui.horizontal_top(|ui| {
+                                let graph_width =
+                                    (ui.available_width() - inspector_width - 12.0).max(300.0);
+                                ui.allocate_ui_with_layout(
+                                    egui::vec2(graph_width, height),
+                                    egui::Layout::top_down(egui::Align::Min),
+                                    |ui| {
+                                        self.render_graph_workspace(ctx, ui, &pal);
+                                    },
+                                );
+                                ui.separator();
+                                ui.allocate_ui_with_layout(
+                                    egui::vec2(inspector_width, height),
+                                    egui::Layout::top_down(egui::Align::Min),
+                                    |ui| {
+                                        egui::ScrollArea::vertical()
+                                            .id_salt("merge_inspector_scroll")
+                                            .max_height(height)
+                                            .show(ui, |ui| self.render_merge_inspector(ctx, ui));
+                                    },
+                                );
+                            });
+                        }
                     } else {
                         if show_inspector {
                             egui::CollapsingHeader::new(t(
@@ -653,7 +837,14 @@ impl GitDiffApp {
                             ))
                             .id_salt("compact_merge_preview")
                             .default_open(true)
-                            .show(ui, |ui| self.render_merge_inspector(ctx, ui));
+                            .show(ui, |ui| {
+                                let max_height = (ui.available_height() * 0.5)
+                                    .max(ui::tokens::BUTTON_HEIGHT * 2.0);
+                                egui::ScrollArea::vertical()
+                                    .id_salt("compact_merge_inspector_scroll")
+                                    .max_height(max_height)
+                                    .show(ui, |ui| self.render_merge_inspector(ctx, ui));
+                            });
                         }
                         self.render_graph_workspace(ctx, ui, &pal);
                     }
@@ -724,6 +915,22 @@ impl GitDiffApp {
         let account = self.github_account.clone();
         let loading = self.github_account_rx.is_some();
         let mut account_action = (false, false);
+        let preview_refs = self.branches.confirm_merge_branch.as_ref().map(|state| {
+            let target = state
+                .requested_target
+                .clone()
+                .or_else(|| {
+                    self.selected_project()
+                        .and_then(|project| project.branch.clone())
+                })
+                .unwrap_or_default();
+            let target = if target.starts_with("refs/") {
+                target
+            } else {
+                format!("refs/heads/{target}")
+            };
+            (state.source_ref.clone(), target)
+        });
         let action = graph::view::render_branch_graph(
             ui,
             &self.graph.commits,
@@ -750,6 +957,8 @@ impl GitDiffApp {
                         .and_then(|result| result.as_ref().ok())
                         .map(|analysis| (analysis, state.strategy))
                 }),
+            self.branches.confirm_merge_branch.is_some(),
+            preview_refs,
             pal,
             self.is_running_git_action,
             compact_buttons,
@@ -771,93 +980,6 @@ impl GitDiffApp {
         }
     }
 
-    fn render_merge_comparison(
-        &mut self,
-        ctx: &egui::Context,
-        ui: &mut egui::Ui,
-        pal: &theme::ThemePalette,
-    ) {
-        use crate::features::changes::diff_view::{self, DiffRenderOptions};
-        let Some(state) = self.branches.confirm_merge_branch.as_mut() else {
-            return;
-        };
-        ui.label(ui::typography::section(t(
-            "Comparación con la base común",
-            "Comparison with merge base",
-        )));
-        ui.label(t(
-            "Esta comparación puede diferir del resultado final del merge.",
-            "This comparison may differ from the final merge result.",
-        ));
-        let mut card_action = None;
-        match &state.comparison {
-            None => {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label(t("Cargando comparación...", "Loading comparison..."));
-                });
-            }
-            Some(Err(error)) => {
-                ui.colored_label(pal.error_fg, error);
-            }
-            Some(Ok(files)) => {
-                let count = state.comparison_limit.min(files.len());
-                let refs: Vec<_> = files[..count].iter().collect();
-                let selected = std::collections::HashSet::new();
-                let options = DiffRenderOptions {
-                    word_wrap: self.settings.word_wrap,
-                    unified_mode: self
-                        .settings
-                        .diff_view_mode
-                        .resolve_unified(ui.available_width()),
-                    default_collapsed: true,
-                    compact_buttons: self
-                        .settings
-                        .toolbar_density
-                        .resolve_compact_cards(ui.available_width()),
-                    inline_header_actions: false,
-                    git_action_busy: true,
-                    show_stage_actions: false,
-                    selected_stage_files: &selected,
-                    allow_discard: false,
-                    editor_label: None,
-                    search_query: "",
-                    search_case_sensitive: false,
-                    search_whole_word: false,
-                    search_match_counts: None,
-                    scroll_to_card: None,
-                    scroll_salt_prefix: "merge_compare_scroll",
-                    left_title: t("Base común", "Merge base"),
-                    right_title: t("Origen", "Source"),
-                    copied_path: &self.copied_path,
-                    empty_hint: t("Sin cambios para comparar.", "No changes to compare."),
-                };
-                egui::ScrollArea::vertical()
-                    .id_salt("merge_comparison")
-                    .show(ui, |ui| {
-                        card_action = diff_view::render_file_cards(
-                            ui,
-                            &refs,
-                            &mut state.comparison_collapsed,
-                            &mut state.comparison_expanded,
-                            pal,
-                            &options,
-                        );
-                        if count < files.len()
-                            && ui
-                                .button(t("Mostrar más archivos", "Show more files"))
-                                .clicked()
-                        {
-                            state.comparison_limit = state.comparison_limit.saturating_add(50);
-                        }
-                    });
-            }
-        }
-        if let Some(action) = card_action {
-            self.handle_card_action(ctx, action);
-        }
-    }
-
     fn render_merge_operation_panel(&mut self, ctx: &egui::Context) {
         use crate::features::branches::MergeOperationPhase as Phase;
         use crate::git::MergeStrategy;
@@ -873,6 +995,7 @@ impl GitDiffApp {
                     )
                 })
         {
+            let new_preview = preview_started(ctx, true);
             let heading = match &preview.analysis {
                 None => t("Merge · Analizando", "Merge · Analyzing"),
                 Some(Ok(_)) => t("Merge · Vista previa lista", "Merge · Preview ready"),
@@ -883,30 +1006,56 @@ impl GitDiffApp {
             };
             egui::TopBottomPanel::bottom("merge_preview_progress").show(ctx, |ui| {
                 egui::CollapsingHeader::new(heading)
-                    .default_open(false)
-                    .show(ui, |ui| match &preview.analysis {
-                        None => {
-                            ui.horizontal(|ui| {
-                                ui.spinner();
-                                ui.label(t("Analizando referencias", "Analyzing references"));
-                            });
-                        }
-                        Some(Ok(_)) => {
-                            ui.label(t(
-                                "Análisis terminado · Vista previa disponible",
-                                "Analysis complete · Preview available",
-                            ));
-                        }
-                        Some(Err(error)) => {
-                            ui.label(format!(
-                                "{}: {error}",
-                                t("Análisis no disponible", "Analysis unavailable")
-                            ));
+                    .id_salt("merge_preview_progress_details")
+                    .default_open(true)
+                    .open(new_preview.then_some(true))
+                    .show(ui, |ui| {
+                        let pal = theme::palette(self.settings.theme);
+                        let analysis_step = match &preview.analysis {
+                            None => MergeStep::Active,
+                            Some(Ok(_)) => MergeStep::Done,
+                            Some(Err(_)) => MergeStep::Error,
+                        };
+                        let preview_step = if matches!(&preview.analysis, Some(Ok(_))) {
+                            MergeStep::Done
+                        } else {
+                            MergeStep::Pending
+                        };
+                        merge_steps(
+                            ui,
+                            &pal,
+                            [
+                                analysis_step,
+                                preview_step,
+                                MergeStep::Pending,
+                                MergeStep::Pending,
+                            ],
+                        );
+                        match &preview.analysis {
+                            None => {
+                                ui.horizontal(|ui| {
+                                    ui.spinner();
+                                    ui.label(t("Analizando referencias", "Analyzing references"));
+                                });
+                            }
+                            Some(Ok(_)) => {
+                                ui.label(t(
+                                    "Análisis terminado · Vista previa disponible",
+                                    "Analysis complete · Preview available",
+                                ));
+                            }
+                            Some(Err(error)) => {
+                                ui.label(format!(
+                                    "{}: {error}",
+                                    t("Análisis no disponible", "Analysis unavailable")
+                                ));
+                            }
                         }
                     });
             });
             return;
         }
+        preview_started(ctx, false);
         let Some(operation) = self.branches.merge_operation.as_ref() else {
             return;
         };
@@ -915,8 +1064,18 @@ impl GitDiffApp {
             && self.graph.is_loading
         {
             egui::TopBottomPanel::bottom("merge_refresh_progress").show(ctx, |ui| {
+                let pal = theme::palette(self.settings.theme);
+                merge_steps(
+                    ui,
+                    &pal,
+                    [
+                        MergeStep::Done,
+                        MergeStep::Done,
+                        MergeStep::Done,
+                        MergeStep::Active,
+                    ],
+                );
                 ui.horizontal(|ui| {
-                    ui.spinner();
                     ui.label(t(
                         "Merge completado · Actualizando grafo",
                         "Merge complete · Refreshing graph",
@@ -933,65 +1092,116 @@ impl GitDiffApp {
         }
         let mut open_resolver = false;
         let mut open_staging = false;
+        let open_id = egui::Id::new("merge_operation_open_request");
+        let new_operation = ctx.data_mut(|data| {
+            let previous = data.get_temp::<u64>(open_id);
+            data.insert_temp(open_id, operation.request_id);
+            previous != Some(operation.request_id)
+        });
         egui::TopBottomPanel::bottom("merge_operation_panel").show(ctx, |ui| {
-            egui::CollapsingHeader::new(format!(
-                "Merge: {} > {}",
-                operation.source, operation.target
-            ))
-            .default_open(true)
-            .show(ui, |ui| {
-                let strategy = match operation.strategy {
-                    MergeStrategy::Automatic => t("Automática", "Automatic"),
-                    MergeStrategy::FastForwardOnly => "Fast-forward only",
-                    MergeStrategy::MergeCommit => t("Commit de merge", "Merge commit"),
-                    MergeStrategy::Squash => "Squash",
-                };
-                let phase = match operation.phase {
-                    Phase::Executing => t("Ejecutando", "Executing"),
-                    Phase::Conflicts => t("Conflictos", "Conflicts"),
-                    Phase::AwaitingCommit => t("Esperando commit", "Awaiting commit"),
-                    Phase::Completed => t("Merge completado", "Merge completed"),
-                    Phase::Aborted => t("Merge abortado", "Merge aborted"),
-                    Phase::Failed => t("Falló el merge", "Merge failed"),
-                };
-                ui.horizontal_wrapped(|ui| {
-                    if operation.phase == Phase::Executing {
-                        ui.spinner();
+            let title = match operation.phase {
+                Phase::Executing => t(
+                    "Operación de merge · Ejecutando",
+                    "Merge operation · Executing",
+                ),
+                Phase::Conflicts => t(
+                    "Operación de merge · Conflictos",
+                    "Merge operation · Conflicts",
+                ),
+                Phase::AwaitingCommit => t(
+                    "Operación de merge · Commit pendiente",
+                    "Merge operation · Commit pending",
+                ),
+                Phase::Completed => t(
+                    "Operación de merge · Completada",
+                    "Merge operation · Completed",
+                ),
+                Phase::Aborted => t(
+                    "Operación de merge · Cancelada",
+                    "Merge operation · Cancelled",
+                ),
+                Phase::Failed => t("Operación de merge · Error", "Merge operation · Error"),
+            };
+            egui::CollapsingHeader::new(title)
+                .id_salt("merge_operation_details")
+                .default_open(true)
+                .open(new_operation.then_some(true))
+                .show(ui, |ui| {
+                    let pal = theme::palette(self.settings.theme);
+                    ui.label(
+                        RichText::new(format!("{} → {}", operation.source, operation.target))
+                            .small()
+                            .color(pal.text_muted),
+                    );
+                    let merge_step = match operation.phase {
+                        Phase::Executing => MergeStep::Active,
+                        Phase::Conflicts | Phase::AwaitingCommit => MergeStep::Warning,
+                        Phase::Completed => MergeStep::Done,
+                        Phase::Aborted => MergeStep::Pending,
+                        Phase::Failed => MergeStep::Error,
+                    };
+                    merge_steps(
+                        ui,
+                        &pal,
+                        [
+                            MergeStep::Done,
+                            MergeStep::Done,
+                            merge_step,
+                            MergeStep::Pending,
+                        ],
+                    );
+                    let strategy = match operation.strategy {
+                        MergeStrategy::Automatic => t("Automática", "Automatic"),
+                        MergeStrategy::FastForwardOnly => "Fast-forward only",
+                        MergeStrategy::MergeCommit => t("Commit de merge", "Merge commit"),
+                        MergeStrategy::Squash => "Squash",
+                    };
+                    let phase = match operation.phase {
+                        Phase::Executing => t("Ejecutando", "Executing"),
+                        Phase::Conflicts => t("Conflictos", "Conflicts"),
+                        Phase::AwaitingCommit => t("Esperando commit", "Awaiting commit"),
+                        Phase::Completed => t("Merge completado", "Merge completed"),
+                        Phase::Aborted => t("Merge abortado", "Merge aborted"),
+                        Phase::Failed => t("Falló el merge", "Merge failed"),
+                    };
+                    ui.horizontal_wrapped(|ui| {
+                        if operation.phase == Phase::Executing {
+                            ui.spinner();
+                        }
+                        ui.label(format!("{strategy} · {phase}"));
+                        if operation.phase == Phase::Conflicts
+                            && ui
+                                .button(t("Resolver conflictos", "Resolve conflicts"))
+                                .clicked()
+                        {
+                            open_resolver = true;
+                        }
+                        if operation.phase == Phase::AwaitingCommit
+                            && ui
+                                .button(t("Revisar cambios preparados", "Review staged changes"))
+                                .clicked()
+                        {
+                            open_staging = true;
+                        }
+                    });
+                    if let Some(message) = &operation.message {
+                        ui.label(message);
                     }
-                    ui.label(format!("{strategy} · {phase}"));
-                    if operation.phase == Phase::Conflicts
-                        && ui
-                            .button(t("Resolver conflictos", "Resolve conflicts"))
-                            .clicked()
-                    {
-                        open_resolver = true;
-                    }
-                    if operation.phase == Phase::AwaitingCommit
-                        && ui
-                            .button(t("Revisar cambios preparados", "Review staged changes"))
-                            .clicked()
-                    {
-                        open_staging = true;
+                    if operation.phase == Phase::Conflicts {
+                        let pending = self.conflicts.merge_state.conflicted_files.len();
+                        if let Some(total) = operation.total_conflicts
+                            && total >= pending
+                            && total > 0
+                        {
+                            ui.label(format!(
+                                "{} / {} {}",
+                                total - pending,
+                                total,
+                                t("archivos resueltos", "files resolved")
+                            ));
+                        }
                     }
                 });
-                if let Some(message) = &operation.message {
-                    ui.label(message);
-                }
-                if operation.phase == Phase::Conflicts {
-                    let pending = self.conflicts.merge_state.conflicted_files.len();
-                    if let Some(total) = operation.total_conflicts
-                        && total >= pending
-                        && total > 0
-                    {
-                        ui.label(format!(
-                            "{} / {} {}",
-                            total - pending,
-                            total,
-                            t("archivos resueltos", "files resolved")
-                        ));
-                    }
-                }
-            });
         });
         if open_resolver {
             self.active_view = MainWorkspaceView::MergeConflicts;
@@ -1711,6 +1921,37 @@ fn abbreviated_github_account(name: &str) -> String {
         format!("{}...", name.chars().take(16).collect::<String>())
     } else {
         name.to_owned()
+    }
+}
+
+#[cfg(test)]
+mod merge_progress_tests {
+    use super::{merge_comparison_panel_rects, preview_started};
+    use eframe::egui;
+
+    #[test]
+    fn new_previews_expand_once_and_reopen_after_cancellation() {
+        let ctx = egui::Context::default();
+        assert!(!preview_started(&ctx, false));
+        assert!(preview_started(&ctx, true));
+        assert!(!preview_started(&ctx, true));
+        assert!(!preview_started(&ctx, false));
+        assert!(preview_started(&ctx, true));
+    }
+
+    #[test]
+    fn comparison_panels_stay_inside_workspace_at_multiple_widths() {
+        for width in [700.0, 1000.0, 1800.0] {
+            let workspace =
+                egui::Rect::from_min_size(egui::pos2(100.0, 50.0), egui::vec2(width, 600.0));
+            let inspector_width = (width * 0.27_f32).clamp(220.0, 300.0);
+            let (main, inspector) = merge_comparison_panel_rects(workspace, inspector_width);
+            assert!(workspace.contains_rect(main));
+            assert!(workspace.contains_rect(inspector));
+            assert!(main.right() < inspector.left());
+            assert_eq!(inspector.right(), workspace.right());
+            assert!((inspector.width() - inspector_width).abs() < 0.01);
+        }
     }
 }
 

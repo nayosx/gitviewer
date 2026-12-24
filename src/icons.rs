@@ -20,6 +20,7 @@ pub const ARCHIVE: &str = "\u{ea98}";
 pub const DIFF: &str = "\u{eae1}";
 pub const COPY: &str = "\u{ebcc}";
 pub const CHECK: &str = "\u{eab2}";
+pub const INFO: &str = "\u{ea74}";
 pub const WARNING: &str = "\u{ea6c}";
 pub const CHEVRON_LEFT: &str = "\u{eab5}";
 pub const CHEVRON_RIGHT: &str = "\u{eab6}";
